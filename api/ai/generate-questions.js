@@ -1,5 +1,8 @@
 // Vercel Serverless Function — Proxy seguro para geração de questões via Google Gemini
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+const configuredModel = process.env.GEMINI_MODEL?.trim().replace(/^models\//, '');
+const GEMINI_MODEL = !configuredModel || configuredModel === 'gemini-2.0-flash'
+  ? 'gemini-3.8-flash'
+  : configuredModel;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 55_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
