@@ -176,15 +176,17 @@ async function requestAIQuestions({
 
     if (!response.ok) {
       let detail = '';
+      let busyMessage;
       try {
         const errBody = await response.json();
         if (typeof errBody?.error === 'string' && errBody.error.trim()) {
           detail = `: ${errBody.error.trim()}`;
+          if (response.status === 503 && errBody.code === 'GEMINI_BUSY') busyMessage = errBody.error.trim();
         }
       } catch {
         // ignore non-JSON error body
       }
-      throw new Error(`${errorLabel} retornou ${response.status}${detail}`);
+      throw new Error(busyMessage || `${errorLabel} retornou ${response.status}${detail}`);
     }
 
     const contentType = response.headers.get('content-type');

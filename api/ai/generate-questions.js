@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 // Vercel Serverless Function — Proxy seguro para geração de questões via Google Gemini
 const configuredModel = process.env.GEMINI_MODEL?.trim().replace(/^models\//, '');
 const GEMINI_MODEL = !configuredModel || configuredModel === 'gemini-2.0-flash'
@@ -313,7 +315,7 @@ ${formatBlock}`;
 
     try {
       const endpoint = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(endpoint, {
+      const request = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller?.signal,
@@ -324,7 +326,27 @@ ${formatBlock}`;
             responseMimeType: 'application/json',
           },
         }),
-      });
+      };
+      let response = await fetch(endpoint, request);
+      if (response.status === 503) {
+        const retryAfter = response.headers.get('retry-after');
+        const waitMs = retryAfter == null ? 1000 + Math.random() * 500
+          : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
+          : Math.max(0, Date.parse(retryAfter) - Date.now());
+        if (waitMs <= 3000 && waitMs < GEMINI_TIMEOUT_MS) {
+          await response.body?.cancel();
+          await delay(waitMs, undefined, { signal: controller?.signal });
+          response = await fetch(endpoint, request);
+        }
+        if (response.status === 503) {
+          const retry = response.headers.get('retry-after');
+          if (retry) res.setHeader('Retry-After', retry);
+          return res.status(503).json({
+            code: 'GEMINI_BUSY',
+            error: 'O gerador de questões está com muita procura. Tente gerar o simulado novamente em alguns instantes.',
+          });
+        }
+      }
 
       if (!response.ok) {
         let detail = `HTTP ${response.status}`;
