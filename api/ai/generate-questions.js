@@ -314,21 +314,20 @@ ${formatBlock}`;
       : null;
 
     try {
-      const endpoint = `${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const request = {
+      const generateWithModel = (model) => fetch(`${GEMINI_API_BASE}/${model}:generateContent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         signal: controller?.signal,
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           generationConfig: {
-            ...(GEMINI_MODEL === 'gemini-3.8-flash' ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+            ...(model === 'gemini-3.8-flash' ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
             temperature: 0.7,
             responseMimeType: 'application/json',
           },
         }),
-      };
-      let response = await fetch(endpoint, request);
+      });
+      let response = await generateWithModel(GEMINI_MODEL);
       if (response.status === 503) {
         const retryAfter = response.headers.get('retry-after');
         const waitMs = retryAfter == null ? 1000 + Math.random() * 500
@@ -337,7 +336,8 @@ ${formatBlock}`;
         if (waitMs <= 3000 && waitMs < GEMINI_TIMEOUT_MS) {
           await response.body?.cancel();
           await delay(waitMs, undefined, { signal: controller?.signal });
-          response = await fetch(endpoint, request);
+          const retryModel = GEMINI_MODEL === 'gemini-3.8-flash' ? 'gemini-3.1-flash-lite' : GEMINI_MODEL;
+          response = await generateWithModel(retryModel);
         }
         if (response.status === 503) {
           const retry = response.headers.get('retry-after');
