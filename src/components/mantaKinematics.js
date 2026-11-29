@@ -163,7 +163,17 @@ for (let i = 0; i < VERTEX_COUNT; i++) {
     VERTEX_WUP_Y[i] = wUpY / len;
 }
 
-function projectVertexAtIndex(i, phase, rollPhase, hoverX, hoverY, isRest, target) {
+function bodyPose(phase, rollPhase, hoverX, hoverY) {
+    const bodyLift = -7.5 * Math.sin(phase - 0.35) - 0.8 * Math.sin(2 * phase - 0.18);
+    const bodySurge = 7.5 * Math.sin(phase - 0.78) + 0.9 * Math.sin(2 * phase - 0.26);
+    const bodyPitch = 0.042 * Math.cos(phase) - hoverY * 0.045;
+    const bankRoll = 0.052 * Math.sin(rollPhase) + hoverX * 0.075;
+    const driftX = 6.2 * Math.sin(rollPhase) + hoverX * 7;
+    const driftY = 4.6 * Math.sin(rollPhase * 2) + hoverY * 5;
+    return { bodyLift, bodySurge, bodyPitch, bankRoll, driftX, driftY };
+}
+
+function projectVertexAtIndex(i, phase, pose, isRest, target) {
     const B = MANTA_BASIS;
     const u = MANTA_UV_POINTS[i * 2];
     const v = MANTA_UV_POINTS[i * 2 + 1];
@@ -197,16 +207,12 @@ function projectVertexAtIndex(i, phase, rollPhase, hoverX, hoverY, isRest, targe
         vDef += tailMask * tailWaveLat;
     }
 
-    const bodyLift = -7.5 * Math.sin(phase - 0.35) - 0.8 * Math.sin(2 * phase - 0.18);
-    const bodySurge = 7.5 * Math.sin(phase - 0.78) + 0.9 * Math.sin(2 * phase - 0.26);
-    const bodyPitch = 0.042 * Math.cos(phase) - hoverY * 0.045;
-    const bankRoll = 0.052 * Math.sin(rollPhase) + hoverX * 0.075;
+    const { bodyLift, bodySurge, bodyPitch, bankRoll, driftX, driftY } = pose;
 
     const zBody = bodyLift + u * bodyPitch + v * bankRoll + tailMask * tailWaveZ;
     const uDef = u + bodySurge;
 
-    const driftX = 6.2 * Math.sin(rollPhase) + hoverX * 7;
-    const driftY = 4.6 * Math.sin(rollPhase * 2) + hoverY * 5;
+
 
     target.x = B.centerX + driftX + uDef * B.fwdX + vDef * B.wingX + zBody * B.upBodyX + zWing * VERTEX_WUP_X[i];
     target.y = B.centerY + driftY + uDef * B.fwdY + vDef * B.wingY + zBody * B.upBodyY + zWing * VERTEX_WUP_Y[i];
@@ -217,8 +223,9 @@ function projectVertexAtIndex(i, phase, rollPhase, hoverX, hoverY, isRest, targe
  * Builds the complete SVG path `d` string for a given swim phase and pointer bank.
  */
 export function buildMantaPath(phase, rollPhase = 0, hoverX = 0, hoverY = 0, isRest = false) {
+    const pose = isRest ? null : bodyPose(phase, rollPhase, hoverX, hoverY);
     for (let i = 0; i < VERTEX_COUNT; i++) {
-        projectVertexAtIndex(i, phase, rollPhase, hoverX, hoverY, isRest, sharedPt);
+        projectVertexAtIndex(i, phase, pose, isRest, sharedPt);
         sharedParts[i] = `${i === 0 ? 'M' : 'L'}${sharedPt.x.toFixed(2)},${sharedPt.y.toFixed(2)}`;
     }
     return `${sharedParts.join('')}Z`;
@@ -235,7 +242,7 @@ export function buildWakeData(tipIndex, phase, rollPhase, hoverX, hoverY) {
         const ageSec = frac * TRAIL_SPAN_SEC;
         const pastPhase = phase - ageSec * SWIM_OMEGA;
         const pastRoll = rollPhase - ageSec * SWIM_OMEGA * ROLL_RATIO;
-        projectVertexAtIndex(tipIndex, pastPhase, pastRoll, hoverX, hoverY, false, sharedPt);
+        projectVertexAtIndex(tipIndex, pastPhase, bodyPose(pastPhase, pastRoll, hoverX, hoverY), false, sharedPt);
         wakeXs[i] = sharedPt.x - B.fwdX * STREAM_SPEED * ageSec;
         wakeYs[i] = sharedPt.y - B.fwdY * STREAM_SPEED * ageSec;
     }

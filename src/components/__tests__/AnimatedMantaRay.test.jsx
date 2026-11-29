@@ -216,7 +216,7 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
             expect(shadowEl.getAttribute('transform')).toBe('translate(268 292) rotate(-31)');
             expect(shadowEl.getAttribute('opacity')).toBe('0.32');
 
-            const motes = container.querySelectorAll('circle[r]');
+            const motes = container.querySelectorAll('[data-manta-bubble]');
             expect(motes.length).toBeGreaterThan(0);
             motes.forEach((mote) => {
                 expect(mote.getAttribute('opacity')).toBe('0');

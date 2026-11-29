@@ -31,7 +31,6 @@ export default function AnimatedMantaRay({
     const shadowRef = useRef(null);
     const gradRef = useRef(null);
     const moteRefs = useRef([]);
-    const moteHighlightRefs = useRef([]);
 
     const hoverTargetRef = useRef({ x: 0, y: 0, active: false });
     const hoverCurrentRef = useRef({ x: 0, y: 0, speedBoost: 0 });
@@ -75,16 +74,7 @@ export default function AnimatedMantaRay({
             for (let i = 0; i < FLOW_MOTES.length; i++) {
                 const el = moteRefs.current[i];
                 if (!el) continue;
-                const m = FLOW_MOTES[i];
-                el.setAttribute('cx', String(m.startX));
-                el.setAttribute('cy', String(m.startY));
                 el.setAttribute('opacity', '0');
-                const highlight = moteHighlightRefs.current[i];
-                if (highlight) {
-                    highlight.setAttribute('cx', String(m.startX - m.r * 0.35));
-                    highlight.setAttribute('cy', String(m.startY - m.r * 0.35));
-                    highlight.setAttribute('opacity', '0');
-                }
             }
         };
 
@@ -193,15 +183,8 @@ export default function AnimatedMantaRay({
                     const my = ((m.startY - simTime * m.speed) % span + span) % span;
                     const mx = m.startX + Math.sin(simTime * 0.8 + m.phase * Math.PI * 2) * 3.5;
                     const edgeFade = Math.sin(((span - my) / span) * Math.PI);
-                    el.setAttribute('cx', mx.toFixed(1));
-                    el.setAttribute('cy', my.toFixed(1));
+                    el.setAttribute('transform', `translate(${mx.toFixed(1)} ${my.toFixed(1)})`);
                     el.setAttribute('opacity', (m.opacity * edgeFade).toFixed(3));
-                    const highlight = moteHighlightRefs.current[i];
-                    if (highlight) {
-                        highlight.setAttribute('cx', (mx - m.r * 0.35).toFixed(1));
-                        highlight.setAttribute('cy', (my - m.r * 0.35).toFixed(1));
-                        highlight.setAttribute('opacity', (m.opacity * edgeFade * 0.72).toFixed(3));
-                    }
                 }
             }
 
@@ -386,27 +369,27 @@ export default function AnimatedMantaRay({
                 {showFlow && (
                     <g aria-hidden="true">
                         {FLOW_MOTES.map((m, idx) => (
-                            <g key={`mote-${idx}`}>
-                                <circle
+                            <g key={`mote-${idx}`}
                                     ref={(el) => { moteRefs.current[idx] = el; }}
                                     data-manta-bubble="true"
-                                    cx={m.startX}
-                                    cy={m.startY}
+                                    opacity="0"
+                                >
+                                <circle
+                                    cx="0"
+                                    cy="0"
                                     r={m.r}
                                     fill="#cffafe"
                                     fillOpacity="0.16"
                                     stroke="#e0f7ff"
                                     strokeOpacity="0.86"
                                     strokeWidth="0.8"
-                                    opacity="0"
                                 />
                                 <circle
-                                    ref={(el) => { moteHighlightRefs.current[idx] = el; }}
-                                    cx={m.startX - m.r * 0.35}
-                                    cy={m.startY - m.r * 0.35}
+                                    cx={-m.r * 0.35}
+                                    cy={-m.r * 0.35}
                                     r={m.r * 0.19}
                                     fill="#ffffff"
-                                    opacity="0"
+                                    opacity="0.72"
                                 />
                             </g>
                         ))}
