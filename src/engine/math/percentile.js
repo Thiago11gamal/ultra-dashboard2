@@ -101,6 +101,7 @@ export const quickSelect = (arr, k) => {
     } else {
         copy = [];
         for (const value of arr) {
+            if (value == null || typeof value === 'boolean' || String(value).trim() === '') continue;
             const numeric = Number(value);
             if (Number.isFinite(numeric)) copy.push(numeric);
         }

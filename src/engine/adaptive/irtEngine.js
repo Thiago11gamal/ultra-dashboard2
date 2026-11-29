@@ -89,31 +89,25 @@ export function estimateIRTAbility(entries = [], options = {}) {
       Number.isFinite(Number(rawCorrectField));
     let explicitCorrect = hasExplicitCorrect ? Number(rawCorrectField) : NaN;
       if ((!Number.isFinite(rawTotal) || rawTotal <= 0) && !isSynthEntry && entry.topics != null) {
-        const safeTopics = safeArr(entry.topics);
-        let physTotal = 0;
-        let physCorrect = 0;
-        let hasPhysCorrect = false;
-        safeTopics.forEach((t) => {
-          if (!t || t.valid === false || t.validated === false) return;
-          const tTot = Number(t?.total ?? t?.questoes ?? t?.totalQuestoes ?? t?.questions) || 0;
-          const tCorrField = t?.correct ?? t?.acertos ?? t?.correctCount;
-          if (tTot > 0) {
-            physTotal += tTot;
-            if (!t?.isPercentage && isStrictNum(tCorrField)) {
-              physCorrect += clamp(Number(tCorrField), 0, tTot);
-              hasPhysCorrect = true;
-            }
+        let topicTotal = 0;
+        let topicCorrect = 0;
+        for (const topic of safeArr(entry.topics)) {
+          if (topic.valid === false || topic.validated === false) continue;
+          const count = Number(topic.total ?? topic.questoes ?? topic.totalQuestoes ?? topic.questions);
+          if (!Number.isFinite(count) || count <= 0) continue;
+          const correct = topic.correct ?? topic.acertos ?? topic.correctCount;
+          if (!topic.isPercentage && isStrictNum(correct)) {
+            topicTotal += count;
+            topicCorrect += clamp(Number(correct), 0, count);
+          } else {
+            const totals = extractTopicsTotals({ ...entry, topics: [topic] }, eMax, eMin);
+            topicTotal += totals.total;
+            topicCorrect += totals.correct;
           }
-        });
-        if (physTotal > 0 && hasPhysCorrect) {
-          rawTotal = physTotal;
-          explicitCorrect = physCorrect;
-        } else {
-          const tf = extractTopicsTotals(entry, eMax, eMin);
-          if (tf.total > 0) {
-            rawTotal = tf.total;
-            explicitCorrect = tf.correct;
-          }
+        }
+        if (topicTotal > 0) {
+          rawTotal = topicTotal;
+          explicitCorrect = topicCorrect;
         }
       }
       const rawBlanks = Math.max(0, Number(entry.blanks) || 0);

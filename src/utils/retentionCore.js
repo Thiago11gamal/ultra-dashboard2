@@ -162,7 +162,7 @@ export function getMasterySignal(entity, fallbackEntity = null, options = {}) {
   const qNorm = clamp(totalQ / 120, 0, 1);
   const accNorm = clamp((accuracy - 0.5) / 0.4, 0, 1);
 
-  const masterySignal = clamp((0.6 * qNorm) + (0.4 * accNorm), 0, 1);
+  const masterySignal = accNorm * (0.4 + 0.6 * qNorm);
 
   return {
     totalQ,

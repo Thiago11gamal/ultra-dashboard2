@@ -95,7 +95,7 @@ function sanitizeSubjects(subjects, defaultMin = DEFAULT_DOMAIN_MIN, defaultMax 
 
     return subjects.filter(Boolean).map(s => {
         const safeMean = toFiniteNumber(s?.mean, 0);
-        const safeSd = Math.max(1e-6, toFiniteNumber(s?.sd, 1));
+        const safeSd = Math.max(0, toFiniteNumber(s?.sd, 1));
         const hasMinCutoff = s?.minCutoff !== undefined && s?.minCutoff !== null && s?.minCutoff !== '';
         const safeMinCutoff = hasMinCutoff ? toFiniteNumber(s.minCutoff, 0) : null;
         const safeMinScore = toFiniteNumber(s?.minScore, defaultMin);
@@ -292,21 +292,12 @@ export function simulateNormalDistribution(
     const effectiveTarget = clamp(toFiniteNumber(targetScore, minScore), minScore, maxScore);
     const safeSimulations = sanitizeSimulations(simulations);
 
-    if (safeSD < 1e-5) {
-        // ✅ FIX: Com sd ≈ 0, a distribuição é degenerada.
-        // Usar comparação com tolerância relativa ao domínio.
-        const domainWidth = Math.max(1e-9, maxScore - minScore);
-        const EPS = domainWidth * 1e-6;
-        let prob;
-        if (safeMean > effectiveTarget + EPS) {
-            prob = 100;
-        } else if (safeMean < effectiveTarget - EPS) {
-            prob = 0;
-        } else {
-            prob = 50; // Fronteira exata
-        }
+    const fixedGlobalScore = safeSD < 1e-5;
+    const activeSubjects = subjects.filter(s => s.weight > 1e-6);
+    if (fixedGlobalScore && activeSubjects.length === 0 && historicalCutoffs.length === 0) {
+        const prob = safeMean >= effectiveTarget ? 100 : 0;
 
-        const kdeOffset = Math.max(1e-4, domainWidth * 0.001);
+        const kdeOffset = Math.max(1e-4, (maxScore - minScore) * 0.001);
         return {
             simulationCount: safeSimulations,
             probability: prob,
@@ -388,12 +379,8 @@ export function simulateNormalDistribution(
     // era sobrescrito pela média SÓ delas — as demais eram descartadas da
     // probabilidade silenciosamente. minCutoff agora só afeta a restrição de
     // aprovação (passedMins), nunca a composição do score.
-    const allSubjects = sanitizeSubjects(subjects, minScore, maxScore).filter(s => {
-        const w = Number(s?.weight);
-        return Number.isFinite(w) && w > 1e-6;
-    });
-    const subjectStats = allSubjects.map(s => {
-        const safeSd = Math.max(1e-6, toFiniteNumber(s.sd, 1));
+    const subjectStats = activeSubjects.map(s => {
+        const safeSd = Math.max(0, toFiniteNumber(s.sd, 1));
         const safeImmunity = toFiniteNumber(s.immunityFactor, 1.0);
         return {
             ...s,
@@ -505,7 +492,7 @@ export function simulateNormalDistribution(
         }
 
         let score = clamp(safeMean, minScore, maxScore);
-        if (subjectParams.length === 0) {
+        if (subjectParams.length === 0 && !fixedGlobalScore) {
             const drawnScore = sampleTruncatedNormal(muParam, safeSD, minScore, maxScore, rng);
             if (Number.isFinite(drawnScore)) score = drawnScore;
         }
@@ -545,7 +532,7 @@ export function simulateNormalDistribution(
 
             for (let j = 0; j < choleskySize; j++) {
                 const sp = subjectParams[j];
-                const rawSample = sampledSubjectsBuffer[j];
+                const rawSample = subjectStats[j].sd === 0 ? sp.mean : sampledSubjectsBuffer[j];
                 const subjScore = Number.isFinite(rawSample)
                     ? clamp(rawSample, sp.minScore, sp.maxScore)
                     : sp.mean;

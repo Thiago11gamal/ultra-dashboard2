@@ -52,7 +52,7 @@ export function computeBrierScore(probability01, observedBinary) {
   const rawP = Number(probability01);
   if (!Number.isFinite(rawP)) return null;
   const p = Math.max(0, Math.min(1, rawP));
-  const y = observedBinary ? 1 : 0;
+  const y = observedBinary === true || observedBinary === 1 || observedBinary === '1' || observedBinary === 'true' ? 1 : 0;
   return (p - y) ** 2;
 }
 
@@ -61,12 +61,12 @@ export function computeLogLoss(probability01, observedBinary) {
   const rawP = Number(probability01);
   const safeP = Number.isFinite(rawP) ? rawP : 0.5;
   const p = Math.max(epsilon, Math.min(1 - epsilon, safeP));
-  const y = observedBinary ? 1 : 0;
+  const y = observedBinary === true || observedBinary === 1 || observedBinary === '1' || observedBinary === 'true' ? 1 : 0;
   return -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
 }
 
 export function summarizeCalibration(scores = [], options = {}) {
-  const maxPenalty = Math.max(0, Math.min(1, Number(options.maxPenalty) || 0.25));
+  const maxPenalty = Math.max(0, Math.min(1, isStrictFiniteNum(options.maxPenalty) ? Number(options.maxPenalty) : 0.25));
   const baseline = Number.isFinite(options.baseline) ? options.baseline : 0.18;
   if (!Array.isArray(scores) || scores.length === 0) {
     return { avgBrier: null, calibrationPenalty: 0, sampleSize: 0 };
@@ -580,7 +580,21 @@ export function conformalizedCalibrationInterval(probability01, pairs = [], alph
   let high = p + qHat;
   if (high > 1) { low -= (high - 1); high = 1; }
   if (low < 0) { high += (0 - low); low = 0; }
-  return { low: Math.max(0, low), high: Math.min(1, high), qHat };
+  // Include the observed success rate of comparable forecasts when calibration is biased.
+  const bin = value => Math.min(9, Math.floor(value * 10));
+  const local = clean.filter(pair => bin(pair.probability) === bin(p));
+  if (local.length >= 8 && !Number.isFinite(options?.maxQ)) {
+    const count = local.length;
+    const rate = kahanSum(local.map(pair => pair.observed)) / count;
+    const z2 = zScore ** 2;
+    const center = (rate + z2 / (2 * count)) / (1 + z2 / count);
+    const margin = zScore * Math.sqrt(rate * (1 - rate) / count + z2 / (4 * count ** 2)) / (1 + z2 / count);
+    low = Math.min(low, center - margin);
+    high = Math.max(high, center + margin);
+  }
+  low = Math.max(0, low);
+  high = Math.min(1, high);
+  return { low, high, qHat: Number.isFinite(options?.maxQ) ? qHat : Math.max(qHat, p - low, high - p) };
 }
 
 // FIX F3: Akaike weights + complexidade + shrink p/ uniforme

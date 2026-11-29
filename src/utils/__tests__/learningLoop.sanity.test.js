@@ -91,9 +91,9 @@ describe('Lote 1 — conformalizedCalibrationInterval (FIX F4)', () => {
   it('miscalibração extrema → intervalo largo (teto adaptativo)', () => {
     const bad = Array.from({ length: 12 }, () => ({ probability: 0.9, observed: 0 }));
     const c = conformalizedCalibrationInterval(0.9, bad, 0.1);
-    const expectedMaxQ = Math.min(0.5, 1.5 / Math.sqrt(12));
-    expect(c.qHat).toBeCloseTo(expectedMaxQ, 5);
-    expect(c.high - c.low).toBeCloseTo(expectedMaxQ * 2, 5);
+    expect(c.low).toBeCloseTo(0, 10);
+    expect(c.high).toBe(1);
+    expect(c.qHat).toBeCloseTo(0.9, 5);
 
     // Com teto explícito
     const cExplicit = conformalizedCalibrationInterval(0.9, bad, 0.1, { maxQ: 0.35 });

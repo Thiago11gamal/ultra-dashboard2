@@ -82,7 +82,7 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
   const data = useMemo(() => {
     void dayTick;
     return computeEfficientAllocation(categories, studyLogs, {
-      weeklyBudgetHours: weeklyBudget || undefined,
+      weeklyBudgetHours: weeklyBudget ?? undefined,
       targetScore,
       minScore,
       maxScore,
@@ -95,7 +95,7 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
 
   const commitBudgetDraft = (raw) => {
     const parsed = Number(raw);
-    const clamped = Number.isFinite(parsed) ? Math.max(4, Math.min(70, Math.round(parsed))) : effectiveBudget;
+    const clamped = raw !== '' && Number.isFinite(parsed) ? Math.max(0, Math.min(70, Math.floor(parsed * 2) / 2)) : effectiveBudget;
     setWeeklyBudget(clamped);
     setBudgetDraft(null);
   };
@@ -123,7 +123,8 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
           <span className="font-semibold">Orçamento semanal:</span>
           <input
             type="number"
-            min={4}
+            min={0}
+            step={0.5}
             max={70}
             aria-label="Orçamento semanal de horas"
             value={budgetDraft !== null ? budgetDraft : String(effectiveBudget)}
@@ -131,8 +132,8 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
               const raw = e.target.value;
               setBudgetDraft(raw);
               const parsed = Number(raw);
-              if (raw !== '' && Number.isFinite(parsed) && parsed >= 4 && parsed <= 70) {
-                setWeeklyBudget(Math.round(parsed));
+              if (raw !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 70) {
+                setWeeklyBudget(Math.floor(parsed * 2) / 2);
               }
             }}
             onBlur={(e) => commitBudgetDraft(e.target.value)}

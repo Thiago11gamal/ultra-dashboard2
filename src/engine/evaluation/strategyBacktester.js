@@ -518,8 +518,8 @@ export function runCoachStrategyBacktest(config = {}) {
           // FIX: isolar histórico e tarefas da categoria e das demais categorias ao cutoff do split (zero target leakage)
           const cutoffMs = toTime(split.trainLastDate);
           const isolateTasksBefore = (tasks) => {
-            if (!Array.isArray(tasks) || !Number.isFinite(cutoffMs)) return tasks;
-            return tasks
+            if (!Number.isFinite(cutoffMs)) return tasks;
+            return safeArray(tasks)
               .filter((task) => {
                 if (!task) return false;
                 const createdMs = toTime(task.createdAt);

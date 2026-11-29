@@ -93,13 +93,14 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
   });
 
   const inferredWeeklyBudget = totalMins28 > 60 ? clamp(Math.round((totalMins28 / 60) / 4), 6, 56) : 20;
-  const weeklyBudgetHours = Math.max(4, Number(options.weeklyBudgetHours) || inferredWeeklyBudget);
+  const weeklyBudgetHours = isStrictNum(options.weeklyBudgetHours)
+    ? Math.max(0, Number(options.weeklyBudgetHours)) : inferredWeeklyBudget;
 
   // M6 FIX: respeitar explicitamente weight === 0 (P0) em vez de convertê-lo para 10 via `|| 10`.
   const resolveCategoryWeight = (cat) => {
     if (!isStrictNum(cat?.weight)) return 10;
     const w = Number(cat.weight);
-    return w <= 0 ? 0 : Math.max(0.5, w);
+    return Math.max(0, w);
   };
 
   const totalWeight = cats.reduce((acc, c) => acc + resolveCategoryWeight(c), 0);
@@ -355,6 +356,8 @@ export function generateOptimalWeeklySchedule(
     weeklyBudgetHours: totalBudget,
   });
 
+  if (!allocation.hasData) return { events: [], summary: null };
+
   const circadian = buildCircadianHeatmapData(studyLogs, studySessions, simuladoRows, options);
   const peakSlotHour = circadian.peakAccuracyCell
     ? circadian.peakAccuracyCell.slotIdx * 2
@@ -364,7 +367,7 @@ export function generateOptimalWeeklySchedule(
   // Build pool of 1-hour blocks prioritized by cutoff risk + FSRS urgency + Knowledge Graph blockers
   // Arredondamento por maiores restos (Hamilton) garantindo soma exata === totalBudget sem estouro
   const totalOptHours = allocation.subjects.reduce((acc, s) => acc + Math.max(0, Number(s.optimalHours) || 0), 0) || 1;
-  const rawShares = allocation.subjects.map((subj) => {
+  const rawShares = allocation.subjects.filter(s => s.optimalHours > 0).map((subj) => {
     const exact = (Math.max(0, Number(subj.optimalHours) || 0) / totalOptHours) * totalBudget;
     return { subj, floor: Math.floor(exact), frac: exact - Math.floor(exact) };
   });
@@ -481,11 +484,20 @@ export function rebalanceRemainingWeekSchedule(
   const startOfWeekMs = todayNoon.getTime() - mondayIndex * MS_PER_DAY;
 
   const safeLogs = safeArr(studyLogs).filter((l) => l && l.type !== 'flashcard');
-  const studiedByDay = new Map();
+  const namesById = new Map(safeArr(categories).filter(c => c.id != null).map(c => [String(c.id), normalize(c.name)]));
+  const blockKey = (day, item) => {
+    const subject = namesById.get(String(item.categoryId ?? item.subjectId))
+      || normalize(item.subject || item.categoryName || item.category || '');
+    return JSON.stringify([day, subject]);
+  };
+  const studyMinutes = new Map();
   safeLogs.forEach((l) => {
     const dk = getDateKey(l.date || l.createdAt);
     const m = getPositiveLogMinutes(l);
-    if (dk && m > 0) studiedByDay.set(dk, (studiedByDay.get(dk) || 0) + m);
+    if (dk && m > 0) {
+      const key = blockKey(dk, l);
+      studyMinutes.set(key, (studyMinutes.get(key) || 0) + m);
+    }
   });
 
   // Conta blocos perdidos nesta semana antes de hoje
@@ -495,8 +507,11 @@ export function rebalanceRemainingWeekSchedule(
     if (!ev || !ev.date || ev.date >= todayKey) return;
     const evMs = parseNoonLocal(ev.date)?.getTime();
     if (!Number.isFinite(evMs) || evMs < startOfWeekMs) return;
-    const studiedMins = studiedByDay.get(ev.date) || 0;
-    if (studiedMins < 30) missedBlocks += 1;
+    const key = blockKey(ev.date, ev);
+    const available = studyMinutes.get(key) || 0;
+    const duration = Number(ev.duration) > 0 ? Number(ev.duration) : 60;
+    if (available < duration) missedBlocks += 1;
+    studyMinutes.set(key, Math.max(0, available - duration));
   });
 
   // Redistribui orçamento restante + compensação suave de até +1h/dia (máx 6h/dia)
