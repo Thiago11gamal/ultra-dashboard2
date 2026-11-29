@@ -314,10 +314,10 @@ ${formatBlock}`;
       : null;
 
     try {
-      const generateWithModel = (model) => fetch(`${GEMINI_API_BASE}/${model}:generateContent`, {
+      const generateWithModel = (model, signal = controller?.signal) => fetch(`${GEMINI_API_BASE}/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        signal: controller?.signal,
+        signal,
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           generationConfig: {
@@ -327,16 +327,37 @@ ${formatBlock}`;
           },
         }),
       });
-      let response = await generateWithModel(GEMINI_MODEL);
+      const hasBackup = GEMINI_MODEL === 'gemini-3.8-flash';
+      const backupModel = 'gemini-3.1-flash-lite';
+      let response;
+      let data;
+      let usedBackup = false;
+      if (hasBackup) {
+        const firstAttempt = new AbortController();
+        const signal = AbortSignal.any([controller.signal, firstAttempt.signal]);
+        const timer = setTimeout(() => firstAttempt.abort(), Math.min(20_000, GEMINI_TIMEOUT_MS / 2));
+        try {
+          response = await generateWithModel(GEMINI_MODEL, signal);
+          if (response.ok) data = await response.json();
+        } catch (error) {
+          if (!firstAttempt.signal.aborted || controller.signal.aborted) throw error;
+          usedBackup = true;
+          response = await generateWithModel(backupModel);
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        response = await generateWithModel(GEMINI_MODEL);
+      }
       if (response.status === 503) {
         const retryAfter = response.headers.get('retry-after');
-        const waitMs = retryAfter == null ? 1000 + Math.random() * 500
+        const waitMs = retryAfter == null ? (hasBackup ? 0 : 1000 + Math.random() * 500)
           : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
           : Math.max(0, Date.parse(retryAfter) - Date.now());
-        if (waitMs <= 3000 && waitMs < GEMINI_TIMEOUT_MS) {
+        if (!usedBackup && waitMs <= 3000 && waitMs < GEMINI_TIMEOUT_MS) {
           await response.body?.cancel();
           await delay(waitMs, undefined, { signal: controller?.signal });
-          const retryModel = GEMINI_MODEL === 'gemini-3.8-flash' ? 'gemini-3.1-flash-lite' : GEMINI_MODEL;
+          const retryModel = hasBackup ? backupModel : GEMINI_MODEL;
           response = await generateWithModel(retryModel);
         }
         if (response.status === 503) {
@@ -360,7 +381,7 @@ ${formatBlock}`;
         return res.status(502).json({ error: `Erro ao consultar API Gemini: ${detail}` });
       }
 
-      const data = await response.json();
+      if (data === undefined) data = await response.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const textPart = parts.find((p) => p.text && !p.thought) || parts.find((p) => p.text);
       const parsed = parseExtractedJson(textPart?.text || '[]');
