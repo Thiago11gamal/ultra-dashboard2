@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, fireEvent, act } from '@testing-library/react';
+import { render, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { renderHook } from '@testing-library/react';
 
@@ -61,6 +61,7 @@ describe('Evolution Menu 2026 Audit - Regression Suite (16 Fixes)', () => {
   const originalStoreState = useAppStore.getState();
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     useAppStore.setState(originalStoreState, true);
   });

@@ -466,6 +466,7 @@ describe('Evolution Menu — Data-to-Visual Parity Verification Suite', () => {
       expect(container.textContent).not.toContain('Desbloqueie sua Evolução');
       expect(container.querySelector('#evolution-chart-container')).not.toBeNull();
     } finally {
+      cleanup();
       useAppStore.setState(prevState);
     }
   });

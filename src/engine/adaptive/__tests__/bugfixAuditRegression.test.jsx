@@ -283,6 +283,7 @@ describe('Bugfix Audit Regression Suite (12 verified bugs)', () => {
       render(<AdaptiveMaturityBadge compact autoSync />);
       expect(patchSpy).not.toHaveBeenCalled();
     } finally {
+      cleanup();
       useAppStore.setState({
         appState: prevState.appState,
         patchData: prevState.patchData,

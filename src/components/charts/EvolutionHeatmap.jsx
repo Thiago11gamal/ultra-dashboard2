@@ -13,6 +13,7 @@ let terminateTimer = null;
 function getSharedWorker(holderToken) {
     if (terminateTimer) { clearTimeout(terminateTimer); terminateTimer = null; }
     if (!sharedWorker) {
+        if (typeof Worker === 'undefined') return null;
         try {
             sharedWorker = new Worker(
                 new URL('../../engine/heatmap.worker.js', import.meta.url),

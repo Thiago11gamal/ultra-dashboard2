@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { renderHook } from '@testing-library/react';
 import { useAppStore } from '../../store/useAppStore.js';
@@ -28,6 +28,17 @@ import VerifiedStats from '../../components/VerifiedStats.jsx';
 import WeeklyAnalysis from '../../components/WeeklyAnalysis.jsx';
 import { EfficientAllocationChart } from '../../components/charts/Analytics/EfficientAllocationChart.jsx';
 import { SyllabusBurndownChart } from '../../components/charts/Analytics/SyllabusBurndownChart.jsx';
+
+// jsdom has no layout engine. Give responsive charts an initial viewport for this rendering suite.
+vi.mock('recharts', async (importOriginal) => {
+  const charts = await importOriginal();
+  return {
+    ...charts,
+    ResponsiveContainer: (props) => (
+      <charts.ResponsiveContainer initialDimension={{ width: 800, height: 260 }} {...props} />
+    ),
+  };
+});
 
 describe('Stats Menu Full Forensic Audit Fixes (M1-M14, D1-D7, B1-B7)', () => {
   beforeEach(() => {

@@ -479,7 +479,8 @@ describe('Auditoria Matemática - Fixes Cirúrgicos Verificados', () => {
       { categoryId: 'dir', score: 60, date: new Date(now.getTime() - 2 * dayMs).toISOString() }
     ];
     const res = calculateUrgency({ id: 'dir', name: 'Direito', weight: 5 }, sims, logs, { now, maxScore: 100 });
-    expect(res.recommendation).toContain('Estafa');
+    expect(res.details.isBurnoutRisk).toBe(true);
+    expect(res.recommendation).toContain('Carga de estudo elevada');
   });
 
   it('29. extractMetrics: normaliza globalMcStats para a escala própria da categoria', () => {

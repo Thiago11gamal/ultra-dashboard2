@@ -70,6 +70,7 @@ function startCleanup() {
 }
 
 function initSharedWorker() {
+    if (typeof Worker === 'undefined') return;
     startCleanup(); // Garantir coletor ativo mesmo após stopCleanup() em remount / StrictMode
     if (sharedWorker || workerCrashCount >= MAX_WORKER_CRASHES) return;
     try {
