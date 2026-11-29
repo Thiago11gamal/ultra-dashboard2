@@ -437,7 +437,8 @@ describe('COACH AI DATA INTEGRITY AUDIT', () => {
       const safeAlert = goals.find(g => String(g.id).includes('-mc-safe-'));
       expect(safeAlert).toBeDefined();
       expect(safeAlert.text).toContain('[STATUS]');
-      expect(safeAlert.text).toContain('CRUZEIRO SEGURO');
+      expect(safeAlert.alertKind).toBe('onTrack');
+      expect(safeAlert.analysis.details).toContain('pts');
     });
 
     it('_buildSortedTopics merges topic history from simuladoStats.history and simuladoRows without dropping or double-counting', () => {

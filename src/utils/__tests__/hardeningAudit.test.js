@@ -142,7 +142,7 @@ describe('Hardening Audit: Erros 37-48', () => {
     test('Erro 48: calculateUrgency deve aceitar peso com vírgula', () => {
         const category = { id: 'c1', name: 'Matematica', weight: '7,5' };
         const result = calculateUrgency(category, [], [], { 
-            allCategories: [category] 
+            allCategories: [category, { id: 'c2', weight: '2,5' }] 
         });
         // Sem o fix, '7,5' viraria 5 (fallback). Com o fix, vira 7.5
         // weight no retorno é boundedWeight * 20 -> 7.5 * 20 = 150

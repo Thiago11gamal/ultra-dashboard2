@@ -242,7 +242,7 @@ describe('generateDailyGoals — limites', () => {
       expect(editalTask.analysis?.reason).toContain('Cobertura de Edital');
     });
 
-    it('Nível 3: Gera SRS Blitz quando há flashcards vencidos da disciplina', () => {
+    it('Nível 3: Gera Flashcards para revisar quando há flashcards vencidos da disciplina', () => {
       const now = new Date('2026-03-30');
       const categories = [
         {
@@ -267,7 +267,7 @@ describe('generateDailyGoals — limites', () => {
 
       const tasks = generateDailyGoals(categories, [], [], { maxScore: 100, now, flashcardDecks });
       expect(tasks.length).toBeGreaterThan(0);
-      const srsTask = tasks.find(t => t.text.includes('SRS Blitz') || t.topicName?.includes('SRS Blitz'));
+      const srsTask = tasks.find(t => t.text.includes('Flashcards para revisar') || t.topicName?.includes('Flashcards para revisar'));
       expect(srsTask).toBeDefined();
       expect(srsTask.text).toContain('2 Flashcards');
       expect(srsTask.analysis?.reason).toContain('Repetição Espaçada');

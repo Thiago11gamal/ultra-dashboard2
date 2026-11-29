@@ -1,4 +1,5 @@
 // ==================== CONSTANTES ====================
+import { syllabusWeight, relativeWeight, forecastText, rotateTiedSubjects } from './coach/studyPlanRules.js';
 import { calculateMSSD, calculateSlope } from '../engine/projection.js';
 import { useAppStore } from '../store/useAppStore.js';
 import { computeForgettingRisk } from '../engine/diagnostics.js';
@@ -147,7 +148,7 @@ function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, 
         const intensity = Math.pow((75 - retention) / 75, 1.2);
         const boost = cfg.SRS_BOOST * 2.0 * intensity;
         let label;
-        if (retention < 30) label = "⚠️ Memória Crítica (Risco de Branco)";
+        if (retention < 30) label = "⚠️ Retome este assunto";
         else if (retention < 55) label = "🧠 Revisão Necessária (Curva de Esquecimento)";
         else label = "🔄 Revisão de Reforço";
         return { boost, label };
@@ -215,40 +216,8 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const targetScore = Math.min(maxScore, Math.max(minScore, unclampedTarget));
     const targetScoreLabel = safeOptions.targetScoreLabel ?? Math.round(((targetScore - minScore) / domain) * 100);
 
-    let rawWeightVal = safeCategory.weight;
-    if (typeof rawWeightVal === 'string') {
-        const trimmedWeight = rawWeightVal.trim();
-        if (trimmedWeight.includes(',')) {
-            rawWeightVal = trimmedWeight.replace(/\./g, '').replace(',', '.');
-        } else if (/^[1-9]\d{0,2}(\.\d{3}){2,}$/.test(trimmedWeight)) {
-            rawWeightVal = trimmedWeight.replace(/\./g, '');
-        } else {
-            rawWeightVal = trimmedWeight;
-        }
-    }
-    const parsedWeight = Number(rawWeightVal);
-    const rawWeight = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 5;
-    // Normalização proporcional de pesos: preserva escala [1..10] legada e evita saturação em editais [10..50+] ou [0..1]
-    const allCatWeights = safeArray(safeOptions.allCategories)
-        .map((c) => {
-            let v = c?.weight;
-            if (typeof v === 'string') {
-                const t = v.trim();
-                v = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
-            }
-            const n = Number(v);
-            return Number.isFinite(n) && n > 0 ? n : null;
-        })
-        .filter((n) => n !== null);
-    const maxObservedWeight = Math.max(rawWeight, ...allCatWeights, 0);
-    let boundedWeight;
-    if (maxObservedWeight > 10) {
-        boundedWeight = Math.min(10, Math.max(1, (rawWeight / maxObservedWeight) * 10));
-    } else if (maxObservedWeight > 0 && maxObservedWeight <= 1 && allCatWeights.length > 0) {
-        boundedWeight = Math.min(10, Math.max(1, (rawWeight / maxObservedWeight) * 10));
-    } else {
-        boundedWeight = Math.min(10, Math.max(1, rawWeight));
-    }
+    const rawWeight = syllabusWeight(safeCategory.weight);
+    const boundedWeight = relativeWeight(rawWeight, safeArray(safeOptions.allCategories));
     const weight = boundedWeight * 20;
     const weightLabel = boundedWeight <= 3 ? '1 — Baixa' : boundedWeight <= 7 ? '2 — Média' : '3 — Alta';
 
@@ -596,12 +565,25 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         if (!log) return false;
         const matchesId = categoryId && (log?.categoryId === categoryId || String(log?.categoryId) === String(categoryId));
         const matchesName = catName && isSubjectMatch(log?.subject || log?.categoryName || log?.materia || '', catName);
-        const validTime = (normalizeDate(log.date || log.createdAt) || new Date(0)).getTime() > 0;
+        const logDate = normalizeDate(log.date || log.createdAt);
+        const validTime = logDate && logDate.getTime() > 0 && getDateKey(logDate) <= getDateKey(referenceDate);
         return (matchesId || matchesName) && validTime;
     });
 
     const MIN_MINUTES_VALID_STUDY = 15;
-    const validStudyLogs = categoryStudyLogs.filter(log => sanitizeMinutes(log.minutes ?? log.minutos ?? log.duration) >= MIN_MINUTES_VALID_STUDY);
+    const minutesByDay = new Map();
+    const logDay = log => getDateKey(log.date || log.createdAt);
+    const todayKey = getDateKey(referenceDate);
+    for (const log of categoryStudyLogs) {
+        const day = logDay(log);
+        if (day && day <= todayKey) {
+            const minutes = sanitizeMinutes(log.minutes ?? log.minutos ?? log.duration);
+            minutesByDay.set(day, (minutesByDay.get(day) || 0) + minutes);
+        }
+    }
+    const validStudyLogs = categoryStudyLogs.filter(log =>
+        sanitizeMinutes(log.minutes ?? log.minutos ?? log.duration) > 0 &&
+        minutesByDay.get(logDay(log)) >= MIN_MINUTES_VALID_STUDY);
 
     if (validStudyLogs.length > 0) {
         const sortedLogs = [...validStudyLogs].sort((a, b) =>
@@ -1186,7 +1168,9 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
             cfg,
             minScore
         );
-        mcUrgencyBoost = continuous.boost;
+        // Reaching an intermediate target is progress, but cannot cancel urgency toward the final goal.
+        mcUrgencyBoost = metrics.effectiveMCTarget < targetScore
+            ? Math.max(0, continuous.boost) : continuous.boost;
         mcRiskLabel = continuous.riskLabel;
         const globalProbability = options.globalMcStats && Number.isFinite(options.globalMcStats.probability)
             ? options.globalMcStats.probability
@@ -1274,23 +1258,8 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         ? totalRecentMinutesCat / totalRecentMinutesAll
         : (1 / activeCount);
     // Usa pesos brutos positivos reais para idealShare (evita clamp [1..10] que distorcia editais com pesos 10..50)
-    const totalSyllabusWeight = allCategoriesSafe.reduce((acc, c) => {
-        if (!c) return acc;
-        let rawW = c.weight;
-        if (typeof rawW === 'string') {
-            const trimmedW = rawW.trim();
-            if (trimmedW.includes(',')) {
-                rawW = trimmedW.replace(/\./g, '').replace(',', '.');
-            } else if (/^[1-9]\d{0,2}(\.\d{3}){2,}$/.test(trimmedW)) {
-                rawW = trimmedW.replace(/\./g, '');
-            } else {
-                rawW = trimmedW;
-            }
-        }
-        const parsedW = Number(rawW);
-        const w = (c.weight !== undefined && Number.isFinite(parsedW) && parsedW > 0) ? parsedW : 5;
-        return acc + w;
-    }, 0);
+    const totalSyllabusWeight = allCategoriesSafe.reduce((sum, category) =>
+        category ? sum + syllabusWeight(category.weight) : sum, 0);
     const rawCatWeight = Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) > 0
         ? Number(metrics.rawWeight)
         : (Number.isFinite(Number(metrics.boundedWeight)) && Number(metrics.boundedWeight) > 0
@@ -1518,20 +1487,20 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
         ? `Você estudou ${recentHours.toFixed(1)}h esta semana (seu normal é ~${baselineHoursPerWeek.toFixed(1)}h), mas a nota estagnou.`
         : '';
     const isBurnoutRisk = (isHighVolume || (isHighFrequency && recentHours > 5.0)) && isStagnant && recentStudyDays >= 3;
+    const prediction = mcHasData && Number.isFinite(mcProbability) && Number.isFinite(effectiveMCTarget)
+        ? forecastText(mcProbability, effectiveMCTarget, targetScore, effectiveMCDays) : '';
     const hasSimulados = relevantSimulados.length > 0;
     const hasData = hasSimulados || categoryStudyLogs.length > 0;
     // Ordem corrigida: crítico > burnout > SRS > cruzeiro seguro
     if (mcHasData && mcRiskLabel === 'critical') {
-        const burnoutNote = isBurnoutRisk ? ` (⚠️ ${burnoutMsg || 'Sinais de estafa — mude o método.'})` : '';
-        const targetInfo = effectiveMCTarget < targetScore ? ` (Meta ZDP: ${formatValue(effectiveMCTarget)})` : '';
-        const globalNote = globalProjectedPct != null ? ` [Global: ${formatPercent(globalProjectedPct)}]` : '';
-        recommendation = `🎯 Projeção Crítica: ${Math.round(mcProbability)}% de chance. Risco Crítico.${targetInfo}${globalNote}${burnoutNote}`;
+        const burnoutNote = isBurnoutRisk ? ` (⚠️ ${burnoutMsg || 'Confira se a carga de estudo desta semana foi adequada.'})` : '';
+        recommendation = [prediction, 'Revise os assuntos com mais erros.', burnoutNote.trim()].filter(Boolean).join(' ');
     } else if (isBurnoutRisk) {
-        recommendation = `🛑 Risco de Estafa: ${burnoutMsg || 'Você estudou muito mas a nota não reagiu.'} Considere descansar.`;
+        recommendation = `Carga de estudo elevada. ${burnoutMsg || 'Você estudou muito mas a nota não reagiu.'} Considere descansar.`;
     } else if (srsBoost > 0) {
         recommendation = `${srsLabel} - Não pule essa revisão!`;
     } else if (mcHasData && mcRiskLabel === 'safe') {
-        recommendation = `🏆 Cruzeiro Seguro (${formatPercent(mcProbability)} nas projeções). Modo de manutenção ativado.`;
+        recommendation = prediction + (effectiveMCTarget < targetScore ? ' Continue avançando até a meta final.' : ' Mantenha as revisões programadas.');
     } else if (hasSimulados && mssdVolatility > cfg.MC_VOLATILITY_HIGH * (domain / 100) && trend > 0) {
         recommendation = "Desempenho Oscilante: Foque em preencher lacunas de base";
     } else if (hasSimulados && trend < -trendThreshold) {
@@ -1550,7 +1519,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
                     ? `Tarefa de prioridade alta pendente (${daysSinceLastStudy}d sem estudar)`
                     : "Tarefa de prioridade alta pendente — avance no edital");
         } else if (recencyUnknown) {
-            recommendation = "Matéria ainda não iniciada — comece pelos tópicos pendentes";
+            recommendation = "Ainda há poucos registros nesta matéria. Escolha um assunto pendente para começar.";
         } else if (daysSinceLastStudy >= 7) {
             recommendation = `Há ${daysSinceLastStudy} dias sem estudo — retome a prática nesta matéria`;
         } else {
@@ -1608,6 +1577,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
             efficiencyBridgeBoost: 0,
             balanceBridgeBoost: safeFixedNumber(balanceBridgeBoost),
             weight,
+            boundedWeight: metrics.boundedWeight,
             srsLabel,
             isBurnoutRisk,
             crunchMultiplier: safeFixedNumber(crunchMultiplier),
@@ -1631,7 +1601,8 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
                 riskLabel: mcRiskLabel,
                 volatility: safeFixedNumber(mcResult?.volatility),
                 meanProjected: safeFixedNumber(mcResult?.mean),
-                effectiveMCTarget: safeFixedNumber(effectiveMCTarget),
+                finalTarget: targetScore,
+                effectiveMCTarget,
                 effectiveMCDays: Number.isFinite(Number(effectiveMCDays)) ? Number(effectiveMCDays) : 0,
                 globalProjectedMean: globalProjectedMean != null ? safeFixedNumber(globalProjectedMean, 1) : null,
                 diagnostics: mcResult?.diagnostics || null,
@@ -1672,7 +1643,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
             },
             humanReadable: {
                 "Média": hasSimulados ? formatPercent(((averageScore - minScore) / domain) * 100) : "Sem dados",
-                "Recência": recencyUnknown ? "Nunca" : (daysSinceLastStudy === 0 ? "Hoje" : `${daysSinceLastStudy} dias`),
+                "Recência": recencyUnknown ? "Sem registro suficiente" : (daysSinceLastStudy === 0 ? "Hoje" : `${daysSinceLastStudy} dias`),
                 "Tendência": hasSimulados ? (trend > (0.5 * (domain / 100)) ? `↑ +${formatValue(trend)}` : trend < (-0.5 * (domain / 100)) ? `↓ ${formatValue(trend)}` : "→ Estável") : "Sem dados",
                 "Instabilidade": hasSimulados ? `±${formatValue(mssdVolatility)} pts` : "Sem dados",
                 "Probabilidade (MC)": mcHasData ? formatPercent(mcProbability) : "Dados insuf.",
@@ -2154,7 +2125,7 @@ export const getSuggestedFocus = (categories, simulados, studyLogs = [], options
         if (rawA !== rawB) return rawB - rawA;
         return String(a.id || '').localeCompare(String(b.id || ''));
     });
-    const top = ranked[0];
+    const top = rotateTiedSubjects(ranked, getDateKey(options.now || new Date()))[0];
     if (!top) return null;
     const maxScore = options.maxScore ?? top.maxScore ?? 100;
     const minScore = options.minScore ?? top.minScore ?? 0;
@@ -2163,6 +2134,7 @@ export const getSuggestedFocus = (categories, simulados, studyLogs = [], options
     const topicOptions = {
         ...options,
         studyLogs: options?.studyLogs ?? studyLogs,
+        boundedWeight: clonedUrgency?.details?.boundedWeight,
         mcRiskLabel: clonedUrgency?.details?.monteCarlo?.riskLabel ?? null,
     };
     const result = {
@@ -2241,16 +2213,7 @@ function _buildSortedTopics(category, simulados = [], maxScore = 100, minScore =
             lastSimTimestamp = currTime;
         }
     }
-    const scoreChecksum = allSourcesForHash.reduce((acc, s, index) => {
-        if (!s) return acc;
-        const parsed = getSafeScore(s, catMax, catMin);
-        const validVal = Number.isNaN(parsed) ? 0 : parsed;
-        const tLen = Array.isArray(s.topics) ? s.topics.length : (s.topic || s.assunto ? 1 : 0);
-        const tSum = Array.isArray(s.topics)
-            ? s.topics.reduce((sum, t) => sum + (Number(t?.total ?? t?.questoes) || 0) * 3 + (Number(t?.correct ?? t?.acertos) || 0) * 7 + (Number(t?.score) || 0), 0)
-            : ((Number(s.total ?? s.questoes) || 0) * 3 + (Number(s.correct ?? s.acertos) || 0) * 7);
-        return acc + ((validVal + tLen * 13 + tSum) * (index + 1) * 1.17);
-    }, 0);
+    const topicHistoryHash = hashString64(JSON.stringify(allSourcesForHash));
     const tasksHash = simpleHash(
         safeTasks
             .map(t => `${t?.id ?? ''}:${t?.text ?? ''}:${t?.title ?? ''}:${t?.topicName ?? ''}:${t?.topic ?? ''}:${t?.priority ?? ''}:${t?.status ?? ''}:${t?.completed ? 1 : 0}`)
@@ -2279,7 +2242,7 @@ function _buildSortedTopics(category, simulados = [], maxScore = 100, minScore =
     const kgSig = safeCat?.knowledgeGraph || safeCat?.prerequisites || safeCat?.graphEdges
         ? simpleHash(JSON.stringify({ kg: safeCat.knowledgeGraph, p: safeCat.prerequisites, e: safeCat.graphEdges }))
         : 'nokg';
-    const hash = `${userId}-${refDateKey}-${lastSimTimestamp}-${openTasks}-${tasksHash}-${historyLen}-${optAllSims.length}-${optSimRows.length}-${catMax}-${catMin}-${historyVolume}-${scoreChecksum.toFixed(1)}-${safeCat?.weight ?? ''}-${options?.mcRiskLabel ?? ''}-${logsSummaryForTopics?.logsMinutesChecksum ?? 'nologs'}-${kgSig}-${coachFeatureHash}`;
+    const hash = `${userId}-${refDateKey}-${lastSimTimestamp}-${openTasks}-${tasksHash}-${historyLen}-${optAllSims.length}-${optSimRows.length}-${catMax}-${catMin}-${historyVolume}-${topicHistoryHash}-${options.boundedWeight ?? relativeWeight(syllabusWeight(safeCat.weight), safeArray(options.allCategories))}-${options?.mcRiskLabel ?? ''}-${logsSummaryForTopics?.logsMinutesChecksum ?? 'nologs'}-${kgSig}-${coachFeatureHash}`;
     // FIX (BUG-13): activeId deve vir de options prioritariamente
     const activeId = options?.contestId || options?.activeId || options?.config?.contestId || (typeof useAppStore !== 'undefined' ? useAppStore.getState()?.appState?.activeId : null) || 'default';
     const cacheKey = `isolate_${activeId}_${catId}_${safeCat?.name ?? ''}_${hash}`;
@@ -2667,7 +2630,7 @@ const _buildSortedTopicsImpl = (category, _simulados = [], maxScore = 100, minSc
                     completed: topic.completed,
                     costMinutes: 35,
                     fatigue: cognitiveFatigue,
-                    weight: Number(safeCat?.weight) || 5
+                    weight: options.boundedWeight ?? relativeWeight(syllabusWeight(safeCat.weight), safeArray(options.allCategories))
                 };
             });
             const rankedDecisionTopics = rankDecisionCandidates(decisionCandidates, {
@@ -2860,11 +2823,14 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
         if (rawA !== rawB) return rawB - rawA;
         return String(a.id || '').localeCompare(String(b.id || ''));
     });
-    const topCategories = ranked.slice(0, 10);
-    const performDeepCheck = (category, averageScore) => {
+    const topCategories = rotateTiedSubjects(ranked, getDateKey(options.now || new Date())).slice(0, 10);
+    const shouldReviewPracticePace = (category, averageScore) => {
         const baseDate = options.now ? (normalizeDate(options.now) || new Date()) : new Date();
         const thirtyDaysAgo = new Date(baseDate.getTime() - 30 * 24 * 60 * 60 * 1000);
-        const cutoffTime = thirtyDaysAgo.getTime();
+        const inWindow = entry => {
+            const date = normalizeDate(entry?.date || entry?.createdAt);
+            return date && date >= thirtyDaysAgo && getDateKey(date) <= getDateKey(baseDate);
+        };
 
         // ✅ FIX: Permitir filtro por categoryId OU nome da disciplina (mesmo quando category.id estiver ausente)
         const categoryId = category?.id;
@@ -2879,13 +2845,13 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                     ? isSubjectMatch(l?.categoryName || l?.subject || l?.materia, catName)
                     : false;
                 return (matchesId || matchesName) &&
-                    (normalizeDate(l?.date || l?.createdAt) || new Date(0)).getTime() >= cutoffTime;
+                    inWindow(l);
             })
             : [];
 
         // ✅ FIX: Incluir simulados de safeSimulados E category.simuladoStats.history (com deduplicação e isSubjectMatch)
         const catHistorySims = safeArray(category?.simuladoStats?.history).filter(h =>
-            h && h.valid !== false && h.validated !== false && (normalizeDate(h?.date || h?.createdAt) || new Date(0)).getTime() >= cutoffTime
+            h && h.valid !== false && h.validated !== false && inWindow(h)
         );
         const globalMatchingSims = (categoryId || catName)
             ? safeSimulados.filter(s => {
@@ -2895,7 +2861,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 );
                 const matchesSubj = catName && isSubjectMatch(s?.subject || s?.categoryName || s?.materia || s?.disciplina || '', catName);
                 return (matchesId || matchesSubj) &&
-                    (normalizeDate(s?.date || s?.createdAt) || new Date(0)).getTime() >= cutoffTime;
+                    inWindow(s);
             })
             : [];
         const seenDeepCheckKeys = new Set();
@@ -2917,32 +2883,30 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
             ? Math.min(deepCatMin, catMax)
             : minScore;
         const catRange = Math.max(1e-9, catMax - catMin);
-        const totalHours = recentLogs.reduce((acc, l) => acc + sanitizeMinutes(l?.minutes ?? l?.minutos ?? l?.duration), 0) / 60;
-        const loggedQuestions = recentLogs.reduce(
-            (acc, l) => acc + Math.max(0, Number(l?.questions ?? l?.questoes ?? l?.questionsCount ?? l?.totalQuestions) || 0),
-            0
-        );
-        const simQuestions = recentSims.reduce((acc, s) => {
-            const explicitTotal = Number(s?.total ?? s?.questoes ?? s?.totalQuestoes ?? s?.questions);
-            if (Number.isFinite(explicitTotal) && explicitTotal > 0) return acc + explicitTotal;
-            return acc + (loggedQuestions > 0 ? 0 : getSyntheticTotal(catMax));
-        }, 0);
-        const totalQuestions = simQuestions + loggedQuestions;
-        const questionsPerHour = totalHours >= 0.25 ? totalQuestions / totalHours : 0;
-        const dynamicThreshold = totalHours >= 20 ? 16 : totalHours >= 10 ? 12 : 8;
-
-        // ✅ FIX: Validar averageScore antes de calcular normalizedScore
-        const safeAverageScore = Number.isFinite(averageScore) ? averageScore : catMin;
-        const normalizedScore = catRange > 0 ? ((safeAverageScore - catMin) / catRange) * 100 : 0;
-        const isFormingBase = normalizedScore < 45;
-
-        if (totalHours > 5 && questionsPerHour < dynamicThreshold && !isFormingBase) {
-            return {
-                isTrap: true,
-                msg: `⚠️ Alerta de Método: Estudou ${totalHours.toFixed(1)}h de ${catName || category?.id || 'matéria'} mas resolveu poucas questões (${questionsPerHour.toFixed(1)}/h). O seu nível atual exige prática >${dynamicThreshold}/h.`
-            };
+        let minutes = 0;
+        let questions = 0;
+        for (const log of recentLogs) {
+            const count = parseOptionalFinite(log.questions ?? log.questoes ?? log.questionsCount ?? log.totalQuestions);
+            const duration = sanitizeMinutes(log.minutes ?? log.minutos ?? log.duration);
+            const mode = normalize(log.studyMode || '');
+            if (count === null || count < 0 || duration <= 0) continue;
+            if (mode ? !['questoes', 'simulado'].includes(mode) : count === 0) continue;
+            minutes += duration;
+            questions += count;
         }
-        return { isTrap: false };
+        // Use paired measurements from one source to avoid counting the same practice twice.
+        if (!minutes) {
+            for (const sim of recentSims) {
+                const count = parseOptionalFinite(sim.timedQuestoes);
+                const seconds = parseOptionalFinite(sim.timeSpent);
+                if (count > 0 && seconds > 0) {
+                    questions += count;
+                    minutes += seconds / 60;
+                }
+            }
+        }
+        const proficiency = ((averageScore - catMin) / catRange) * 100;
+        return minutes > 300 && questions * 60 / minutes < 8 && proficiency >= 45;
     };
     let allGeneratedTasks = [];
     const tasksPerCategory = topCategories.length < 5 ? 3 : (topCategories.length < 8 ? 2 : 1);
@@ -2959,6 +2923,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
         const topicOptionsForCat = {
             ...options,
             studyLogs: options?.studyLogs ?? safeStudyLogs,
+            boundedWeight: cat.urgency?.details?.boundedWeight,
             mcRiskLabel: mc?.riskLabel ?? null,
         };
         const allCategoryTopics = _buildSortedTopics(cat, safeSimulados, catMax, catMin, topicOptionsForCat) || [];
@@ -3014,27 +2979,18 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
         // ✅ FIX: sufixo determinístico — sem Date.now() (IDs estáveis p/ Planner/dedupe)
         const mcIdSuffix = hashString64(`${safeCatKey}|mc`);
         // Ordem corrigida: crítico > caos > SRS > cruzeiro > trap
-        const calibratedProb = mc
-            ? (Number.isFinite(Number(mc.probability)) ? Number(mc.probability) : Number(mc.probabilityRaw))
-            : null;
-        if (mc && Number.isFinite(calibratedProb) && calibratedProb < adaptiveDanger) {
-            const probPct = Math.round(calibratedProb);
-            const parsedCatCutoff = parseOptionalFinite(cat?.minCutoff);
-            const catTargetScore = parsedCatCutoff !== null
-                ? clamp(parsedCatCutoff, catMin, catMax)
-                : (Math.abs(catMax - maxScore) < 1e-6 && Math.abs(catMin - minScore) < 1e-6
-                    ? targetScore
-                    : catMin + clamp((targetScore - minScore) / domain, 0, 1) * catRange);
-            const parsedMcEffTarget = parseOptionalFinite(mc?.effectiveMCTarget);
-            const mcEffTarget = parsedMcEffTarget !== null ? parsedMcEffTarget : catTargetScore;
-            const zdpNote = mcEffTarget < catTargetScore - 1e-6
-                ? ` (Meta ZDP: ${catMin === 0 && catMax === 100 ? `${Math.round(mcEffTarget)}%` : `${formatValue(mcEffTarget)} pts`})`
-                : '';
+        const calibratedProb = parseOptionalFinite(mc?.probability) ?? parseOptionalFinite(mc?.probabilityRaw);
+        const finalTarget = mc?.finalTarget ?? targetScore;
+        const simulatedTarget = mc?.effectiveMCTarget ?? finalTarget;
+        const prediction = calibratedProb === null ? '' :
+            forecastText(calibratedProb, simulatedTarget, finalTarget, mc?.effectiveMCDays);
+        if (mc && calibratedProb !== null && calibratedProb < adaptiveDanger) {
             allGeneratedTasks.push({
                 // FIX (LOGIC): Removido mcProbKey do ID para manter estabilidade no Planner
                 id: `${safeCatKey}-mc-danger-${mcIdSuffix}`,
                 actionType: 'mock_exam',
-                text: `${cat.name}: [ALERTA MESTRE] 🚨 VETOR CRÍTICO! Projeção matemática indica colapso de performance.`,
+                alertKind: 'targetRisk',
+                text: `${cat.name}: [ALERTA MESTRE] Revise os assuntos com mais erros.`,
                 completed: false,
                 status: 'pending',
                 priority: 'high',
@@ -3042,21 +2998,21 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 category: cat.name,
                 catName: cat.name,
                 subjectName: cat.name,
-                topicName: 'Vetor Crítico — Intervenção Exigida',
+                topicName: 'Assuntos com mais erros',
                 analysis: {
-                    reason: "Monte Carlo — Zona de Perigo",
-                    details: `Apenas ${probPct}% de chance de bater a meta de ${options.targetScoreLabel != null ? `${options.targetScoreLabel}%` : (catMin === 0 && catMax === 100 ? `${Math.round(catTargetScore)}%` : `${formatValue(catTargetScore)} pts (${Math.round(((catTargetScore - catMin) / catRange) * 100)}%)`)}${zdpNote} em ${Number.isFinite(Number(mc?.effectiveMCDays)) && Number(mc.effectiveMCDays) > 0 ? Math.round(Number(mc.effectiveMCDays)) : 90} dias.`,
+                    reason: "Previsão abaixo da meta",
+                    details: prediction,
                     metrics: cat.urgency?.details?.humanReadable || {},
                     monteCarlo: mc || null,
-                    verdict: "Probabilidade crítica detectada. Mude de método imediatamente."
+                    verdict: "Refaça as questões que errou e confira o resultado no próximo simulado."
                 }
             });
         } else if (mc && mc.volatility > cfg.MC_VOLATILITY_HIGH * (catRange / 100) && Number.isFinite(calibratedProb) && calibratedProb < adaptiveSafe) {
-            const probPct = Math.round(calibratedProb);
             allGeneratedTasks.push({
                 // FIX (LOGIC): Removido mcVolKey e mcProbKey do ID para manter estabilidade
                 id: `${safeCatKey}-mc-chaos-${mcIdSuffix}`,
-                text: `${cat.name}: [ALERTA MESTRE] 🌪️ OSCILAÇÃO ESTATÍSTICA: Padrão imprevisível detectado.`,
+                alertKind: 'variableScores',
+                text: `${cat.name}: [ALERTA MESTRE] Suas notas variaram entre os simulados.`,
                 completed: false,
                 status: 'pending',
                 priority: 'high',
@@ -3064,13 +3020,13 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 category: cat.name,
                 catName: cat.name,
                 subjectName: cat.name,
-                topicName: 'Oscilação Estatística — Caos Detectado',
+                topicName: 'Variação entre simulados',
                 analysis: {
-                    reason: "Monte Carlo — Caos Estatístico",
-                    details: `Volatilidade MSSD: ${mc.volatility.toFixed(2)}. Probabilidade: ${probPct}%.`,
+                    reason: "Variação entre simulados",
+                    details: prediction,
                     metrics: cat.urgency?.details?.humanReadable || {},
                     monteCarlo: mc || null,
-                    verdict: "Seu nível base é promissor, mas a inconsistência torna a aprovação imprevisível."
+                    verdict: "Compare os dois últimos simulados e revise os assuntos em que perdeu acertos."
                 }
             });
         } else if (cat.urgency?.details?.srsLabel) {
@@ -3097,12 +3053,12 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 }
             });
         } else if (mc && Number.isFinite(calibratedProb) && calibratedProb >= adaptiveSafe && calibratedProb >= adaptiveDanger) {
-            const probPct = Math.round(calibratedProb);
             allGeneratedTasks.push({
                 // FIX (LOGIC): Emitido como alerta de sistema [STATUS] para acionar o banner Cruzeiro Seguro no AICoachView sem duplicar tarefa comum
                 id: `${safeCatKey}-mc-safe-${mcIdSuffix}`,
                 actionType: 'general_review',
-                text: `${cat.name}: [STATUS] 🏆 CRUZEIRO SEGURO: ${probPct}% de probabilidade de atingir a meta.`,
+                alertKind: 'onTrack',
+                text: `${cat.name}: [STATUS] ${simulatedTarget < finalTarget ? 'Progresso até a meta intermediária' : 'Boa previsão para a meta'}`,
                 completed: false,
                 status: 'pending',
                 priority: 'low',
@@ -3112,20 +3068,20 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 subjectName: cat.name,
                 topicName: `Manutenção — ${cat.name}`,
                 analysis: {
-                    reason: "Monte Carlo — Cruzeiro Seguro",
-                    details: `${probPct}% de probabilidade de atingir a meta.`,
+                    reason: "Acompanhamento da meta",
+                    details: prediction,
                     metrics: cat.urgency?.details?.humanReadable || {},
                     monteCarlo: mc || null,
-                    verdict: "Mantenha o ritmo atual para proteger sua posição."
+                    verdict: simulatedTarget < finalTarget ? 'Continue praticando até a meta final.' : 'Mantenha as revisões programadas.'
                 }
             });
-        } else if (performDeepCheck(cat, cat.urgency?.details?.averageScore).isTrap) {
+        } else if (shouldReviewPracticePace(cat, cat.urgency?.details?.averageScore)) {
             const trapTopicCandidate = allCategoryTopics[0]?.name ||
                 (Array.isArray(cat?.tasks) ? cat.tasks : Object.values(cat?.tasks || {})).find(t => t && !t.completed && (t.text || t.title))?.text;
             const trapTopic = trapTopicCandidate ? ` — ${trapTopicCandidate}` : '';
             allGeneratedTasks.push({
                 id: `${safeCatKey}-trap-trap`,
-                text: `${cat.name}: [Estudo Ativo & Auto-Explicação${trapTopic}]`,
+                text: `${cat.name}: [Revisão de questões${trapTopic}]`,
                 completed: false,
                 status: 'pending',
                 priority: 'medium',
@@ -3133,13 +3089,13 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 category: cat.name,
                 catName: cat.name,
                 subjectName: cat.name,
-                topicName: trapTopicCandidate || 'Estudo Ativo & Auto-Explicação',
+                topicName: trapTopicCandidate || 'Revisão de questões',
                 analysis: {
                     reason: "Otimização de Estudo",
-                    details: "Alta carga horária teórica acumulada — hora de elevar a densidade cognitiva.",
+                    details: "O ritmo registrado nas sessões de questões ficou abaixo da referência do plano.",
                     metrics: cat.urgency?.details?.humanReadable || {},
                     monteCarlo: mc || null,
-                    verdict: "Substitua a leitura passiva por auto-explicação ativa, síntese e estruturação de esquemas mentais."
+                    verdict: "Escolha uma questão que tomou mais tempo e explique como chegou à resposta."
                 }
             });
         }
@@ -3171,7 +3127,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                 subjectName: cat.name,
                 topicName: agilityTopicCandidate || 'Revisão Expressa — Fórmulas e Prazos',
                 analysis: {
-                    reason: "Agilidade Cognitiva AI",
+                    reason: "Tempo por questão",
                     details: `Identificada oportunidade de acelerar a retenção de conceitos de ${cat.name}.`,
                     metrics: cat.urgency?.details?.humanReadable || {},
                     monteCarlo: mc || null,
@@ -3201,7 +3157,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
 
                 const hasTestedTopicData = !weakTopic.isUntested && Number(weakTopic.total) > 0;
                 if (hasTestedTopicData && weakTopic.percentage < 40) {
-                    reasonStr = "Vetor Crítico de Erros";
+                    reasonStr = "Assunto com poucos acertos";
                     topicPriority = 'high';
                 } else if (hasTestedTopicData && weakTopic.percentage < 60) {
                     reasonStr = "Lacuna de Conhecimento";
@@ -3211,7 +3167,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                     topicPriority = 'medium';
                 } else if (weakTopic.daysSince >= 14 && weakTopic.total > 0) {
                     reasonStr = "Curva de Esquecimento / Recência";
-                    const isSevereDecay = weakTopic.daysSince >= 45 || (weakTopic.daysSince >= 30 && Number(cat?.weight || 5) >= 7);
+                    const isSevereDecay = weakTopic.daysSince >= 45 || (weakTopic.daysSince >= 30 && cat.urgency.details.boundedWeight >= 7);
                     topicPriority = isSevereDecay ? 'high' : (weakTopic.daysSince >= 21 ? 'medium' : 'low');
                     actionPrefix = "Revisão por Recência — ";
                     customTopicName = `Revisão por Recência — ${weakTopic.name}`;
@@ -3285,7 +3241,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                     const safeDays = Math.round(dormant.daysSince);
                     const safePct = Math.round(Number(dormant.percentage || 0));
                     const safeSlug = dormant.name.replace(/\s/g, '').substring(0, 10).replace(/[^a-zA-Z0-9]/g, '');
-                    const isSevereDecay = safeDays >= 45 || (safeDays >= 30 && Number(cat?.weight || 5) >= 7);
+                    const isSevereDecay = safeDays >= 45 || (safeDays >= 30 && cat.urgency.details.boundedWeight >= 7);
                     const dormantPriority = isSevereDecay ? 'high' : (safeDays >= 21 ? 'medium' : 'low');
 
                     activeTask = {
@@ -3390,7 +3346,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                                 activeTask = {
                                     id: `${safeCatKey}-srsblitz-${hashString(`${safeCatKey}|srs`)}`,
                                     actionType: 'srs_review',
-                                    text: `${cat.name}: ${getPriorityLabel(srsPriority)}[SRS Blitz — Zerar ${dueCards.length} Flashcards]`,
+                                    text: `${cat.name}: ${getPriorityLabel(srsPriority)}[Flashcards para revisar — ${dueCards.length} Flashcards]`,
                                     completed: false,
                                     status: 'pending',
                                     priority: srsPriority,
@@ -3398,7 +3354,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                                     category: cat.name,
                                     catName: cat.name,
                                     subjectName: cat.name,
-                                    topicName: `SRS Blitz — ${cat.name}`,
+                                    topicName: `Flashcards para revisar — ${cat.name}`,
                                     analysis: {
                                         reason: "Repetição Espaçada (SRS)",
                                         details: `${dueCards.length} cartões de memória atingiram a data limite de retenção.`,
@@ -3456,7 +3412,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                         topicName: `Consolidação Teórica — ${resolvedTopicName}`,
                         analysis: {
                             reason: "Consolidação Teórica / Síntese",
-                            details: `Estudo integrado e estruturação de conhecimento de ${resolvedTopicName} para reforçar conexões neurais da disciplina.`,
+                            details: `Explique ${resolvedTopicName} com suas palavras e anote um exemplo.`,
                             metrics: cat.urgency?.details?.humanReadable || {},
                             monteCarlo: mc || null,
                             verdict: `Dedique este bloco ao estudo aprofundado de ${resolvedTopicName} (${cat.name}): estruture mapas conceituais, resumos ou elabore auto-explicação dos tópicos densos.`

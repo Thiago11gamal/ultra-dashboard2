@@ -135,7 +135,9 @@ function MonteCarloGauge({ mc, scaleMax = 100, scaleMin = 0 }) {
             <div className="flex items-start justify-between gap-2">
                 <div>
                     <span className="text-[9.5px] font-black uppercase tracking-[0.18em] text-slate-400 block mb-0.5">
-                        Projeção MC (Matéria)
+                        {Number.isFinite(mc.effectiveMCTarget)
+                            ? `Chance de atingir ${mc.effectiveMCTarget.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} pts${Number.isFinite(mc.effectiveMCDays) ? (mc.effectiveMCDays === 0 ? ' hoje' : ' em ' + mc.effectiveMCDays + (mc.effectiveMCDays === 1 ? ' dia' : ' dias')) : ''}${mc.effectiveMCTarget < mc.finalTarget ? ' (meta intermediária)' : ''}`
+                            : 'Previsão para a matéria'}
                     </span>
                     <div className="flex items-baseline gap-1.5">
                         <span className="text-2xl sm:text-3xl font-black text-white tracking-tight font-mono">
@@ -209,6 +211,17 @@ export default function AICoachWidget({ suggestion }) {
 
     const topic = suggestion.weakestTopic;
     const urgency = suggestion?.urgency?.details ?? { hasData: false };
+    const contributions = [
+        ['distância até a meta', urgency.components?.scoreComponent],
+        ['tempo desde a última revisão', urgency.components?.recencyComponent],
+        ['variação das notas', urgency.components?.instabilityComponent],
+        ['tarefa marcada como prioritária', urgency.components?.priorityBoost],
+        ['revisão espaçada', urgency.components?.srsBoost],
+        ['risco indicado pela simulação', urgency.components?.mcUrgencyBoost],
+        ['tempo dedicado à matéria em relação ao peso no edital', urgency.components?.balanceBridgeBoost]
+    ];
+    const mainFactor = contributions.filter(([, value]) => value > 0)
+        .sort((a, b) => b[1] - a[1])[0];
     const urgencyScoreRaw = suggestion?.urgency?.normalizedScore ?? suggestion?.urgency?.score ?? 0;
     const urgencyScore = Number.isFinite(Number(urgencyScoreRaw)) ? Number(urgencyScoreRaw) : 0;
     const statusLabel = String(urgency.humanReadable?.Status ?? '');
@@ -274,7 +287,7 @@ export default function AICoachWidget({ suggestion }) {
                         <div className={`w-2.5 h-2.5 rounded-full ${cfg.pulse} animate-pulse shrink-0 shadow-[0_0_10px_currentColor]`} />
                         <div className="flex items-center gap-2.5 flex-wrap min-w-0">
                             <span className="text-sm sm:text-base font-black text-white tracking-tight uppercase">
-                                Motor de Produtividade
+                                Plano de estudos
                             </span>
                             {globalPct !== null && (
                                 <div
@@ -316,7 +329,7 @@ export default function AICoachWidget({ suggestion }) {
                         <div className="text-center md:text-left">
                             <h3 className="text-xl font-black text-white mb-1.5 tracking-tight">Sincronização Necessária</h3>
                             <p className="text-slate-400 text-xs sm:text-sm leading-relaxed max-w-md font-medium">
-                                Realize novos simulados para alimentar o algoritmo de recomendação e desbloquear as metas de alta performance.
+                                Registre um simulado para receber sugestões por matéria.
                             </p>
                         </div>
                     </div>
@@ -379,6 +392,11 @@ export default function AICoachWidget({ suggestion }) {
                                                 <p className="text-xs sm:text-sm text-slate-200 leading-relaxed font-normal">
                                                     {renderRecommendation(suggestion.urgency?.llmExplanation?.recommendation || suggestion.urgency.recommendation)}
                                                 </p>
+                                                {mainFactor && (
+                                                    <p className="text-xs text-slate-300">
+                                                        Maior influência na prioridade: {mainFactor[0]}.
+                                                    </p>
+                                                )}
                                                 {suggestion.urgency?.llmExplanation?.headline && (
                                                     <p className="text-[11px] text-cyan-300/90 font-semibold mt-0.5">
                                                         {suggestion.urgency.llmExplanation.headline}

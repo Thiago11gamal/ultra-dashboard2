@@ -186,7 +186,7 @@ describe('Verified Mathematical Fixes Regression Suite', () => {
     expect(summary.avgBrier).toBeCloseTo(0.1, 6);
   });
 
-  it('9. generateDailyGoals classifies a 0%-accuracy tested topic as Vetor Crítico de Erros (high)', () => {
+  it('9. generateDailyGoals classifies a 0%-accuracy tested topic as Assunto com poucos acertos (high)', () => {
     const categories = [
       {
         id: 'cat-zero',
@@ -217,6 +217,6 @@ describe('Verified Mathematical Fixes Regression Suite', () => {
     const topicGoal = goals.find((g) => g.topicName === 'Balancete');
     expect(topicGoal).toBeDefined();
     expect(topicGoal.priority).toBe('high');
-    expect(topicGoal.analysis?.reason).toBe('Vetor Crítico de Erros');
+    expect(topicGoal.analysis?.reason).toBe('Assunto com poucos acertos');
   });
 });

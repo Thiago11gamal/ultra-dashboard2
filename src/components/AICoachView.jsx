@@ -499,27 +499,30 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                         let descPart = '';
                         let actionDesc = '';
 
-                        if (/VETOR CRÍTICO/i.test(message)) {
+                        const kind = alertTask.alertKind;
+                        const legacyDanger = !kind && /VETOR CRÍTICO/i.test(message);
+                        const legacyVariation = !kind && /OSCILAÇÃO/i.test(message);
+                        const legacyForecast = !kind && /CRUZEIRO SEGURO/i.test(message);
+                        const legacyAlert = legacyDanger || legacyVariation || legacyForecast;
+                        if (kind === 'targetRisk' || legacyDanger) {
                             type = 'danger';
-                            titlePart = "Vetor Crítico";
-                            descPart = message.replace(/🚨 VETOR CRÍTICO!?\s*/i, '');
-                            actionDesc = "Conclua os focos pendentes desta matéria hoje para frear a queda imediata de rendimento.";
-                        } else if (/OSCILAÇÃO/i.test(message)) {
+                            titlePart = 'Revise os assuntos com mais erros';
+                            actionDesc = 'Refaça as questões que errou nesta matéria.';
+                        } else if (kind === 'variableScores' || legacyVariation) {
                             type = 'warning';
-                            titlePart = "Oscilação Estatística";
-                            descPart = message.replace(/🌪️ OSCILAÇÃO ESTATÍSTICA:?\s*/i, '');
-                            actionDesc = "Revisite os tópicos sugeridos abaixo para estabilizar sua taxa de acertos e reduzir a imprevisibilidade.";
-                        } else if (/CRUZEIRO SEGURO/i.test(message)) {
+                            titlePart = 'Suas notas variaram';
+                            actionDesc = 'Compare os últimos simulados para identificar os assuntos que precisam de revisão.';
+                        } else if (kind === 'onTrack' || legacyForecast) {
                             type = 'success';
-                            titlePart = "Cruzeiro Seguro";
-                            descPart = message.replace(/🏆 CRUZEIRO SEGURO:?\s*/i, '');
-                            actionDesc = "Mantenha a constância atual. Resolva apenas as manutenções leves sugeridas para não perder o ritmo.";
+                            titlePart = legacyForecast ? 'Acompanhamento da meta' : message;
+                            actionDesc = 'Acompanhe a evolução da sua nota no próximo simulado.';
                         } else {
-                            type = 'info';
-                            titlePart = "Revisão Recomendada";
+                            titlePart = 'Revisão recomendada';
                             descPart = message;
-                            actionDesc = "Acompanhe as metas recomendadas para otimizar sua evolução nesta disciplina.";
                         }
+                        if (kind) descPart = alertTask.analysis?.details || '';
+                        const verdict = legacyAlert ? '' : alertTask.analysis?.verdict;
+                        if (verdict) actionDesc = '';
 
                         const t = {
                             danger: { bg: 'bg-[#1a0b12]', border: 'border-rose-500/20', iconBg: 'bg-rose-500/10', iconColor: 'text-rose-500', titleColor: 'text-rose-100', descColor: 'text-rose-200/70', badgeBg: 'bg-rose-500/10 border-rose-500/30 text-rose-300', verdictBg: 'bg-rose-500/5 text-rose-400', glowColor: 'bg-rose-600', Icon: AlertCircle, isCritical: true },
@@ -543,7 +546,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                             </span>
                                             {t.isCritical && (
                                                 <span className="text-[9px] font-black uppercase tracking-[0.2em] text-rose-300 bg-rose-500/20 px-2 py-0.5 rounded-md border border-rose-500/30">
-                                                    Intervenção Exigida
+                                                    Prioridade alta
                                                 </span>
                                             )}
                                         </div>
@@ -553,7 +556,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                         {descPart && (
                                             <span className={`text-xs font-medium leading-relaxed ${t.descColor}`}>
                                                 {renderBoldText(descPart)}
-                                                {alertTask.analysis?.details && <span className="block text-[10px] font-mono text-slate-400/90 leading-relaxed mt-1">{renderBoldText(alertTask.analysis.details)}</span>}
+                                                {!kind && !legacyAlert && alertTask.analysis?.details && <span className="block text-[10px] font-mono text-slate-400/90 leading-relaxed mt-1">{renderBoldText(alertTask.analysis.details)}</span>}
                                             </span>
                                         )}
                                     </div>
@@ -570,7 +573,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                         <div className="flex flex-wrap items-center gap-2 mt-1 mb-1">
                                             <div className={`px-2 py-1.5 rounded-lg border ${t.border} bg-black/20 flex items-center gap-1.5`}>
                                                 <Target size={12} className={t.iconColor} />
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Projeção Base: <span className="text-white ml-1">{Math.round(Math.max(0, Math.min(100, safeProb)))}%</span></span>
+                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Chance estimada: <span className="text-white ml-1">{Math.round(Math.max(0, Math.min(100, safeProb)))}%</span></span>
                                             </div>
                                             <div className={`px-2 py-1.5 rounded-lg border ${t.border} bg-black/20 flex items-center gap-1.5`}>
                                                 <Activity size={12} className={t.iconColor} />
@@ -586,16 +589,16 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                     );
                                 })()}
 
-                                {(alertTask.analysis?.verdict || actionDesc) && (
+                                {(verdict || actionDesc) && (
                                     <div className="flex flex-col gap-2 mt-1">
-                                        {alertTask.analysis?.verdict && (
+                                        {verdict && (
                                             <div className={`p-3 rounded-xl border flex items-start gap-2.5 text-[11px] font-bold ${t.verdictBg} ${t.border}`}>
                                                 <BrainCircuit size={14} className="shrink-0 mt-0.5" />
-                                                <span className="leading-relaxed">{renderBoldText(alertTask.analysis.verdict)}</span>
+                                                <span className="leading-relaxed">{renderBoldText(verdict)}</span>
                                             </div>
                                         )}
                                         {actionDesc && (
-                                            <div className={`pt-2.5 ${alertTask.analysis?.verdict ? 'border-t border-white/5' : ''} mt-0.5`}>
+                                            <div className={`pt-2.5 ${verdict ? 'border-t border-white/5' : ''} mt-0.5`}>
                                                 <span className="text-[9px] font-black uppercase tracking-[0.2em] text-white/40 block mb-1">Ação Sugerida</span>
                                                 <p className={`text-xs font-bold ${t.titleColor} opacity-90`}>{actionDesc}</p>
                                             </div>
@@ -625,7 +628,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                 </div>
                                 <div>
                                     <h2 className="text-sm font-black text-white uppercase tracking-[0.2em]">Foco do Dia</h2>
-                                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mt-0.5">Sugestões de estudo baseadas em telemetria</p>
+                                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mt-0.5">Sugestões com base nos seus estudos</p>
                                 </div>
                             </div>
                         </div>
