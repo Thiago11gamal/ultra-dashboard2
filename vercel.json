@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "api/ai/generate-questions.js": { "maxDuration": 120 }
+  },
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",

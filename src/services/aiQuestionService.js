@@ -6,7 +6,7 @@ import { sanitizePlainText } from '../utils/sanitizeText';
 // ROTA OBRIGATÓRIA: rotacione a chave Gemini atual imediatamente.
 
 const AI_BACKEND_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_AI_BACKEND_URL) || '/api';
-const AI_TIMEOUT_MS = Number(typeof import.meta !== 'undefined' && import.meta.env?.VITE_AI_TIMEOUT_MS) || 60_000;
+const AI_TIMEOUT_MS = Number(typeof import.meta !== 'undefined' && import.meta.env?.VITE_AI_TIMEOUT_MS) || 135_000;
 
 function isValidUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -176,17 +176,20 @@ async function requestAIQuestions({
 
     if (!response.ok) {
       let detail = '';
-      let busyMessage;
+      let generationMessage;
       try {
         const errBody = await response.json();
         if (typeof errBody?.error === 'string' && errBody.error.trim()) {
           detail = `: ${errBody.error.trim()}`;
-          if (response.status === 503 && errBody.code === 'GEMINI_BUSY') busyMessage = errBody.error.trim();
+          if ((response.status === 503 && errBody.code === 'GEMINI_BUSY') ||
+              (response.status === 504 && errBody.code === 'GEMINI_TIMEOUT')) {
+            generationMessage = errBody.error.trim();
+          }
         }
       } catch {
         // ignore non-JSON error body
       }
-      throw new Error(busyMessage || `${errorLabel} retornou ${response.status}${detail}`);
+      throw new Error(generationMessage || `${errorLabel} retornou ${response.status}${detail}`);
     }
 
     const contentType = response.headers.get('content-type');

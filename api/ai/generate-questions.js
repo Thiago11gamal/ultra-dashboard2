@@ -6,7 +6,7 @@ const GEMINI_MODEL = !configuredModel || configuredModel === 'gemini-2.0-flash'
   ? 'gemini-3.8-flash'
   : configuredModel;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 55_000;
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 105_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 20;
 const OWNER_ADMIN_EMAIL = 'antunest040@gmail.com';
@@ -322,6 +322,7 @@ ${formatBlock}`;
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           generationConfig: {
+            ...(GEMINI_MODEL === 'gemini-3.8-flash' ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
             temperature: 0.7,
             responseMimeType: 'application/json',
           },
@@ -372,7 +373,7 @@ ${formatBlock}`;
       return res.status(200).json({ questions });
     } catch (error) {
       if (error?.name === 'AbortError') {
-        return res.status(504).json({ error: 'Tempo limite excedido ao consultar a API Gemini.' });
+        return res.status(504).json({ code: 'GEMINI_TIMEOUT', error: 'O Gemini demorou para gerar as questões. Tente novamente em alguns instantes ou escolha menos questões por vez.' });
       }
       return res.status(500).json({
         error: error?.message || 'Falha interna ao processar geração de questões com IA.',
