@@ -303,6 +303,7 @@ Considere estritamente os dados estruturados da solicitação em <solicitation_j
 ${formatBlock}`;
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const deadline = Date.now() + GEMINI_TIMEOUT_MS;
     const timeoutId = controller
       ? setTimeout(() => {
         try {
@@ -351,13 +352,16 @@ ${formatBlock}`;
       }
       if (response.status === 503) {
         const retryAfter = response.headers.get('retry-after');
-        const waitMs = retryAfter == null ? (hasBackup ? 0 : 1000 + Math.random() * 500)
+        const suggestedWait = retryAfter == null ? (hasBackup ? 0 : 1000 + Math.random() * 500)
           : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
           : Math.max(0, Date.parse(retryAfter) - Date.now());
-        if (!usedBackup && waitMs <= 3000 && waitMs < GEMINI_TIMEOUT_MS) {
+        const waitMs = Number.isFinite(suggestedWait) ? suggestedWait : 1000;
+        const remainingMs = deadline - Date.now();
+        if (!usedBackup && waitMs < remainingMs / 2) {
           await response.body?.cancel();
           await delay(waitMs, undefined, { signal: controller?.signal });
           const retryModel = hasBackup ? backupModel : GEMINI_MODEL;
+          usedBackup = hasBackup;
           response = await generateWithModel(retryModel);
         }
         if (response.status === 503) {
@@ -365,7 +369,9 @@ ${formatBlock}`;
           if (retry) res.setHeader('Retry-After', retry);
           return res.status(503).json({
             code: 'GEMINI_BUSY',
-            error: 'O gerador de questões está com muita procura. Tente gerar o simulado novamente em alguns instantes.',
+            error: usedBackup
+              ? 'O gerador tentou dois modelos e o modelo reserva também não conseguiu entregar as questões. Tente novamente em alguns instantes.'
+              : 'O Gemini está temporariamente indisponível. Tente gerar o simulado novamente em alguns instantes.',
           });
         }
       }
