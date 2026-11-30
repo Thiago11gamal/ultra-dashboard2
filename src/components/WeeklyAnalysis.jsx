@@ -360,7 +360,7 @@ function WeeklyAnalysis({ studyLogs = [], categories = [], dayTick }) {
                     </div>
                     <div className="px-3 py-1.5 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
                         <CheckCircle2 size={14} className="text-slate-400" />
-                        <span className="text-xs font-bold text-slate-200">{stats.totalSessions} blocos</span>
+                        <span className="text-xs font-bold text-slate-200">{stats.totalSessions} {stats.totalSessions === 1 ? 'bloco' : 'blocos'}</span>
                     </div>
                 </div>
             </div>
