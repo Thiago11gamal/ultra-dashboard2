@@ -15,7 +15,7 @@ import { useAppStore } from '../store/useAppStore';
 // ✅ LOTE-02 FIX (A1): shallow comparison para seletores que retornam arrays novos
 import { useShallow } from 'zustand/react/shallow';
 import { analyzeProgressState } from '../utils/ProgressStateEngine';
-import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt } from '../utils/scoreHelper';
+import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { calculateSlope } from '../engine';
 import { getDateKey, normalizeDate, parseNoonLocal, APP_TIMEZONE } from '../utils/dateHelper';
 import { getFlashcardDueTodayCount, getFlashcardMasteryPct, getFlashcardTotalCards, getFlashcardDeckCount } from '../utils/analytics';
@@ -367,26 +367,6 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
         return (maxScore === 100 && minScore === 0) ? '%' : ' pts';
     }, [maxScore, minScore]);
 
-    // FIX LÓGICO: Clampar meta à escala [minScore, maxScore] convertendo percentual legado quando < minScore
-    const normalizeTargetToScale = React.useCallback((raw) => {
-        const range = Math.max(0, maxScore - minScore);
-        const fallback = (maxScore === 100 && minScore === 0)
-            ? 80
-            : Math.round(minScore + range * 0.8);
-
-        if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') {
-            return fallback;
-        }
-        let n = Number(raw);
-        if (!Number.isFinite(n)) return fallback;
-        if (n < minScore && n >= 0 && n <= 100 && range > 0) {
-            n = minScore + (n / 100) * range;
-        }
-        if (n < minScore || n > maxScore) return fallback;
-
-        return Math.max(minScore, Math.min(maxScore, n));
-    }, [maxScore, minScore]);
-
     // ✅ LOTE-02 FIX (A1): sem useShallow, Object.values criava um array NOVO a cada
     // snapshot da store → o componente re-renderizava em qualquer mudança global
     // (pomodoro, sessão, flashcard...). O useShallow compara os elementos.
@@ -417,98 +397,20 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
         };
     }, [flashcardDecks, dayTick]);
 
-    // Lifted State for Target Score (Shared between Prediction Card and Monte Carlo Gauge)
-    const resolveStoreTarget = React.useCallback((u) => {
-        if (u?.targetScore != null && u?.targetScore !== '') return u.targetScore;
-        if (u?.targetProbability != null && u?.targetProbability !== '') {
-            return minScore + (Number(u.targetProbability) / 100) * (maxScore - minScore);
-        }
-        return null;
-    }, [minScore, maxScore]);
+    const targetScore = resolveUserTargetScorePoints(user, minScore, maxScore);
+    const setUserData = useAppStore(state => state.setData);
+    const handleSetTargetScore = React.useCallback((points) => {
+        if (!Number.isFinite(points) || points < minScore || points > maxScore) return;
+        setUserData(contest => {
+            const profile = contest.user || {};
+            if (resolveUserTargetScorePoints(profile, minScore, maxScore) === points) return contest;
+            return {
+                ...contest,
+                user: { ...profile, targetScore: points, targetScoreIsPercentage: false, targetScoreUnit: 'points' }
+            };
+        });
+    }, [minScore, maxScore, setUserData]);
 
-    const [targetScore, setTargetScore] = React.useState(() =>
-        normalizeTargetToScale(resolveStoreTarget(user))
-    );
-
-    // B-06 FIX: Adicionar trava de round-trip para evitar resets durante sincronização assíncrona
-    const pendingLocalSave = React.useRef(false);
-
-    // FIX Bug 7: Ao trocar de concurso ativo, redefinir targetScore imediatamente para a meta do novo concurso
-    const lastActiveId = React.useRef(activeId);
-    const targetSyncTimerRef = React.useRef(null);
-    const scheduleTargetSync = React.useCallback((nextVal) => {
-        if (targetSyncTimerRef.current) clearTimeout(targetSyncTimerRef.current);
-        targetSyncTimerRef.current = setTimeout(() => {
-            targetSyncTimerRef.current = null;
-            setTargetScore(nextVal);
-        }, 0);
-    }, []);
-
-    React.useEffect(() => {
-        return () => {
-            if (targetSyncTimerRef.current) {
-                clearTimeout(targetSyncTimerRef.current);
-                targetSyncTimerRef.current = null;
-            }
-        };
-    }, []);
-
-    React.useEffect(() => {
-        if (lastActiveId.current !== activeId) {
-            lastActiveId.current = activeId;
-            pendingLocalSave.current = false;
-            scheduleTargetSync(normalizeTargetToScale(resolveStoreTarget(user)));
-        }
-    }, [activeId, user, resolveStoreTarget, normalizeTargetToScale, scheduleTargetSync]);
-
-    // FIX: Wrapper para setTargetScore que trava a sincronização IMEDIATAMENTE ao interagir,
-    // evitando que o useEffect de leitura atropele o estado local antes do debounce salvar.
-    const handleSetTargetScore = React.useCallback((newScore) => {
-        pendingLocalSave.current = true;
-        try {
-            setTargetScore(normalizeTargetToScale(newScore));
-        } catch (err) {
-            pendingLocalSave.current = false;
-            console.error('[VerifiedStats] Erro ao normalizar targetScore:', err);
-            throw err;
-        }
-    }, [normalizeTargetToScale]);
-
-    // B-06 & Bug 7 FIX: Sincronização Robusta com Trava de Round-trip e reset seguro
-    const storeTarget = resolveStoreTarget(user);
-    
-    React.useEffect(() => {
-        if (storeTarget == null || storeTarget === '') {
-            // Se o concurso não tem meta definida, e o cadeado está aberto, adotamos o fallback da escala
-            if (!pendingLocalSave.current) {
-                const fallback = normalizeTargetToScale(null);
-                if (Math.abs(fallback - targetScore) > 0.01) {
-                    scheduleTargetSync(fallback);
-                }
-            }
-            return;
-        }
-        const parsedStore = parseFloat(storeTarget);
-        if (isNaN(parsedStore)) return;
-
-        // T-026 FIX: normalizar o valor vindo da store para a escala atual
-        const normalizedStore = normalizeTargetToScale(parsedStore);
-
-        // Se estamos aguardando um salvamento local
-        if (pendingLocalSave.current) {
-            // SÓ abrimos o cadeado quando a Store refletir o novo valor
-            if (Math.abs(normalizedStore - targetScore) < 0.01) {
-                pendingLocalSave.current = false;
-            }
-            // Enquanto o cadeado estiver fechado, ignoramos o que vem da Store
-            return;
-        }
-
-        // Se o cadeado está aberto e o valor da Store mudou (ex: vindo de outro dispositivo)
-        if (Math.abs(normalizedStore - targetScore) > 0.01) {
-            scheduleTargetSync(normalizedStore);
-        }
-    }, [storeTarget, targetScore, normalizeTargetToScale, scheduleTargetSync]);
     const [showConfig, setShowConfig] = React.useState(false);
     const [showSubjects, setShowSubjects] = React.useState(false);
 
@@ -582,49 +484,6 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
         setWeights(updatedWeights);
     }, [weights, setWeights, getEqualWeights, safeCategories]);
 
-
-    // Save to LocalStorage and Store ONLY after an explicit local edit (D2 FIX: nunca sobrescrever user.targetScore ao apenas abrir /stats)
-    const setUserData = useAppStore(state => state.setData);
-
-    React.useEffect(() => {
-        if (!pendingLocalSave.current) return;
-
-        const parsed = normalizeTargetToScale(targetScore);
-        if (!Number.isFinite(parsed)) return;
-
-        // T-026 FIX: comparar valores já normalizados para a escala atual
-        const parsedStore = parseFloat(storeTarget);
-        const currentStoreTarget = normalizeTargetToScale(parsedStore);
-        const isStoreTargetInScale = !isNaN(parsedStore) && parsedStore >= minScore && parsedStore <= maxScore;
-
-        if (isStoreTargetInScale && Number.isFinite(currentStoreTarget) && Math.abs(parsed - currentStoreTarget) <= 0.01) {
-            pendingLocalSave.current = false;
-            return;
-        }
-
-        const safetyTimer = setTimeout(() => {
-            pendingLocalSave.current = false;
-        }, 8000);
-
-        const timer = setTimeout(() => {
-            setUserData(data => {
-                if (!data) return data;
-                const existingUser = data.user || {};
-                if (Math.abs(Number(existingUser.targetScore) - parsed) <= 0.01) return data;
-
-                return {
-                    ...data,
-                    user: { ...existingUser, targetScore: parsed },
-                    lastUpdated: new Date().toISOString()
-                };
-            }, false); // don't record history for every debounced keystroke
-        }, 800);
-
-        return () => {
-            clearTimeout(timer);
-            clearTimeout(safetyTimer);
-        };
-    }, [targetScore, setUserData, storeTarget, normalizeTargetToScale, minScore, maxScore]);
 
     const getCategoryWeight = React.useCallback((cat) => {
         if (equalWeightsMode) return 1;
@@ -1262,6 +1121,7 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
             )}
 
             <MonteCarloConfig
+                key={activeId}
                 show={showConfig}
                 onClose={() => setShowConfig(false)}
                 targetScore={targetScore}

@@ -168,14 +168,17 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
             </div>
           </ChartFrame>
           <div className="flex flex-wrap gap-3 text-[10px] text-slate-400">
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-400" />Atual: +{data.currentPortfolio.expectedGainPct}pp ({data.currentPortfolio.currentWeeklyHoursTotal ?? 0}h)</span>
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />Ótima: +{data.optimalPortfolio.expectedGainPct}pp ({effectiveBudget}h)</span>
+            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-400" />Distribuição atual: +{data.currentPortfolio.expectedGainPct} pp com {data.currentPortfolio.evaluatedWeeklyHours}h</span>
+            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />Distribuição sugerida: +{data.optimalPortfolio.expectedGainPct} pp com {effectiveBudget}h</span>
           </div>
         </div>
 
         <div className="rounded-2xl border border-white/5 bg-slate-950/50 p-3.5 space-y-2">
           <p className="text-[11px] font-bold text-slate-300">
             Realocação Recomendada (Horas Atuais vs. Ótimas / semana • {data.subjects.length} matéria{data.subjects.length === 1 ? '' : 's'})
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Média observada nos últimos 28 dias: {data.currentPortfolio.currentWeeklyHoursTotal} h/sem.
           </p>
           <ChartFrame minHeight={230} label="Calculando realocação de horas">
             <div className="overflow-x-auto w-full">

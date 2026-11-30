@@ -11,8 +11,11 @@ import { EfficientAllocationChart } from '../components/charts/Analytics/Efficie
 import { AdaptiveMaturityBadge } from '../components/ui/AdaptiveMaturityBadge';
 import { mapFocusEvolutionData, mapSubjectHoursData } from '../utils/chartDataMappers';
 import { getDateKey, normalizeDate } from '../utils/dateHelper';
+import { buildSyllabusBurndownData } from '../utils/advancedChartHelpers';
+import { reconcileStudyRecords } from '../utils/studyRecords';
+import { toArray } from '../utils/normalize';
 import { getSafeScore, isPhantomZeroTimeAttempt, resolveUserTargetScorePoints } from '../utils/scoreHelper';
-import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { reconcileContestCategoriesHistory, isRealSimuladoRow, resolveCategoryScoreDomain } from '../utils/simuladoReconciler';
 import { useAppStore } from '../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -37,6 +40,16 @@ const useDayTick = () => {
     return today;
 };
 
+function isScoredAttempt(entry, maxScore, minScore, todayKey) {
+    if (!isRealSimuladoRow(entry)) return false;
+    const date = getDateKey(entry.date || entry.createdAt);
+    if (!date || date > todayKey) return false;
+    const total = entry.total ?? entry.questoes ?? entry.totalQuestoes ?? entry.questions;
+    if (Number(total) < 0) return false;
+    const score = getSafeScore(entry, maxScore, minScore);
+    return Number.isFinite(score) && !isPhantomZeroTimeAttempt(entry, score);
+}
+
 export default function Stats() {
     const dayTick = useDayTick();
 
@@ -57,17 +70,10 @@ export default function Stats() {
         };
     }));
 
-    const studyLogs = useMemo(() => {
-        return Array.isArray(rawStudyLogs) ? rawStudyLogs : Object.values(rawStudyLogs || {});
-    }, [rawStudyLogs]);
-
-    const studySessions = useMemo(() => {
-        return Array.isArray(rawStudySessions) ? rawStudySessions : Object.values(rawStudySessions || {});
-    }, [rawStudySessions]);
-
-    const simuladoRows = useMemo(() => {
-        return Array.isArray(rawSimuladoRows) ? rawSimuladoRows : Object.values(rawSimuladoRows || {});
-    }, [rawSimuladoRows]);
+    const studyLogs = useMemo(
+        () => reconcileStudyRecords(rawStudyLogs, rawStudySessions, dayTick),
+        [rawStudyLogs, rawStudySessions, dayTick]
+    );
 
     // FIX E-01: normalização profunda — garante `tasks` como array em todas as categorias.
     const baseCategories = useMemo(() => {
@@ -110,14 +116,27 @@ export default function Stats() {
         return { minScore: resolvedMin, maxScore: resolvedMax };
     }, [rawContestMinScore, rawContestMaxScore, baseCategories]);
 
+    const simuladoRows = useMemo(() => toArray(rawSimuladoRows).filter(row => {
+        const domain = resolveCategoryScoreDomain(row, maxScore, minScore);
+        return isScoredAttempt(row, domain.maxScore, domain.minScore, dayTick);
+    }), [rawSimuladoRows, maxScore, minScore, dayTick]);
+
+    // Mantém os horários originais para o mapa, antes da agregação por dia.
+    const historyCategories = useMemo(() => baseCategories.map(category => {
+        if (!category.simuladoStats?.history) return category;
+        const domain = resolveCategoryScoreDomain(category, maxScore, minScore);
+        const history = toArray(category.simuladoStats.history).filter(entry =>
+            isScoredAttempt(entry, domain.maxScore, domain.minScore, dayTick)
+        );
+        return { ...category, simuladoStats: { ...category.simuladoStats, history } };
+    }), [baseCategories, maxScore, minScore, dayTick]);
+
     const categories = useMemo(() => {
-        if (!baseCategories.length || !simuladoRows.some(isRealSimuladoRow)) {
-            return baseCategories;
-        }
-        return reconcileContestCategoriesHistory(baseCategories, simuladoRows, maxScore, minScore, {
+        if (!historyCategories.length || !simuladoRows.length) return historyCategories;
+        return reconcileContestCategoriesHistory(historyCategories, simuladoRows, maxScore, minScore, {
             penaltyPerWrong: Number(contestPenalty) || 0
         });
-    }, [baseCategories, simuladoRows, maxScore, minScore, contestPenalty]);
+    }, [historyCategories, simuladoRows, maxScore, minScore, contestPenalty]);
 
     const allocationTargetScore = useMemo(
         () => resolveUserTargetScorePoints(user, minScore, maxScore, 0.8),
@@ -128,47 +147,7 @@ export default function Stats() {
         return Array.isArray(rawFlashcards) ? rawFlashcards : Object.values(rawFlashcards || {});
     }, [rawFlashcards]);
 
-    // FIX E-03, D1 & D7: considera apenas linhas validadas, não-futuras e reais (sem 0s phantom bug)
-    const hasSimuladoHistory = useMemo(() => {
-        const todayKey = dayTick || getDateKey(new Date());
-        const isOptNum = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
-
-        const rowsArray = Array.isArray(rawSimuladoRows)
-            ? rawSimuladoRows
-            : Object.values(rawSimuladoRows || {});
-        const hasValidRows = rowsArray.some(r => {
-            if (!isRealSimuladoRow(r)) return false;
-            const dk = getDateKey(r.date || r.createdAt);
-            if (dk && todayKey && dk > todayKey) return false;
-            const rMax = isOptNum(r.maxScore) && Number(r.maxScore) > 0 ? Number(r.maxScore) : maxScore;
-            const rMin = isOptNum(r.minScore) ? Number(r.minScore) : minScore;
-            const safeScore = getSafeScore(r, rMax, rMin);
-            if (Number.isFinite(safeScore) && isPhantomZeroTimeAttempt(r, safeScore)) return false;
-            const rawTotal = r.total ?? r.questoes ?? r.totalQuestoes ?? r.questions;
-            const rawCorrect = r.correct ?? r.acertos ?? r.correctCount;
-            const hasTotal = isOptNum(rawTotal);
-            return (
-                (Number(rawTotal) > 0 && isOptNum(rawCorrect) && Number(rawCorrect) >= 0) ||
-                (Number.isFinite(safeScore) && (!hasTotal || Number(rawTotal) >= 0))
-            );
-        });
-        if (hasValidRows) return true;
-        return categories.some(category => {
-            const h = category?.simuladoStats?.history;
-            const hArray = Array.isArray(h) ? h : Object.values(h || {});
-            const catMax = isOptNum(category?.maxScore) && Number(category.maxScore) > 0 ? Number(category.maxScore) : maxScore;
-            const catMin = isOptNum(category?.minScore) ? Number(category.minScore) : minScore;
-            return hArray.some(entry => {
-                if (!entry || entry.valid === false || entry.validated === false) return false;
-                const dk = getDateKey(entry.date || entry.createdAt);
-                if (dk && todayKey && dk > todayKey) return false;
-                const safeScore = getSafeScore(entry, catMax, catMin);
-                if (Number.isFinite(safeScore) && isPhantomZeroTimeAttempt(entry, safeScore)) return false;
-                const rawTotal = entry.total ?? entry.questoes ?? entry.totalQuestoes ?? entry.questions;
-                return Number(rawTotal) > 0 || Number.isFinite(safeScore);
-            });
-        });
-    }, [rawSimuladoRows, categories, minScore, maxScore, dayTick]);
+    const hasSimuladoHistory = simuladoRows.length > 0 || historyCategories.some(c => c.simuladoStats?.history?.length);
 
     const hasFlashcards = useMemo(() => {
         return flashcardDecks.some(d => {
@@ -179,24 +158,14 @@ export default function Stats() {
         });
     }, [flashcardDecks]);
 
-    // FIX Bug 6 & D7: considera apenas logs de estudo reais (não flashcards) com tempo positivo e data válida não-futura
-    const hasStudyLogs = useMemo(() => {
-        const todayKey = dayTick || getDateKey(new Date());
-        return studyLogs.some(log => {
-            if (!log || log.type === 'flashcard') return false;
-            const d = normalizeDate(log.date || log.createdAt);
-            if (!d || Number.isNaN(d.getTime())) return false;
-            const dk = getDateKey(d);
-            if (dk && todayKey && dk > todayKey) return false;
-            const mins = Number(log.minutes ?? log.minutos);
-            const dur = Number(log.duration);
-            return (Number.isFinite(mins) && mins > 0) || (Number.isFinite(dur) && dur > 0);
-        });
-    }, [studyLogs, dayTick]);
-    const hasTimedStudySessions = useMemo(() => {
-        return studySessions.some(s => s && (Number(s.duration) > 0 || Number(s.minutes) > 0));
-    }, [studySessions]);
-    const hasData = hasStudyLogs || hasSimuladoHistory || hasFlashcards || hasTimedStudySessions;
+    const hasStudyLogs = studyLogs.length > 0;
+    const hasActivity = hasStudyLogs || hasSimuladoHistory || hasFlashcards;
+
+    const syllabus = useMemo(
+        () => buildSyllabusBurndownData(baseCategories, user, { now: normalizeDate(dayTick) }),
+        [baseCategories, user, dayTick]
+    );
+    const hasSyllabus = syllabus.totalTasks > 0 && (syllabus.completedTasks > 0 || syllabus.hasGoalDate);
 
     // dayTick força re-cálculo ao atravessar meia-noite.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -218,17 +187,18 @@ export default function Stats() {
                     <AdaptiveMaturityBadge compact />
                 </div>
 
-                {!hasData ? (
+                {!hasActivity && !hasSyllabus && (
                     <div className="flex items-center justify-center min-h-[45vh] p-4">
                         <div className="glass p-8 sm:p-12 text-center rounded-2xl border border-slate-800/80 bg-slate-900/50 shadow-2xl max-w-md w-full">
                             <div className="text-5xl mb-4 opacity-80">📊</div>
                             <p className="font-black uppercase tracking-wider text-sm text-slate-200 mb-2">Aguardando dados</p>
                             <p className="text-xs text-slate-400 leading-relaxed">
-                                Registre horas de estudo, simulados ou flashcards para gerar relatórios e análises detalhadas.
+                                Registre horas de estudo, simulados ou flashcards, ou marque um tópico do edital como concluído.
                             </p>
                         </div>
                     </div>
-                ) : (
+                )}
+                {hasActivity && (
                     <>
                         {!(hasSimuladoHistory || hasFlashcards) ? (
                             <div className="glass p-6 rounded-2xl border border-white/5 bg-slate-900/30 text-center mb-6">
@@ -278,12 +248,11 @@ export default function Stats() {
                                 <WorkloadACWRChart studyLogs={studyLogs} dayTick={dayTick} />
                             </>
                         )}
-                        {(hasStudyLogs || hasSimuladoHistory || hasTimedStudySessions) && (
+                        {(hasStudyLogs || hasSimuladoHistory) && (
                             <CircadianHeatmapChart
                                 studyLogs={studyLogs}
-                                studySessions={studySessions}
                                 simuladoRows={simuladoRows}
-                                categories={categories}
+                                categories={historyCategories}
                                 minScore={minScore}
                                 maxScore={maxScore}
                                 dayTick={dayTick}
@@ -299,9 +268,9 @@ export default function Stats() {
                                 dayTick={dayTick}
                             />
                         )}
-                        <SyllabusBurndownChart categories={categories} user={user || {}} dayTick={dayTick} />
                     </>
                 )}
+                {hasSyllabus && <SyllabusBurndownChart data={syllabus} />}
             </div>
         </PageErrorBoundary>
     );

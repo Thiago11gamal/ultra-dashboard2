@@ -567,7 +567,7 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
         fireEvent.change(input, { target: { value: '30' } });
       }
       expect(c2.textContent).toContain('Realocação Recomendada');
-      expect(c2.textContent).toContain('Ótima:');
+      expect(c2.textContent).toMatch(/Distribuição sugerida:.*com 30h/);
     });
   });
 });

@@ -1,4 +1,5 @@
-import { getDateKey, normalizeDate, toDateMs, getAppTimezone } from './dateHelper.js';
+import { getDateKey, toDateMs, getAppTimezone } from './dateHelper.js';
+import { getRecordedTimestamp, reconcileStudyRecords } from './studyRecords.js';
 import { parseNoonLocal, addDaysNoon } from './parseNoonLocal.js';
 import { getSafeScore, getSyntheticTotal, extractTopicsTotals, resolveEffectiveCorrect, isPhantomZeroTimeAttempt } from './scoreHelper.js';
 import { normalize, isSubjectMatch } from './normalization.js';
@@ -446,8 +447,9 @@ export function buildSpeedAccuracyData(categories = [], simuladoRows = [], optio
 export function buildSyllabusBurndownData(categories = [], user = {}, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date();
   const todayKey = getDateKey(now) || new Date().toISOString().slice(0, 10);
-  const todayNoon = parseNoonLocal(todayKey) || now;
-  const todayMs = todayNoon.getTime();
+  // All intervals below count calendar days in the app timezone.
+  // ISO day keys on a UTC axis keep every step one day across DST changes.
+  const todayMs = Date.parse(todayKey);
 
   const allTasks = [];
   safeArr(categories).forEach((cat) => {
@@ -468,6 +470,7 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
       currentWeeklyPace: 0,
       requiredWeeklyPace: 0,
       projectedFinishKey: null,
+      daysToFinish: null,
       daysUntilGoal: null,
       status: 'empty',
     };
@@ -489,7 +492,7 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
       undatedCompleted += 1;
       return;
     }
-    const ms = parseNoonLocal(key)?.getTime();
+    const ms = Date.parse(key);
     if (!Number.isFinite(ms)) {
       undatedCompleted += 1;
       return;
@@ -503,16 +506,17 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
   });
 
   const userStartKey = getDateKey(user?.startDate);
-  const userStartMs = userStartKey ? parseNoonLocal(userStartKey)?.getTime() : NaN;
+  const userStartMs = userStartKey ? Date.parse(userStartKey) : NaN;
   let startMs = Number.isFinite(userStartMs) ? Math.min(userStartMs, todayMs) : (todayMs - 21 * MS_PER_DAY);
   if (Number.isFinite(earliestCompletionMs) && earliestCompletionMs < startMs) {
     startMs = earliestCompletionMs;
   }
-  // Cap start lookback to 180 days before today to keep chart legible
+  const planStartMs = startMs;
+  // Limit the visible history without changing the start of the plan.
   if (todayMs - startMs > 180 * MS_PER_DAY) {
     const cutoffStart = todayMs - 180 * MS_PER_DAY;
     completionDateCounts.forEach((cnt, key) => {
-      const m = parseNoonLocal(key)?.getTime();
+      const m = Date.parse(key);
       if (Number.isFinite(m) && m < cutoffStart) {
         undatedCompleted += cnt;
         completionDateCounts.delete(key);
@@ -522,7 +526,7 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
   }
 
   const goalKey = getDateKey(user?.goalDate);
-  const goalParsedMs = goalKey ? parseNoonLocal(goalKey)?.getTime() : NaN;
+  const goalParsedMs = goalKey ? Date.parse(goalKey) : NaN;
   // M13 FIX: reconhecer goalDate válida mesmo quando já expirou (goalParsedMs <= startMs ou <= todayMs)
   const hasGoalDate = Number.isFinite(goalParsedMs);
   const daysUntilGoal = hasGoalDate ? Math.ceil((goalParsedMs - todayMs) / MS_PER_DAY) : null;
@@ -533,20 +537,20 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
   const window14Ms = todayMs - 13 * MS_PER_DAY;
   let completedLast14d = 0;
   completionDateCounts.forEach((cnt, key) => {
-    const m = parseNoonLocal(key)?.getTime();
+    const m = Date.parse(key);
     if (Number.isFinite(m) && m >= window14Ms && m <= todayMs) {
       completedLast14d += cnt;
     }
   });
-  const totalElapsedDays = Math.max(1, Math.round((todayMs - startMs) / MS_PER_DAY) + 1);
+  const totalElapsedDays = Math.max(1, Math.round((todayMs - planStartMs) / MS_PER_DAY) + 1);
   const activeElapsedDays = Math.max(1, Math.min(14, totalElapsedDays));
   // M13 FIX: só usar média histórica como fallback se não há datas nas tarefas concluídas
   // ou se a conta tem menos de 14 dias; caso contrário, 0 conclusões em 14d = ritmo 0 (stalled).
   const canUseAllTimeFallback = datedCompleted === 0 || totalElapsedDays < 14;
   const tasksPerDayPace = completedLast14d > 0
     ? completedLast14d / activeElapsedDays
-    : (canUseAllTimeFallback && completedTasks > 0 && todayMs > startMs
-      ? completedTasks / Math.max(7, (todayMs - startMs) / MS_PER_DAY)
+    : (canUseAllTimeFallback && completedTasks > 0 && todayMs > planStartMs
+      ? completedTasks / Math.max(7, (todayMs - planStartMs) / MS_PER_DAY)
       : 0);
 
   const currentWeeklyPace = Number((tasksPerDayPace * 7).toFixed(1));
@@ -556,44 +560,29 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
     : 0;
 
   let projectedFinishKey = null;
-  let projectedFinishMs = null;
+  const daysToFinish = tasksPerDayPace > 0 ? Math.ceil(remainingTasks / tasksPerDayPace) : null;
   if (remainingTasks === 0) {
     projectedFinishKey = todayKey;
-    projectedFinishMs = todayMs;
-  } else if (tasksPerDayPace > 0.01) {
-    const neededDays = Math.ceil(remainingTasks / tasksPerDayPace);
-    if (neededDays <= 730) {
-      projectedFinishMs = todayMs + neededDays * MS_PER_DAY;
-      projectedFinishKey = getDateKey(new Date(projectedFinishMs));
-    }
+  } else if (daysToFinish !== null && daysToFinish <= 730) {
+    projectedFinishKey = new Date(todayMs + daysToFinish * MS_PER_DAY).toISOString().slice(0, 10);
   }
 
   // Sample dates evenly (~24-35 points) including start, today, and end — deduplicated by calendar date key (DST-safe)
   const totalSpanDays = Math.max(1, Math.round((endMs - startMs) / MS_PER_DAY));
   const stepDays = Math.max(1, Math.ceil(totalSpanDays / 28));
-  const sampleByKey = new Map();
-  const addSampleMs = (ms, priority = false) => {
-    const dk = getDateKey(new Date(ms));
-    if (!dk) return;
-    if (priority || !sampleByKey.has(dk)) {
-      sampleByKey.set(dk, ms);
-    }
-  };
-  for (let m = startMs; m <= endMs; m += stepDays * MS_PER_DAY) {
-    addSampleMs(m, false);
+  const sampleTimes = new Set([startMs, todayMs, endMs]);
+  for (let ms = startMs; ms <= endMs; ms += stepDays * MS_PER_DAY) {
+    sampleTimes.add(ms);
   }
-  addSampleMs(startMs, true);
-  addSampleMs(endMs, true);
-  addSampleMs(todayMs, true);
-  const sortedSampleMs = Array.from(sampleByKey.values()).sort((a, b) => a - b);
+  const sortedSampleMs = Array.from(sampleTimes).sort((a, b) => a - b);
 
   const sortedDatedCompletions = Array.from(completionDateCounts.entries())
-    .map(([k, count]) => ({ ms: parseNoonLocal(k)?.getTime() ?? NaN, count }))
+    .map(([k, count]) => ({ ms: Date.parse(k), count }))
     .filter((e) => Number.isFinite(e.ms))
     .sort((a, b) => a.ms - b.ms);
 
-  const idealTargetMs = hasGoalDate && goalParsedMs > startMs ? goalParsedMs : endMs;
-  const idealDenominator = Math.max(1, idealTargetMs - startMs);
+  const idealTargetMs = hasGoalDate && goalParsedMs > planStartMs ? goalParsedMs : endMs;
+  const idealDenominator = Math.max(1, idealTargetMs - planStartMs);
   const spansMultipleYears = totalSpanDays > 300;
   const formatAxisLabel = (isoKey) => {
     if (!isoKey || typeof isoKey !== 'string') return '';
@@ -603,15 +592,15 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
   };
 
   const series = sortedSampleMs.map((ms) => {
-    const key = getDateKey(new Date(ms)) || '';
-    const progressRatio = (isGoalExpired && goalParsedMs <= startMs)
+    const key = new Date(ms).toISOString().slice(0, 10);
+    const progressRatio = (isGoalExpired && goalParsedMs <= planStartMs)
       ? 1
-      : clamp((ms - startMs) / idealDenominator, 0, 1);
+      : clamp((ms - planStartMs) / idealDenominator, 0, 1);
     const idealCompleted = Number((totalTasks * progressRatio).toFixed(1));
     const idealRemaining = Number(Math.max(0, totalTasks - idealCompleted).toFixed(1));
 
-    const isPastOrToday = ms <= todayMs + 1000;
-    const isToday = Math.abs(ms - todayMs) < MS_PER_DAY / 2;
+    const isPastOrToday = ms <= todayMs;
+    const isToday = ms === todayMs;
 
     let actualCompleted = null;
     let actualRemaining = null;
@@ -655,8 +644,8 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
   if (remainingTasks === 0) status = 'completed';
   else if (!hasGoalDate) status = tasksPerDayPace > 0 ? 'no_goal' : 'stalled';
   else if (daysUntilGoal !== null && daysUntilGoal <= 0) status = 'overdue';
-  else if (projectedFinishMs === null) status = 'stalled';
-  else if (projectedFinishMs <= goalParsedMs) status = 'ahead';
+  else if (daysToFinish === null) status = 'stalled';
+  else if (daysToFinish <= daysUntilGoal) status = 'ahead';
   else status = 'behind';
 
   return {
@@ -670,6 +659,7 @@ export function buildSyllabusBurndownData(categories = [], user = {}, options = 
     currentWeeklyPace,
     requiredWeeklyPace,
     projectedFinishKey,
+    daysToFinish: remainingTasks === 0 ? 0 : daysToFinish,
     daysUntilGoal,
     status,
   };
@@ -684,39 +674,14 @@ const SLOT_LABELS = [
   '12h', '14h', '16h', '18h', '20h', '22h',
 ];
 
-function extractWeekdayAndHourInTz(rawTimestamp) {
-  if (!rawTimestamp) return null;
-  // Ignore date-only strings like '2026-04-10' or '10/04/2026' (no time of day -> would fake midnight/noon!)
-  if (typeof rawTimestamp === 'string' && (/^\d{4}-\d{2}-\d{2}$/.test(rawTimestamp.trim()) || /^\d{2}\/\d{2}\/\d{4}$/.test(rawTimestamp.trim()))) {
-    return null;
-  }
-  const d = normalizeDate(rawTimestamp);
-  if (!d || Number.isNaN(d.getTime())) return null;
-  try {
-    const tz = getAppTimezone();
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      weekday: 'short',
-      hour: '2-digit',
-      hour12: false,
-    }).formatToParts(d);
-    const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-    const wdPart = parts.find((p) => p.type === 'weekday')?.value;
-    const hrPart = parts.find((p) => p.type === 'hour')?.value;
-    const weekday = wdMap[wdPart];
-    const hour = Number(hrPart) % 24;
-    if (weekday === undefined || !Number.isFinite(hour)) return null;
-    return { weekday, hour };
-  } catch {
-    return { weekday: d.getDay(), hour: d.getHours() };
-  }
-}
-
 export function buildCircadianHeatmapData(studyLogs = [], studySessions = [], simuladoRows = [], options = {}) {
   const gMin = toFinite(options.minScore, 0);
   const gMax = Math.max(gMin + 1, toFinite(options.maxScore, 100));
-  const nowMs = (options.now instanceof Date ? options.now : new Date()).getTime();
-  const maxAllowedMs = nowMs + MS_PER_DAY;
+  const todayKey = getDateKey(options.now instanceof Date ? options.now : new Date());
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone: getAppTimezone(), weekday: 'short', hour: '2-digit', hourCycle: 'h23',
+  });
+  const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   const categories = safeArr(options.categories);
   const catById = new Map();
@@ -725,32 +690,6 @@ export function buildCircadianHeatmapData(studyLogs = [], studySessions = [], si
     if (c?.id != null) catById.set(String(c.id), c);
     if (c?.name) catByNorm.set(normalize(c.name), c);
   });
-
-  const resolvePositiveMinutes = (item) => {
-    if (!item) return 0;
-    const m = toFinite(item.minutes ?? item.minutos, 0);
-    if (m > 0) return Math.min(720, m);
-    const d = toFinite(item.duration, 0);
-    if (d > 0) return Math.min(720, d);
-    return 0;
-  };
-
-  // D4 FIX: priorizar startTime/timestamp/date com hora; só recorrer a createdAt se date não divergir de dia
-  const resolveTimedTimestamp = (item) => {
-    if (!item) return null;
-    const candidates = [item.startTime, item.timestamp, item.date];
-    for (const c of candidates) {
-      if (extractWeekdayAndHourInTz(c)) return c;
-    }
-    if (item.createdAt && extractWeekdayAndHourInTz(item.createdAt)) {
-      const dateDay = item.date ? getDateKey(item.date) : null;
-      const createdDay = getDateKey(item.createdAt);
-      if (!dateDay || !createdDay || dateDay === createdDay) {
-        return item.createdAt;
-      }
-    }
-    return null;
-  };
 
   const grid = Array.from({ length: 7 }, (_, dayIdx) =>
     Array.from({ length: 12 }, (_, slotIdx) => ({
@@ -773,56 +712,38 @@ export function buildCircadianHeatmapData(studyLogs = [], studySessions = [], si
   let timedLogCount = 0;
   let untimedLogCount = 0;
 
-  safeArr(studyLogs).forEach((log) => {
-    if (!log || log.type === 'flashcard') return;
-    const mins = resolvePositiveMinutes(log);
-    if (mins <= 0) return;
-    const ts = resolveTimedTimestamp(log);
-    const loc = ts ? extractWeekdayAndHourInTz(ts) : null;
-    if (!loc) {
+  const cellAt = (date) => {
+    const parts = clock.formatToParts(date);
+    const day = weekdays.indexOf(parts.find(p => p.type === 'weekday').value);
+    const hour = Number(parts.find(p => p.type === 'hour').value);
+    return grid[day][Math.floor(hour / 2)];
+  };
+  for (const record of reconcileStudyRecords(studyLogs, studySessions, todayKey)) {
+    if (record.date.length === 10) {
       untimedLogCount += 1;
-      return;
+      continue;
     }
-    const ms = normalizeDate(ts)?.getTime();
-    if (Number.isFinite(ms) && ms > maxAllowedMs) return;
-    timedLogCount += 1;
-    const cell = grid[loc.weekday][Math.floor(loc.hour / 2)];
-    cell.minutes += mins;
+    const cell = cellAt(new Date(record.date));
+    cell.minutes += record.minutes;
     cell.sessions += 1;
-  });
-
-  if (timedLogCount === 0) {
-    safeArr(studySessions).forEach((sess) => {
-      const mins = resolvePositiveMinutes(sess);
-      if (mins <= 0) return;
-      const ts = resolveTimedTimestamp(sess);
-      const loc = ts ? extractWeekdayAndHourInTz(ts) : null;
-      if (!loc) return;
-      const ms = normalizeDate(ts)?.getTime();
-      if (Number.isFinite(ms) && ms > maxAllowedMs) return;
-      timedLogCount += 1;
-      const cell = grid[loc.weekday][Math.floor(loc.hour / 2)];
-      cell.minutes += mins;
-      cell.sessions += 1;
-    });
+    timedLogCount += 1;
   }
 
   let timedSimCount = 0;
+  const rowDaysByCategory = new Map();
   const processSimEntry = (row, catMeta = null) => {
     if (!row || row.valid === false || row.validated === false || row.source === 'manual-error-notebook') return;
-    const ts = resolveTimedTimestamp(row);
-    const loc = ts ? extractWeekdayAndHourInTz(ts) : null;
-    if (!loc) return;
-    const ms = normalizeDate(ts)?.getTime();
-    if (Number.isFinite(ms) && ms > maxAllowedMs) return;
+    const timestamp = getRecordedTimestamp(row);
+    if (!timestamp) return;
+    const day = getDateKey(timestamp);
+    if (day > todayKey || (catMeta && rowDaysByCategory.get(catMeta)?.has(day))) return;
 
-    const matchedCat = catMeta ||
-      (row.categoryId != null ? catById.get(String(row.categoryId)) : null) ||
-      catByNorm.get(normalize(row.subject || row.categoryName || row.materia || row.disciplina || '')) ||
-      null;
+    const subject = row.subject || row.categoryName || row.materia || row.disciplina;
+    const matchedCat = catMeta || (row.categoryId != null ? catById.get(String(row.categoryId)) : null) ||
+      catByNorm.get(normalize(subject)) || (subject && categories.find(cat => isSubjectMatch(subject, cat.name)));
     const { min: rowMin, max: rowMax, range: rowRange } = resolveScale(matchedCat || row, gMax, gMin);
 
-    const cell = grid[loc.weekday][Math.floor(loc.hour / 2)];
+    const cell = cellAt(timestamp);
     const tot = toFinite(row.total ?? row.questoes ?? row.totalQuestoes ?? row.questions, 0);
     const corr = toFinite(row.correct ?? row.acertos ?? row.correctCount, null);
     const sc = getSafeScore(row, rowMax, rowMin);
@@ -853,17 +774,19 @@ export function buildCircadianHeatmapData(studyLogs = [], studySessions = [], si
       cell.correctSum += safeC;
       cell.simCount += 1;
       timedSimCount += 1;
+    } else {
+      return;
+    }
+    if (!catMeta && matchedCat) {
+      if (!rowDaysByCategory.has(matchedCat)) rowDaysByCategory.set(matchedCat, new Set());
+      rowDaysByCategory.get(matchedCat).add(day);
     }
   };
 
-  safeArr(simuladoRows).forEach((row) => processSimEntry(row));
-
-  // Fallback para category.simuladoStats.history quando simuladoRows não tem entradas com horário
-  if (timedSimCount === 0 && categories.length > 0) {
-    categories.forEach((cat) => {
-      safeArr(cat?.simuladoStats?.history).forEach((h) => processSimEntry(h, cat));
-    });
-  }
+  safeArr(simuladoRows).forEach(row => processSimEntry(row));
+  categories.forEach(cat => {
+    safeArr(cat.simuladoStats?.history).forEach(entry => processSimEntry(entry, cat));
+  });
 
   let maxMinutes = 0;
   let peakStudyCell = null;

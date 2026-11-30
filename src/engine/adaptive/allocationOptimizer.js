@@ -4,8 +4,8 @@
  * Otimizador de Alocação de Horas (Fronteira Eficiente tipo Markowitz com Retorno Marginal Decrescente)
  * + Gerador Automático de Grade Semanal Ótima integrado ao Heatmap Circadiano, FSRS e Grafo de Pré-Requisitos.
  */
-import { getDateKey, toDateMs } from '../../utils/dateHelper.js';
-import { parseNoonLocal } from '../../utils/parseNoonLocal.js';
+import { getDateKey, getManausDayRange, toDateMs } from '../../utils/dateHelper.js';
+import { addDaysNoon, parseNoonLocal } from '../../utils/parseNoonLocal.js';
 import { getSafeScore, isPhantomZeroTimeAttempt } from '../../utils/scoreHelper.js';
 import { normalize } from '../../utils/normalization.js';
 import { retentionFromHalfLife, getLatestStudyMs, MS_PER_DAY } from '../../utils/retentionCore.js';
@@ -36,10 +36,10 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
   const maxScore = Math.max(minScore + 1, isStrictNum(options.maxScore) ? Number(options.maxScore) : 100);
   const range = Math.max(1e-6, maxScore - minScore);
   const targetScore = isStrictNum(options.targetScore) ? Number(options.targetScore) : (minScore + 0.8 * range);
-  const now = options.now instanceof Date ? options.now : new Date();
+  const now = options.now instanceof Date && Number.isFinite(options.now.getTime()) ? options.now : new Date();
   const nowMs = now.getTime();
-  const cutoff28Ms = nowMs - 28 * MS_PER_DAY;
-  const maxAllowedMs = nowMs + MS_PER_DAY;
+  const today = getManausDayRange(now);
+  const cutoff28Ms = getManausDayRange(addDaysNoon(now, -27)).start;
 
   const cats = safeArr(categories);
   if (cats.length === 0) {
@@ -64,7 +64,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
   safeArr(studyLogs).forEach((log) => {
     if (!log || log.type === 'flashcard') return;
     const ms = toDateMs(log.date || log.createdAt);
-    if (!Number.isFinite(ms) || ms > maxAllowedMs) return;
+    if (!Number.isFinite(ms) || ms >= today.end) return;
     const m = getPositiveLogMinutes(log);
     if (m <= 0) return;
 
@@ -76,8 +76,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     if (hasMatchingId) {
       const prev = latestLogMsByCatId.get(idKey) || 0;
       if (ms > prev) latestLogMsByCatId.set(idKey, ms);
-    }
-    if (normKey) {
+    } else if (normKey) {
       const prev = latestLogMsByCatNorm.get(normKey) || 0;
       if (ms > prev) latestLogMsByCatNorm.set(normKey, ms);
     }
@@ -122,17 +121,16 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       })
       .filter((item) => {
         if (!Number.isFinite(item.score)) return false;
-        if (Number.isFinite(item.ms) && item.ms > maxAllowedMs) return false;
+        if (Number.isFinite(item.ms) && item.ms >= today.end) return false;
         return !isPhantomZeroTimeAttempt(item.h, item.score);
       })
       .sort((a, b) => {
         const ta = Number.isFinite(a.ms) ? a.ms : -Infinity;
         const tb = Number.isFinite(b.ms) ? b.ms : -Infinity;
         return ta !== tb ? ta - tb : a.idx - b.idx;
-      })
-      .map((item) => item.score);
+      });
 
-    const recentHist = hist.slice(-5);
+    const recentHist = hist.slice(-5).map((item) => item.score);
     const hasSimuladoHistory = recentHist.length > 0;
     const avgRaw = hasSimuladoHistory
       ? recentHist.reduce((a, b) => a + b, 0) / recentHist.length
@@ -146,14 +144,18 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     const volPct = clamp((sdRaw / cRange) * 100, 3, 35);
 
     // Retention urgency (D7 FIX: considera também o estudo mais recente em studyLogs)
-    const empRet = estimateEmpiricalHalfLife(cat, { minScore: cMin, maxScore: cMax, studyLogs });
+    const observedCategory = {
+      ...cat,
+      simuladoStats: { ...cat.simuladoStats, history: hist.map((item) => item.h) },
+    };
+    const empRet = estimateEmpiricalHalfLife(observedCategory, { minScore: cMin, maxScore: cMax, studyLogs });
     const idKey = cat.id != null ? String(cat.id) : '';
     const normName = normalize(cat.name || '');
     const latestFromLogs = Math.max(
       idKey ? (latestLogMsByCatId.get(idKey) || 0) : 0,
       normName ? (latestLogMsByCatNorm.get(normName) || 0) : 0
     );
-    const latestMs = Math.max(getLatestStudyMs(cat, cat.tasks) || 0, latestFromLogs) || null;
+    const latestMs = Math.max(getLatestStudyMs(observedCategory, cat.tasks) || 0, latestFromLogs) || null;
     const daysSince = latestMs ? Math.max(0, (nowMs - latestMs) / MS_PER_DAY) : 14;
     const currentRetentionPct = retentionFromHalfLife(daysSince, empRet.effectiveHalfLife);
 
@@ -167,9 +169,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     // Current weekly hours for this subject (sem fabricar horas falsas quando totalMins28 === 0)
     const catMins = (idKey ? (minsByCatId.get(idKey) || 0) : 0) +
       (normName ? (minsByCatNorm.get(normName) || 0) : 0);
-    const currentHours = totalMins28 > 0
-      ? Number(((catMins / 60) / 4).toFixed(1))
-      : 0;
+    const currentHours = catMins / 60 / 4;
 
     // Learning responsiveness k_i (diminishing returns rate per hour/week)
     const k = clamp(0.14 + (100 - currentPct) / 400, 0.12, 0.35);
@@ -200,7 +200,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       hasData: false,
       hasEmpiricalData: false,
       weeklyBudgetHours,
-      subjects: subjects.map((s) => ({ ...s, optimalHours: 0, deltaHours: Number((-s.currentHours).toFixed(1)) })),
+      subjects: subjects.map((s) => ({ ...s, currentHours: Number(s.currentHours.toFixed(1)), optimalHours: 0, deltaHours: Number((-s.currentHours).toFixed(1)) })),
       frontier: [],
       currentPortfolio: null,
       optimalPortfolio: null,
@@ -310,6 +310,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       const deltaHours = Number((optimalHours - s.currentHours).toFixed(1));
       return {
         ...s,
+        currentHours: Number(s.currentHours.toFixed(1)),
         optimalHours,
         deltaHours,
       };
@@ -327,6 +328,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       expectedGainPct: Number(currentGainPct.toFixed(2)),
       residualRisk: Number(currentRisk.toFixed(2)),
       currentWeeklyHoursTotal: Number(sumCurrentHours.toFixed(1)),
+      evaluatedWeeklyHours: sumCurrentHours > 1e-6 ? weeklyBudgetHours : 0,
     },
     optimalPortfolio: {
       label: 'Alocação Ótima Sugerida',

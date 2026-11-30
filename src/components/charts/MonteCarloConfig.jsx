@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useMemo, startTransition } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
     Check,
@@ -134,9 +134,6 @@ export const MonteCarloConfig = ({
     
     const [localTarget, setLocalTarget] = useState(clampedTarget);
     const isDragging = useRef(false);
-    const debounceTimeout = useRef(null);
-    const dragTimeout = useRef(null);
-    const sliderRef = useRef(null);
 
     // T-042/T-043 FIX: refs para acessibilidade e focus trap
     const modalRef = useRef(null);
@@ -160,9 +157,6 @@ export const MonteCarloConfig = ({
     useEffect(() => {
         if (!isDragging.current) {
             setLocalTarget(clampedTarget);
-            if (sliderRef.current && sliderRef.current.value !== String(clampedTarget)) {
-                sliderRef.current.value = String(clampedTarget);
-            }
         }
     }, [clampedTarget]);
 
@@ -180,8 +174,6 @@ export const MonteCarloConfig = ({
         const prevOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
         return () => {
-            if (debounceTimeout.current) clearTimeout(debounceTimeout.current);
-            if (dragTimeout.current) clearTimeout(dragTimeout.current);
             document.body.style.overflow = prevOverflow;
         };
     }, [show]);
@@ -193,22 +185,14 @@ export const MonteCarloConfig = ({
         if (!Number.isFinite(val)) return;
         setLocalTarget(val);
         
-        isDragging.current = true;
-        if (dragTimeout.current) clearTimeout(dragTimeout.current);
-        dragTimeout.current = setTimeout(() => { isDragging.current = false; }, 500);
+        if (!isDragging.current) setTargetScore?.(val);
+    };
 
-        if (setTargetScore) {
-            if (debounceTimeout.current) clearTimeout(debounceTimeout.current);
-            debounceTimeout.current = setTimeout(() => {
-                if (startTransition) {
-                    startTransition(() => {
-                        setTargetScore(val);
-                    });
-                } else {
-                    setTargetScore(val);
-                }
-            }, 40);
-        }
+    const finishSliderDrag = (event) => {
+        if (!isDragging.current) return;
+        isDragging.current = false;
+        const points = Number(event.currentTarget.value);
+        if (points !== clampedTarget) setTargetScore?.(points);
     };
 
     // T-028 FIX: helper para adicionar cortes sem duplicatas e com normalização defensiva
@@ -326,18 +310,17 @@ export const MonteCarloConfig = ({
                         </div>
                         <div className="relative h-6 flex items-center mb-4">
                             <input
-                                ref={sliderRef}
                                 type="range"
                                 min={sliderMin}
                                 max={safeMaxScore}
                                 step={sliderStep}
-                                defaultValue={clampedTarget}
+                                value={localTarget}
                                 onChange={handleSliderChange}
                                 aria-label="Meta de classificação"
                                 onPointerDown={() => { isDragging.current = true; }}
-                                onPointerUp={() => { isDragging.current = false; }}
-                                onTouchStart={() => { isDragging.current = true; }}
-                                onTouchEnd={() => { isDragging.current = false; }}
+                                onPointerUp={finishSliderDrag}
+                                onPointerCancel={finishSliderDrag}
+                                onBlur={finishSliderDrag}
                                 className="custom-slider w-full h-1.5 rounded-full outline-none"
                                 style={{
                                     background: `linear-gradient(to right, #3b82f6 ${sliderPercent}%, rgba(255,255,255,0.1) ${sliderPercent}%)`,

@@ -61,6 +61,7 @@ export const SyllabusBurndownChart = React.memo(function SyllabusBurndownChart({
   categories = [],
   user = {},
   defaultMode = 'burnup',
+  data: preparedData,
   dayTick,
 }) {
   const uid = useId().replace(/:/g, '');
@@ -68,8 +69,8 @@ export const SyllabusBurndownChart = React.memo(function SyllabusBurndownChart({
 
   const data = useMemo(() => {
     void dayTick;
-    return buildSyllabusBurndownData(categories, user);
-  }, [categories, user, dayTick]);
+    return preparedData ?? buildSyllabusBurndownData(categories, user);
+  }, [preparedData, categories, user, dayTick]);
 
   const dateLabelMap = useMemo(() => {
     const map = new Map();
@@ -164,7 +165,7 @@ export const SyllabusBurndownChart = React.memo(function SyllabusBurndownChart({
               ? 'Concluído ✓'
               : data.projectedFinishKey
                 ? data.projectedFinishKey.split('-').reverse().join('/')
-                : data.currentWeeklyPace > 0
+                : data.daysToFinish > 730
                   ? '> 2 anos'
                   : 'Sem ritmo recente'}
           </p>

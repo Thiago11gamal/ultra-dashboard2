@@ -37,9 +37,9 @@ export function computeACWR(studyLogs = [], options = {}) {
     if (!Number.isFinite(rawMins) || rawMins <= 0) return;
     const mins = Math.min(720, rawMins);
     const dk = getDateKey(log.date || log.createdAt || log.lastUpdated);
-    if (!dk) return;
+    if (!dk || dk > todayKey) return;
     const ms = parseNoonLocal(dk)?.getTime();
-    if (!Number.isFinite(ms) || ms > todayMs + MS_PER_DAY) return;
+    if (!Number.isFinite(ms)) return;
 
     totalValidLogs += 1;
     if (ms < earliestMs) earliestMs = ms;
@@ -66,8 +66,8 @@ export function computeACWR(studyLogs = [], options = {}) {
       date: key,
       ms: dayMs,
       label: key ? `${key.slice(8, 10)}/${key.slice(5, 7)}` : '',
-      minutes: Math.round(mins),
-      hours: Number((mins / 60).toFixed(2)),
+      minutes: mins,
+      hours: Number((mins / 60).toFixed(4)),
       avgEnergy,
     });
   }
@@ -89,31 +89,29 @@ export function computeACWR(studyLogs = [], options = {}) {
       ? Math.max(1, Math.round((daysArray[i].ms - earliestMs) / MS_PER_DAY) + 1)
       : 0;
     const activeChronicDays = spanUpToDay > 0 ? Math.min(28, Math.max(7, spanUpToDay)) : 28;
-    const rawChronicWeeklyHours = (chronicMin28 / 60) / (activeChronicDays / 7);
+    const chronicWeeklyHours = (chronicMin28 / 60) / (activeChronicDays / 7);
     // M5 FIX: eliminar viés permanente de 27,3% rumo a 14h/sem.
     // A base crônica é puramente empírica; durante o Cold Start (< 14 dias), encolhemos
     // a RAZÃO ACWR suavemente em direção ao equilíbrio (1.0x), garantindo ACWR ≈ 1.00x
     // para qualquer rotina constante (seja 6h/sem ou 35h/sem).
-    const chronicWeeklyHours = rawChronicWeeklyHours;
     let acwr = 0;
-    if (acuteHours > 0) {
-      const safeChronicDenom = Math.max(0.5, rawChronicWeeklyHours);
-      const rawAcwr = acuteHours / safeChronicDenom;
+    if (acuteHours > 0 && chronicWeeklyHours > 0) {
+      const rawAcwr = acuteHours / chronicWeeklyHours;
       const stabilizedAcwr = spanUpToDay < 14
         ? (() => {
             const w = clamp((spanUpToDay - 6) / 8, 0, 1);
             return 1.0 * (1 - w) + rawAcwr * w;
           })()
         : rawAcwr;
-      acwr = Number(clamp(stabilizedAcwr, 0, 3.0).toFixed(2));
+      acwr = Number(stabilizedAcwr.toFixed(2));
     }
 
     series.push({
       date: daysArray[i].date,
       label: daysArray[i].label,
       hoursToday: daysArray[i].hours,
-      acuteHours: Number(acuteHours.toFixed(1)),
-      chronicHours: Number(chronicWeeklyHours.toFixed(1)),
+      acuteHours: Number(acuteHours.toFixed(4)),
+      chronicHours: Number(chronicWeeklyHours.toFixed(4)),
       acwr,
       avgEnergy: daysArray[i].avgEnergy,
     });

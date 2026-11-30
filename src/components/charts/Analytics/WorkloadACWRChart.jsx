@@ -14,6 +14,7 @@ import {
 import { Flame, HeartPulse } from 'lucide-react';
 import { ChartFrame } from '../ChartFrame';
 import { computeACWR } from '../../../engine/adaptive/workloadACWR';
+import { formatDuration } from '../../../utils/dateHelper';
 
 const ZONE_STYLE = {
   optimal: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
@@ -22,6 +23,8 @@ const ZONE_STYLE = {
   burnout_risk: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
   inactive: 'bg-slate-700/40 text-slate-300 border-slate-600/40',
 };
+
+const formatLoad = (hours) => hours > 0 && hours < 1 / 60 ? '<1 min' : formatDuration(hours);
 
 function ACWRTooltip({ active, payload }) {
   if (!active || !payload || !payload.length) return null;
@@ -34,9 +37,9 @@ function ACWRTooltip({ active, payload }) {
       </p>
       <div className="space-y-1 font-mono">
         <div className="flex justify-between gap-4"><span className="text-emerald-300">ACWR:</span><span className="font-black text-white">{pt.acwr.toFixed(2)}×</span></div>
-        <div className="flex justify-between gap-4"><span className="text-sky-300">Aguda (7d):</span><span>{pt.acuteHours}h</span></div>
-        <div className="flex justify-between gap-4"><span className="text-slate-400">Crônica (média/sem):</span><span>{pt.chronicHours}h</span></div>
-        <div className="flex justify-between gap-4"><span className="text-indigo-300">Dia:</span><span>{pt.hoursToday}h</span></div>
+        <div className="flex justify-between gap-4"><span className="text-sky-300">Aguda (7d):</span><span>{formatLoad(pt.acuteHours)}</span></div>
+        <div className="flex justify-between gap-4"><span className="text-slate-400">Crônica (média/sem):</span><span>{formatLoad(pt.chronicHours)}</span></div>
+        <div className="flex justify-between gap-4"><span className="text-indigo-300">Dia:</span><span>{formatLoad(pt.hoursToday)}</span></div>
         {pt.avgEnergy !== null && (
           <div className="flex justify-between gap-4 text-amber-300"><span>Energia:</span><span>{pt.avgEnergy}/5</span></div>
         )}
@@ -51,9 +54,8 @@ export const WorkloadACWRChart = React.memo(function WorkloadACWRChart({ studyLo
     return computeACWR(studyLogs);
   }, [studyLogs, dayTick]);
   const badgeCls = ZONE_STYLE[data.zone] || ZONE_STYLE.optimal;
-  // B5 FIX: domínio dinâmico para não cortar picos reais de burnout (> 2.2x até 3.0x)
   const maxSeriesAcwr = data.series.reduce((mx, p) => Math.max(mx, Number(p?.acwr) || 0), 2.0);
-  const yDomainMax = Math.min(3.0, Math.max(2.2, Math.ceil((maxSeriesAcwr + 0.2) * 2) / 2));
+  const yDomainMax = Math.ceil((maxSeriesAcwr + 0.2) * 2) / 2;
 
   return (
     <div className="glass p-5 sm:p-6 rounded-3xl border border-white/10 shadow-2xl bg-slate-900/45 space-y-5">
@@ -95,7 +97,7 @@ export const WorkloadACWRChart = React.memo(function WorkloadACWRChart({ studyLo
             </div>
             <div className="rounded-xl bg-slate-950/60 border border-white/5 p-3">
               <p className="text-[9px] uppercase text-slate-500 font-bold">Aguda (7d) vs Crônica</p>
-              <p className="text-lg font-black font-mono text-sky-300">{data.acuteHours}h <span className="text-xs text-slate-500">/ {data.chronicHours}h</span></p>
+              <p className="text-lg font-black font-mono text-sky-300">{formatLoad(data.acuteHours)} <span className="text-xs text-slate-500">/ {formatLoad(data.chronicHours)}</span></p>
             </div>
             <div className="rounded-xl bg-slate-950/60 border border-white/5 p-3">
               <p className="text-[9px] uppercase text-slate-500 font-bold flex items-center gap-1"><Flame size={10} className="text-amber-400" /> Fadiga Adaptativa</p>
