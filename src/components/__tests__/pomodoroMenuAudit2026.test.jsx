@@ -524,13 +524,14 @@ describe('Cronômetro / Pomodoro Menu — 2026 Audit Bugfixes & Improvements', (
 
         // Low-priority pending tasks must show a non-zero pending badge (previously 0)
         expect(screen.getByText(/2 pendentes/i)).toBeTruthy();
+        expect(screen.getByRole('button', { name: /Poder Judiciário/i })).toBeTruthy();
 
         const searchInput = screen.getByLabelText('Buscar assunto para iniciar no cronômetro');
         act(() => {
             fireEvent.change(searchInput, { target: { value: 'Dosimetria' } });
         });
 
-        expect(screen.getByText('Dosimetria da Pena')).toBeTruthy();
-        expect(screen.queryByText('Poder Judiciário')).toBeNull();
+        expect(screen.getByRole('button', { name: /Dosimetria da Pena/i })).toBeTruthy();
+        expect(screen.queryByRole('button', { name: /Poder Judiciário/i })).toBeNull();
     });
 });
