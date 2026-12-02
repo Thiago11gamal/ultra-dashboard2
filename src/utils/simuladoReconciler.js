@@ -250,10 +250,10 @@ export function computeCategorySimuladoStats(
     questionWeightedScoreSum += score * total;
     questionWeight += total;
   });
-  const averagePerExam = scoreCount > 0 ? Number((scoreSum / scoreCount).toFixed(2)) : 0;
+  const averagePerExam = scoreCount > 0 ? Number((scoreSum / scoreCount).toFixed(2)) : minScore;
   const averagePerQuestion = questionWeight > 0
     ? Number((questionWeightedScoreSum / questionWeight).toFixed(2))
-    : 0;
+    : minScore;
 
   const lastEntry = finalHistory.length > 0 ? finalHistory[finalHistory.length - 1] : null;
   const lastScoreRaw = lastEntry ? getSafeScore(lastEntry, maxScore, minScore) : NaN;
@@ -396,7 +396,14 @@ export function reconcileContestCategoriesHistory(
       const hPenalty = Math.max(0, Number(h.penaltyPerWrong) || 0);
       const hTopics = Array.isArray(h.topics) ? h.topics : Object.values(h.topics || {});
       const hTotal = Math.max(0, Number(h.total) || 0);
-      const hCorrect = Math.min(hTotal > 0 ? hTotal : Infinity, Math.max(0, Number(h.correct) || 0));
+      const rawHCorr = h.correct;
+      const hasExplicitHCorr = !h.isPercentage && rawHCorr !== undefined && rawHCorr !== null && String(rawHCorr).trim() !== '' && Number.isFinite(Number(rawHCorr));
+      const hSafeScore = getSafeScore(h, catMax, catMin);
+      const hCorrect = hasExplicitHCorr
+        ? Math.min(hTotal > 0 ? hTotal : Infinity, Math.max(0, Number(rawHCorr) || 0))
+        : (hTotal > 0 && Number.isFinite(hSafeScore) && catRange > 0
+          ? Math.round(Math.max(0, Math.min(1, (hSafeScore - catMin) / catRange)) * hTotal)
+          : 0);
       const hTime = Math.max(0, Number(h.timeSpent) || 0);
       const hTimedQ = hTime > 0
         ? (Number(h.timedQuestoes) > 0 ? Math.max(0, Number(h.timedQuestoes)) : hTotal)
@@ -432,10 +439,24 @@ export function reconcileContestCategoriesHistory(
           prev.batchId = prev.batchId || mergedBatches[mergedBatches.length - 1];
           prev.batchIds = mergedBatches;
         }
-        const prevTot = Math.max(0, Number(prev.total) || 0);
-        const prevCorr = Math.min(prevTot > 0 ? prevTot : Infinity, Math.max(0, Number(prev.correct) || 0));
-        const combTot = prevTot + hTotal;
-        const combCorr = prevCorr + hCorrect;
+        const prevTotRaw = Math.max(0, Number(prev.total) || 0);
+        const rawPrevCorr = prev.correct;
+        const hasExplicitPrevCorr = !prev.isPercentage && rawPrevCorr !== undefined && rawPrevCorr !== null && String(rawPrevCorr).trim() !== '' && Number.isFinite(Number(rawPrevCorr));
+        const prevSafeSc = getSafeScore(prev, catMax, catMin);
+        const prevCorrRaw = hasExplicitPrevCorr
+          ? Math.min(prevTotRaw > 0 ? prevTotRaw : Infinity, Math.max(0, Number(rawPrevCorr) || 0))
+          : (prevTotRaw > 0 && Number.isFinite(prevSafeSc) && catRange > 0
+            ? Math.round(Math.max(0, Math.min(1, (prevSafeSc - catMin) / catRange)) * prevTotRaw)
+            : 0);
+        const synFallback = getSyntheticTotal(catMax) || 20;
+        const usePrevSyn = prevTotRaw === 0 && hTotal > 0 && Number.isFinite(prevSafeSc) && catRange > 0;
+        const useHSyn = hTotal === 0 && prevTotRaw > 0 && Number.isFinite(hSafeScore) && catRange > 0;
+        const prevTot = usePrevSyn ? synFallback : prevTotRaw;
+        const prevCorr = usePrevSyn ? Math.round(Math.max(0, Math.min(1, (prevSafeSc - catMin) / catRange)) * synFallback) : prevCorrRaw;
+        const effHTot = useHSyn ? synFallback : hTotal;
+        const effHCorr = useHSyn ? Math.round(Math.max(0, Math.min(1, (hSafeScore - catMin) / catRange)) * synFallback) : hCorrect;
+        const combTot = prevTot + effHTot;
+        const combCorr = prevCorr + effHCorr;
         const combBlanks = (Math.max(0, Number(prev.blanks) || 0)) + hBlanks;
         const combPenalty = Math.max(Number(prev.penaltyPerWrong) || 0, hPenalty, contestPenalty);
         const combTime = (Math.max(0, Number(prev.timeSpent) || 0)) + hTime;

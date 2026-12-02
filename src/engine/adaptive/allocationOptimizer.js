@@ -349,8 +349,11 @@ export function generateOptimalWeeklySchedule(
   simuladoRows = [],
   options = {}
 ) {
-  const dailyHours = options.dailyHours || [2, 3, 3, 3, 3, 3, 4]; // Dom..Sáb
-  const totalBudget = dailyHours.reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
+  const rawDailyHours = Array.isArray(options.dailyHours) && options.dailyHours.length >= 7
+    ? options.dailyHours
+    : [2, 3, 3, 3, 3, 3, 4]; // Dom..Sáb
+  const dailyHours = rawDailyHours.slice(0, 7).map((h) => Math.min(8, Math.max(0, Math.round(Number(h) || 0))));
+  const totalBudget = dailyHours.reduce((a, b) => a + b, 0);
   if (totalBudget <= 0 || !safeArr(categories).length) return { events: [], summary: null };
 
   const allocation = computeEfficientAllocation(categories, studyLogs, {
@@ -502,8 +505,8 @@ export function rebalanceRemainingWeekSchedule(
     }
   });
 
-  // Conta blocos perdidos nesta semana antes de hoje
-  let missedBlocks = 0;
+  // Consome o estudo da mesma matéria e dia uma única vez antes de somar os minutos em falta.
+  const deficitMinsByDay = new Map();
   const safeEvents = safeArr(existingEvents);
   safeEvents.forEach((ev) => {
     if (!ev || !ev.date || ev.date >= todayKey) return;
@@ -511,9 +514,17 @@ export function rebalanceRemainingWeekSchedule(
     if (!Number.isFinite(evMs) || evMs < startOfWeekMs) return;
     const key = blockKey(ev.date, ev);
     const available = studyMinutes.get(key) || 0;
-    const duration = Number(ev.duration) > 0 ? Number(ev.duration) : 60;
-    if (available < duration) missedBlocks += 1;
+    const rawDuration = Number(ev.duration);
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(15, rawDuration) : 60;
+    const deficit = Math.max(0, duration - available);
+    deficitMinsByDay.set(ev.date, (deficitMinsByDay.get(ev.date) || 0) + deficit);
     studyMinutes.set(key, Math.max(0, available - duration));
+  });
+  let missedBlocks = 0;
+  deficitMinsByDay.forEach((deficitMins) => {
+    if (deficitMins >= 30) {
+      missedBlocks += Math.max(1, Math.round(deficitMins / 60));
+    }
   });
 
   // Redistribui orçamento restante + compensação suave de até +1h/dia (máx 6h/dia)

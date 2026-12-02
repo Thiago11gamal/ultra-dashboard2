@@ -64,6 +64,19 @@ export const AI_QUESTION_SCHEMA = {
   dificuldade: 'facil| medio| dificil| expert',
 };
 
+function extractChoiceLetter(raw, validLetters) {
+  const trimmed = String(raw ?? '').trim().toUpperCase();
+  if (!trimmed) return '';
+  if (validLetters.includes(trimmed)) return trimmed;
+  const labeledMatch = /^(?:ALTERNATIVA|LETRA|OP[CÇ][AÃ]O|GABARITO|RESPOSTA|ITEM)?\s*[:=.-]*\s*\(?([A-E])\)?(?:\b|[).:-]|$)/i.exec(trimmed);
+  if (labeledMatch && validLetters.includes(labeledMatch[1].toUpperCase())) {
+    return labeledMatch[1].toUpperCase();
+  }
+  if (/^CERTO\b/i.test(trimmed) && validLetters.includes('C')) return 'C';
+  if (/^ERRADO\b/i.test(trimmed) && validLetters.includes('E')) return 'E';
+  return '';
+}
+
 /**
  * Valida e sanitiza uma questão individual retornada pela IA.
  */
@@ -77,14 +90,13 @@ export function validateAIQuestion(question) {
   if (!Array.isArray(question.alternativas) || question.alternativas.length < 2) return null;
 
   const sanitizeInline = (text) => sanitizePlainText(text);
+  const cleanEnunciado = sanitizeInline(question.enunciado);
+  if (!cleanEnunciado) return null;
 
   const seenLetters = new Set();
   const alternativas = question.alternativas
     .map((alt) => {
-      const rawLetra = String(alt?.letra || '').trim().toUpperCase();
-      const cleanLetra = VALID_LETTERS.includes(rawLetra)
-        ? rawLetra
-        : rawLetra.replace(/[^A-E]/g, '').slice(0, 1);
+      const cleanLetra = extractChoiceLetter(alt?.letra, VALID_LETTERS);
       return {
         letra: cleanLetra,
         texto: sanitizeInline(alt?.texto || alt?.label || alt?.text || ''),
@@ -96,20 +108,24 @@ export function validateAIQuestion(question) {
       return true;
     });
 
-  const rawCorreta = String(question.alternativa_correta || '').trim().toUpperCase();
-  const correta = VALID_LETTERS.includes(rawCorreta) ? rawCorreta : rawCorreta.replace(/[^A-E]/g, '').slice(0, 1);
+  if (alternativas.length < 2) return null;
+
+  const correta = extractChoiceLetter(question.alternativa_correta, VALID_LETTERS);
 
   if (!VALID_LETTERS.includes(correta)) return null;
   if (!alternativas.some((alt) => alt.letra === correta)) return null;
 
+  const rawId = String(question.id || '').trim();
+  const safeId = rawId && !/^q\d+$/i.test(rawId) ? rawId : safeRandomId();
+
   return {
-    id: String(question.id || safeRandomId()),
-    enunciado: sanitizeInline(question.enunciado),
+    id: safeId,
+    enunciado: cleanEnunciado,
     alternativas,
     alternativa_correta: correta,
     justificativa: sanitizeInline(question.justificativa),
-    materia: typeof question.materia === 'string' ? question.materia.trim() : '',
-    assunto: typeof question.assunto === 'string' ? question.assunto.trim() : '',
+    materia: typeof question.materia === 'string' ? sanitizeInline(question.materia) : '',
+    assunto: typeof question.assunto === 'string' ? sanitizeInline(question.assunto) : '',
     dificuldade: ['facil', 'medio', 'dificil', 'expert'].includes(question.dificuldade)
       ? question.dificuldade
       : 'medio',
@@ -121,7 +137,19 @@ export function validateAIQuestion(question) {
  */
 export function validateAIQuestions(questions) {
   if (!Array.isArray(questions)) return [];
-  return questions.map(validateAIQuestion).filter(Boolean);
+  const seenIds = new Set();
+  return questions
+    .map(validateAIQuestion)
+    .filter(Boolean)
+    .map((q) => {
+      if (!seenIds.has(q.id)) {
+        seenIds.add(q.id);
+        return q;
+      }
+      const dedupedId = safeRandomId();
+      seenIds.add(dedupedId);
+      return { ...q, id: dedupedId };
+    });
 }
 
 async function requestAIQuestions({

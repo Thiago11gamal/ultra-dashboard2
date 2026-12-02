@@ -25,29 +25,24 @@ function extractWeight(line) {
   return { clean, weight: Number.isFinite(weight) && weight > 0 ? weight : null };
 }
 
+const topicPrefix = /^(?:[-•*]|\d+(?:\.\d+)*[.)]?)\s+/;
+
 function isLikelySubjectHeader(rawLine, nextLine = '') {
   const line = rawLine.trim();
-  if (!line || line.length > 90) return false;
+  if (!line || line.length > 90 || topicPrefix.test(line)) return false;
   // Explicit markdown heading or trailing colon: "## Direito Penal" or "DIREITO PENAL:"
   if (/^#{1,3}\s+/.test(line) || /:$/.test(line)) return true;
   // Explicit weight tag on a non-bullet line (parenthesized alternation so ^ anchors both branches)
   if (/\bpeso\s*[:=]?\s*\d+/i.test(line) && !/^(?:[-•*]|\d+[.)])\s*/.test(line)) return true;
   // ALL CAPS title without bullet prefix (e.g. "LÍNGUA PORTUGUESA")
   const letters = line.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, '');
-  if (
-    letters.length >= 4 &&
-    letters === letters.toUpperCase() &&
-    !/^\d+[.)]\s+/.test(line) &&
-    !/^[-•*]\s+/.test(line)
-  ) {
+  if (letters.length >= 4 && letters === letters.toUpperCase()) {
     return true;
   }
   // Standalone short title followed by numbered/bulleted subtopics
   if (
-    !/^\d+[.)]\s+/.test(line) &&
-    !/^[-•*]\s+/.test(line) &&
     line.length <= 55 &&
-    /^(?:[-•*]|\d+[.)])\s+/.test(String(nextLine || '').trim())
+    topicPrefix.test(String(nextLine || '').trim())
   ) {
     return true;
   }
@@ -119,7 +114,7 @@ export function parseVerticalizedSyllabus(rawText = '') {
 
     // Inline "Matéria: tópico 1; tópico 2; tópico 3"
     const colonParts = line.split(':');
-    if (colonParts.length === 2 && colonParts[0].trim().length <= 50 && colonParts[1].includes(';')) {
+    if (!topicPrefix.test(line) && colonParts.length === 2 && colonParts[0].trim().length <= 50 && colonParts[1].includes(';')) {
       const { clean, weight } = extractWeight(colonParts[0]);
       currentCat = ensureCategory(clean, weight);
       const splitTopics = colonParts[1].split(';').map((t) => cleanTopicText(t)).filter((t) => t.length >= 2);

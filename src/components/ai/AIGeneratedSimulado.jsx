@@ -26,6 +26,16 @@ import { isAdminUser } from '../../utils/adminAccess';
 const normalizeAlternative = (value) =>
   String(value ?? '').trim().toUpperCase();
 
+const hasAlternative = (question, value) => {
+  const key = normalizeAlternative(value);
+  return Boolean(key && Array.isArray(question?.alternativas) &&
+    question.alternativas.some(alt => normalizeAlternative(alt?.letra) === key));
+};
+
+const fullExamSeconds = (questionCount, minutes, totalQuestions) =>
+  Math.max(questionCount * 120, Math.round(((Number(minutes) || 240) * 60 * questionCount) /
+    Math.max(20, Number(totalQuestions) || 100)));
+
 const DIFFICULTIES = [
   { value: 'facil', label: 'Fácil' },
   { value: 'medio', label: 'Médio' },
@@ -137,7 +147,7 @@ function nextAiId(prefix = 'ai') {
 
 const EMPTY_CATEGORIES = Object.freeze([]);
 
-export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsumed = null } = {}) {
+export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsumed = null, onMenu } = {}) {
   const setData = useAppStore(state => state.setData);
   const activeId = useAppStore(state => state.appState?.activeId || 'default');
   const { rawCategories, contestPenalty, contestBoard, contestSimuladoRows, contestExamDuration } = useAppStore(useShallow(state => {
@@ -189,6 +199,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
 
   const stepRef = useRef(step);
   const latestAnswersRef = useRef(answers);
+  const latestConfidencesRef = useRef(confidences);
   const latestQuestionsRef = useRef(questions);
   const latestFormRef = useRef(form);
   const isFinishingRef = useRef(false);
@@ -197,6 +208,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
   const latestTimeLeftRef = useRef(timeLeft);
   const simStartMsRef = useRef(null);
   const activeElapsedSecsRef = useRef(0);
+  const totalAllowedTimeRef = useRef(0);
 
   useEffect(() => { stepRef.current = step; }, [step]);
 
@@ -209,6 +221,8 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           form: latestFormRef.current,
           questions: latestQuestionsRef.current,
           answers: latestAnswersRef.current,
+          confidences: latestConfidencesRef.current,
+          totalAllowedTime: totalAllowedTimeRef.current,
           currentIndex: latestCurrentIndexRef.current,
           timeLeft: latestTimeLeftRef.current,
           timePerQuestion: latestTimePerQuestionRef.current,
@@ -241,6 +255,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
   }, [persistDraftImmediately]);
 
   useEffect(() => { latestAnswersRef.current = answers; }, [answers]);
+  useEffect(() => { latestConfidencesRef.current = confidences; }, [confidences]);
   useEffect(() => { latestQuestionsRef.current = questions; }, [questions]);
   useEffect(() => { latestFormRef.current = form; }, [form]);
   useEffect(() => { latestCurrentIndexRef.current = currentIndex; }, [currentIndex]);
@@ -249,38 +264,17 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
 
   // FIX: Draft persist com debounce de 5s (não a cada segundo)
   const draftTimeoutRef = useRef(null);
-  const timeLeftRef = useRef(timeLeft);
-  const totalAllowedTimeRef = useRef(0);
-  useEffect(() => { timeLeftRef.current = timeLeft; }, [timeLeft]);
 
   useEffect(() => {
     if (step === 'playing' && questions.length > 0) {
       const targetContestId = sessionContestIdRef.current;
       if (draftTimeoutRef.current) clearTimeout(draftTimeoutRef.current);
-      draftTimeoutRef.current = setTimeout(() => {
-        const draft = {
-          version: 1,
-          form: latestFormRef.current || form,
-          questions,
-          answers,
-          currentIndex,
-          timeLeft: timeLeftRef.current,
-          timePerQuestion: latestTimePerQuestionRef.current || {},
-          simStartMs: simStartMsRef.current,
-          activeElapsedSecs: activeElapsedSecsRef.current,
-          savedAt: Date.now()
-        };
-        try {
-          localStorage.setItem(getAiSimStorageKey(targetContestId), JSON.stringify(draft));
-        } catch (e) {
-          console.warn('[Draft] Storage full or unavailable:', e);
-        }
-      }, 5000);
+      draftTimeoutRef.current = setTimeout(() => persistDraftImmediately(targetContestId), 5000);
     }
     return () => {
       if (draftTimeoutRef.current) clearTimeout(draftTimeoutRef.current);
     };
-  }, [step, questions, answers, currentIndex, form]);
+  }, [step, questions, answers, confidences, currentIndex, form, persistDraftImmediately]);
 
   // FIX: Reagir à troca de concurso (activeId) salvando o rascunho anterior e restaurando o do novo concurso
   useEffect(() => {
@@ -307,6 +301,9 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       setStep('setup');
       setQuestions([]);
       setAnswers({});
+      setConfidences({});
+      setErrorTypes({});
+      totalAllowedTimeRef.current = 0;
       setTimePerQuestion({});
       setCurrentIndex(0);
       setResults(null);
@@ -381,6 +378,9 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           isFinishingRef.current = false;
           setQuestions(normalizedQuestions);
           setAnswers({});
+          setConfidences({});
+          setErrorTypes({});
+          totalAllowedTimeRef.current = normalizedQuestions.length * 3 * 60;
           setTimePerQuestion({});
           setCurrentIndex(0);
           setTimeLeft(normalizedQuestions.length * 3 * 60);
@@ -421,6 +421,9 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
                 isFinishingRef.current = false;
                 setQuestions(normalizedQuestions);
                 setAnswers({});
+                setConfidences({});
+                setErrorTypes({});
+                totalAllowedTimeRef.current = normalizedQuestions.length * 3 * 60;
                 setTimePerQuestion({});
                 setCurrentIndex(0);
                 setTimeLeft(normalizedQuestions.length * 3 * 60);
@@ -475,6 +478,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
             materia: f.materia || '', assunto: f.assunto || '',
             dificuldade: f.dificuldade || 'medio', quantidade: f.quantidade || 10,
             ...(Array.isArray(f.targets) ? { targets: f.targets } : {}),
+            ...(f.fullExamMode === true ? { fullExamMode: true } : {}),
           };
 
           // ✅ FIX: Validar contra categories do store ATUAL
@@ -501,19 +505,28 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           }
 
           const questions = Array.isArray(draft.questions) ? draft.questions : [];
-          const answers = Array.isArray(draft.answers) ? draft.answers : (draft.answers || {});
+          const answers = Object.fromEntries(questions
+            .filter(q => hasAlternative(q, draft.answers?.[q?.id]))
+            .map(q => [q.id, normalizeAlternative(draft.answers[q.id])]));
           const maxIndex = Math.max(0, questions.length - 1);
           const currentIndex = Number.isInteger(draft.currentIndex)
             ? Math.min(Math.max(draft.currentIndex, 0), maxIndex) : 0;
+          const contest = useAppStore.getState().appState?.contests?.[activeId];
+          const legacyDuration = f.fullExamMode === true
+            ? fullExamSeconds(questions.length, contest?.examDurationMinutes, contest?.examTotalQuestions)
+            : questions.length * 3 * 60;
+          const totalAllowedTime = Number.isFinite(draft.totalAllowedTime) && draft.totalAllowedTime > 0
+            ? draft.totalAllowedTime : Math.max(legacyDuration, Number.isFinite(draft.timeLeft) ? draft.timeLeft : 0);
+          totalAllowedTimeRef.current = totalAllowedTime;
           const timeLeft = Number.isFinite(draft.timeLeft)
-            ? Math.max(0, draft.timeLeft) : draft.questions.length * 3 * 60;
-
-          const totalAllowedTime = questions.length * 3 * 60;
+            ? Math.min(totalAllowedTime, Math.max(0, draft.timeLeft)) : totalAllowedTime;
           const elapsedSeconds = Math.max(0, totalAllowedTime - timeLeft);
 
           setForm(restoredForm);
           setQuestions(questions);
           setAnswers(answers);
+          setConfidences(draft.confidences || {});
+          setErrorTypes({});
           setTimePerQuestion(draft.timePerQuestion || {});
           setCurrentIndex(currentIndex);
           setTimeLeft(timeLeft);
@@ -717,11 +730,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     try {
       const normalizedQuestions = await localPromise;
       if (!mountedRef.current || signal.aborted || !normalizedQuestions?.length) return;
-      const examTotalQ = Math.max(20, Number(activeContestObj?.examTotalQuestions) || 100);
-      const proportionalSecs = Math.max(
-        normalizedQuestions.length * 120,
-        Math.round((contestExamDuration * 60) * (normalizedQuestions.length / examTotalQ))
-      );
+      const proportionalSecs = fullExamSeconds(normalizedQuestions.length, contestExamDuration, activeContestObj?.examTotalQuestions);
       isFinishingRef.current = false;
       setQuestions(normalizedQuestions);
       setAnswers({});
@@ -875,6 +884,8 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
         isFinishingRef.current = false;
         setQuestions(normalizedQuestions);
         setAnswers({});
+        setConfidences({});
+        setErrorTypes({});
         setTimePerQuestion({});
         setCurrentIndex(0);
         totalAllowedTimeRef.current = normalizedQuestions.length * 3 * 60;
@@ -1007,7 +1018,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
   const currentQuestion = questions[currentIndex];
 
   const selectAnswer = useCallback((letra) => {
-    if (!currentQuestion) return;
+    if (!hasAlternative(currentQuestion, letra)) return;
     setAnswers(prev => ({ ...prev, [currentQuestion.id]: letra }));
   }, [currentQuestion]);
 
@@ -1109,7 +1120,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           timeSec: Math.max(0, Math.round(Number(timePerQ[q.id]) || 0)),
           correct: Boolean(q.isCorrect),
           wasAnswered: Boolean(q.wasAnswered),
-          confidence: confidences[q.id] || null,
+          confidence: latestConfidencesRef.current[q.id] || null,
           errorType: errorTypes[q.id] || null,
           difficulty: f.dificuldade || 'medio',
           ...(!q.isCorrect ? {
@@ -1363,12 +1374,14 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     activeElapsedSecsRef.current = 0;
     simStartMsRef.current = null;
     setForm(prev => prev.categoryId === 'mixed'
-      ? { ...prev, categoryId: '', taskId: '', materia: '', assunto: '' }
+      ? { ...prev, categoryId: '', taskId: '', materia: '', assunto: '', fullExamMode: false, targets: [] }
       : prev
     );
     setStep('setup');
     setQuestions([]);
     setAnswers({});
+    setConfidences({});
+    setErrorTypes({});
     setTimePerQuestion({});
     setCurrentIndex(0);
     setResults(null);
@@ -1380,7 +1393,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
   }, [form.quantidade]);
 
   const retrySameQuestions = () => {
-    const initialTimeLeft = questions.length * 3 * 60;
+    const initialTimeLeft = totalAllowedTimeRef.current || questions.length * 3 * 60;
     isFinishingRef.current = false;
     stepRef.current = 'playing';
     latestQuestionsRef.current = questions;
@@ -1388,7 +1401,10 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     latestTimePerQuestionRef.current = {};
     latestCurrentIndexRef.current = 0;
     latestTimeLeftRef.current = initialTimeLeft;
+    latestConfidencesRef.current = {};
     setAnswers({});
+    setConfidences({});
+    setErrorTypes({});
     setTimePerQuestion({});
     setCurrentIndex(0);
     setResults(null);
@@ -1414,7 +1430,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       const key = e.key.toUpperCase();
       const curIdx = latestCurrentIndexRef.current;
       const qLen = latestQuestionsRef.current.length || questions.length;
-      if (['A', 'B', 'C', 'D', 'E'].includes(key)) { e.preventDefault(); selectAnswer(key); }
+      if (/^[A-E]$/.test(key) && hasAlternative(currentQuestion, key)) { e.preventDefault(); selectAnswer(key); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); goTo(curIdx - 1); }
       else if (e.key === 'ArrowRight' || e.key === 'Enter') {
         e.preventDefault();
@@ -1647,7 +1663,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     return (
       <SimuladoResults
         results={results} form={form} showReview={showReview} setShowReview={setShowReview}
-        resetAll={resetAll} retrySameQuestions={retrySameQuestions} showToast={showToast}
+        onNew={resetAll} onMenu={onMenu} retrySameQuestions={retrySameQuestions}
         errorTypes={errorTypes} onTagErrorType={handleTagErrorType}
         onCreateErrorFlashcards={handleCreateErrorFlashcards}
         onStartAdaptiveNextRound={handleStartAdaptiveNextRound}

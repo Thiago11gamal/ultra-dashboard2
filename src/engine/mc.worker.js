@@ -63,6 +63,10 @@ function sanitizeBayesianCI(ci) {
     if (ci.unclampedLow !== undefined) out.unclampedLow = safeNum(ci.unclampedLow, 0);
     if (ci.unclampedHigh !== undefined) out.unclampedHigh = safeNum(ci.unclampedHigh, 100);
     if (ci.n !== undefined) out.n = safeNum(ci.n, 1);
+    if (ci.sd !== undefined) {
+        const parsedSd = safeNum(ci.sd, NaN);
+        if (Number.isFinite(parsedSd) && parsedSd >= 0) out.sd = parsedSd;
+    }
 
     return Object.keys(out).length ? out : undefined;
 }
@@ -156,6 +160,8 @@ self.onmessage = function (e) {
                 const input = payload.input || {};
 
                 if (input.mode === 'normal' || (input.mean !== undefined && !Array.isArray(input.values))) {
+                    const resolvedMin = safeNum(input.minScore, 0);
+                    const resolvedMax = safeNum(input.maxScore, 100);
                     result = simulateNormalDistribution({
                         mean: safeNum(input.mean, 0),
                         sd: safeNum(input.sd, 0),
@@ -165,10 +171,10 @@ self.onmessage = function (e) {
                         currentMean: input.currentMean !== undefined ? safeNum(input.currentMean, 0) : undefined,
                         categoryName: input.categoryName,
                         bayesianCI: sanitizeBayesianCI(input.bayesianCI),
-                        minScore: safeNum(input.minScore, 0),
-                        maxScore: safeNum(input.maxScore, 100),
+                        minScore: resolvedMin,
+                        maxScore: resolvedMax,
                         historyLength: safeNum(input.historyLength, 0),
-                        subjects: input.subjects !== undefined ? sanitizeSubjects(input.subjects) : undefined,
+                        subjects: input.subjects !== undefined ? sanitizeSubjects(input.subjects, resolvedMin, resolvedMax) : undefined,
                         historicalCutoffs: input.historicalCutoffs !== undefined
                             ? (Array.isArray(input.historicalCutoffs)
                                 ? input.historicalCutoffs.map(Number).filter(n => Number.isFinite(n))
@@ -180,6 +186,8 @@ self.onmessage = function (e) {
                         categoryNames: input.categoryNames,
                     });
                 } else {
+                    const resolvedMin = input.minScore != null ? safeNum(input.minScore, 0) : undefined;
+                    const resolvedMax = input.maxScore != null ? safeNum(input.maxScore, 100) : undefined;
                     const sanitizedInput = {
                         ...input,
                         // FIX: Mantém o objeto inteiro para não perder metadata (fatigueFlag, weight, difficulty)
@@ -201,8 +209,8 @@ self.onmessage = function (e) {
                         forcedVolatility: input.forcedVolatility != null ? safeNum(input.forcedVolatility, 0) : undefined,
                         forcedBaseline: input.forcedBaseline != null ? safeNum(input.forcedBaseline, 0) : undefined,
                         currentMean: input.currentMean != null ? safeNum(input.currentMean, 0) : undefined,
-                        minScore: input.minScore != null ? safeNum(input.minScore, 0) : undefined,
-                        maxScore: input.maxScore != null ? safeNum(input.maxScore, 100) : undefined,
+                        minScore: resolvedMin,
+                        maxScore: resolvedMax,
                         historicalCutoffs: input.historicalCutoffs != null
                             ? (Array.isArray(input.historicalCutoffs)
                                 ? input.historicalCutoffs.map(Number).filter(n => Number.isFinite(n))
@@ -210,7 +218,7 @@ self.onmessage = function (e) {
                             : undefined,
                         examGroupCutoffs: sanitizeExamGroupCutoffs(input.examGroupCutoffs),
                         flashcardImmunity: input.flashcardImmunity != null ? safeNum(input.flashcardImmunity, 1.0) : undefined,
-                        subjects: input.subjects != null ? sanitizeSubjects(input.subjects) : undefined
+                        subjects: input.subjects != null ? sanitizeSubjects(input.subjects, resolvedMin ?? 0, resolvedMax ?? 100) : undefined
                     };
 
                     result = runMonteCarloAnalysis(sanitizedInput);
@@ -248,7 +256,10 @@ self.onmessage = function (e) {
                     historyLength: options.historyLength !== undefined ? safeNum(options.historyLength, 0) : (options.history || []).length,
                     subjects: options.subjects,
                     historicalCutoffs: options.historicalCutoffs,
-                    flashcardImmunity: options.flashcardImmunity
+                    examGroupCutoffs: options.examGroupCutoffs,
+                    flashcardImmunity: options.flashcardImmunity,
+                    simuladoRows: options.simuladoRows,
+                    categoryNames: options.categoryNames,
                 });
             }
         } else if (type === 'monteCarloSimulation') {
@@ -272,7 +283,7 @@ self.onmessage = function (e) {
             const bayesianCI = sanitizeBayesianCI(payload.bayesianCI);
 
             const sanitizedSubjects = Array.isArray(payload.subjects)
-                ? sanitizeSubjects(payload.subjects)
+                ? sanitizeSubjects(payload.subjects, minScore, maxScore)
                 : undefined;
 
             result = simulateNormalDistribution({
@@ -293,6 +304,7 @@ self.onmessage = function (e) {
                         ? payload.historicalCutoffs.map(Number).filter(n => Number.isFinite(n))
                         : [])
                     : undefined,
+                examGroupCutoffs: sanitizeExamGroupCutoffs(payload.examGroupCutoffs),
                 flashcardImmunity: payload.flashcardImmunity !== undefined ? safeNum(payload.flashcardImmunity, 1.0) : undefined,
                 simuladoRows: payload.simuladoRows,
                 categoryNames: payload.categoryNames,
@@ -305,6 +317,8 @@ self.onmessage = function (e) {
                 const entry = items[i];
                 if (!entry || !entry.simKey || !entry.input) continue;
                 const inp = entry.input;
+                const itemMin = safeNum(inp.minScore, 0);
+                const itemMax = safeNum(inp.maxScore, 100);
                 const simRes = simulateNormalDistribution({
                     mean: safeNum(inp.mean, 0),
                     sd: inp.sd !== undefined ? safeNum(inp.sd, 0) : undefined,
@@ -313,13 +327,14 @@ self.onmessage = function (e) {
                     seed: safeSeed(inp.seed),
                     currentMean: inp.currentMean !== undefined ? safeNum(inp.currentMean, undefined) : undefined,
                     categoryName: inp.categoryName ? String(inp.categoryName) : undefined,
-                    minScore: safeNum(inp.minScore, 0),
-                    maxScore: safeNum(inp.maxScore, 100),
+                    minScore: itemMin,
+                    maxScore: itemMax,
                     flashcardImmunity: inp.flashcardImmunity !== undefined ? safeNum(inp.flashcardImmunity, 1.0) : undefined,
                     historicalCutoffs: Array.isArray(inp.historicalCutoffs)
                         ? inp.historicalCutoffs.map(Number).filter(n => Number.isFinite(n))
                         : undefined,
-                    subjects: inp.subjects !== undefined ? sanitizeSubjects(inp.subjects) : undefined,
+                    examGroupCutoffs: sanitizeExamGroupCutoffs(inp.examGroupCutoffs),
+                    subjects: inp.subjects !== undefined ? sanitizeSubjects(inp.subjects, itemMin, itemMax) : undefined,
                     categoryNames: Array.isArray(inp.categoryNames) ? inp.categoryNames.map(String) : undefined,
                     simuladoRows: sharedSimuladoRows,
                     historyLength: safeNum(inp.historyLength, 0),

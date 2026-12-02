@@ -2037,7 +2037,10 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
                         result.details?.monteCarlo?.meanProjected ??
                         result.details?.averageScore ??
                         null,
-                    targetScore: metrics.targetScore,
+                    targetScore:
+                        result.details?.monteCarlo?.effectiveMCTarget ??
+                        metrics.targetScore ??
+                        null,
                     maxScore: metrics.maxScore,
                     minScore: metrics.minScore,
                     strategyId: options.strategyId || null,

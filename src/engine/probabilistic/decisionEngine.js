@@ -91,7 +91,7 @@ export function computeDecisionUtility(candidate = {}, options = {}) {
   else if (mcRisk === 'moderate') mcRiskScore = 0.4;
   else if (mcRisk === 'safe') mcRiskScore = 0.08;
 
-  const weightFactor = (weight - 1) / 9;
+  const weightFactor = Math.max(0, (weight - 1) / 9);
   const recencyRisk = 1 - Math.exp(-recencyDays / 15);
 
   // Evita cancelamento parcial de uncertaintyWeight (-2.7u) e offset artificial (+2.7)

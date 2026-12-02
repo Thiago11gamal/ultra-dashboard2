@@ -1,5 +1,5 @@
 import { PageErrorBoundary } from '../components/ErrorBoundary';
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import SimuladoAnalysis from '../components/SimuladoAnalysis';
 import AIGeneratedSimulado from '../components/ai/AIGeneratedSimulado';
@@ -419,6 +419,7 @@ export default function Simulados() {
   }, [simuladoRowsArray]);
 
   const [mode, setMode] = useState('ai-generator');
+  const firstMenuButton = useRef(null);
   const [subMode, setSubMode] = useState('ia');
 
   /* ── Handler de análise (salvamento) ── */
@@ -962,6 +963,7 @@ export default function Simulados() {
             return (
               <button
                 key={tab.id}
+                ref={tab.id === 'ai-generator' ? firstMenuButton : undefined}
                 onClick={() => setMode(tab.id)}
                 className={`flex items-center gap-2 px-5 py-2.5 text-sm font-black rounded-xl transition-all duration-200 ${isActive
                   ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-500/25'
@@ -1033,6 +1035,10 @@ export default function Simulados() {
 
           {subMode === 'ia' ? (
             <AIGeneratedSimulado
+              onMenu={() => {
+                setMode('menu');
+                firstMenuButton.current?.focus();
+              }}
               drillRequest={drillErrors}
               onDrillConsumed={() => setDrillErrors(null)}
             />
@@ -1083,7 +1089,7 @@ export default function Simulados() {
           onStartErrorDrill={handleStartErrorDrill}
           onAddManualError={handleAddManualError}
         />
-      ) : (
+      ) : mode === 'history' ? (
         /* ── MODO HISTÓRICO ── */
         <div className="space-y-6 animate-fade-in">
           <DailySummaryCards simuladoRows={simuladoRowsArray} />
@@ -1096,7 +1102,7 @@ export default function Simulados() {
             mode="performance"
           />
         </div>
-      )}
+      ) : null}
     </PageErrorBoundary>
   );
 }

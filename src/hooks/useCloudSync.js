@@ -3,8 +3,7 @@ import { db, isLocalMode } from '../services/firebase';
 import { doc, onSnapshot, writeBatch, collection, getDocs } from 'firebase/firestore';
 import { logger } from '../utils/logger';
 import { useAppStore } from '../store/useAppStore';
-import { safeClone } from '../utils/safeClone.js';
-import { RECOVERED_DIREITO_CONTEST } from '../data/recoveredContests.js';
+import { createRecoveredDireito, needsDireitoRecovery } from '../data/legacyDireito.js';
 import {
   cleanUndefined,
   safeguardContest,
@@ -295,17 +294,16 @@ export function useCloudSync(currentUser, setAppState, showToast, syncTrigger) {
                   return;
                 }
               }
-              const isLegacyDireitoId = cDoc.id === 'contest-7e146398-1fbf-48b6-904f-98d2f70d9f66';
-              const wasDireitoPatched = isLegacyDireitoId &&
-                (!cData.categories || !Array.isArray(cData.categories) || cData.categories.length === 0);
+              const wasDireitoPatched = needsDireitoRecovery(cDoc.id, cData);
               if (!isFromCache && !wasDireitoPatched && rawRootContestIds.has(cDoc.id)) {
                 const serverHash = computeContestSyncHash(cleanUndefined(safeguardContest(cData)));
                 if (serverHash) subcollectionHashes.set(cDoc.id, serverHash);
               }
               if (wasDireitoPatched) {
                 cData.contestName = 'Direito';
-                cData.categories = safeClone(RECOVERED_DIREITO_CONTEST.categories);
-                cData.user = { ...safeClone(RECOVERED_DIREITO_CONTEST.user), ...(cData.user || {}) };
+                const recovered = createRecoveredDireito();
+                cData.categories = recovered.categories;
+                cData.user = { ...recovered.user, ...(cData.user || {}) };
               }
               if (!rawRootContestIds.has(cDoc.id)) {
                 cloudRootMissingSubcollectionIds = true;

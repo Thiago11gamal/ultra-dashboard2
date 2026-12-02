@@ -58,14 +58,19 @@ let exportRevokeUrl = null;
 
 // Export data as JSON file
 export const exportData = (state) => {
-    // Export the currently active contest data mostly, or all?
-    // Let's export ALL data structure for full backup
     let serialized = '{}';
     try {
-        serialized = JSON.stringify(state ?? {}, null, 2);
-    } catch {
-        // fallback para dados com referências circulares
-        serialized = JSON.stringify({ error: 'Falha ao serializar backup', timestamp: Date.now() }, null, 2);
+        const seen = new WeakSet();
+        serialized = JSON.stringify(state ?? {}, (_key, value) => {
+            if (typeof value === 'object' && value !== null) {
+                if (seen.has(value)) return undefined;
+                seen.add(value);
+            }
+            return value;
+        }, 2);
+    } catch (err) {
+        console.error('[Backup] Falha ao serializar dados para exportação:', err);
+        return false;
     }
     const blob = new Blob([serialized], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -97,5 +102,6 @@ export const exportData = (state) => {
         if (exportRevokeUrl === url) exportRevokeUrl = null;
         exportRevokeTimeoutId = null;
     }, 10_000);
+    return true;
 };
 

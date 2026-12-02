@@ -64,7 +64,34 @@ function stripTrailingCommasOutsideStrings(jsonText) {
 function extractJsonText(raw) {
   if (!raw) return '[]';
   let cleaned = String(raw).trim();
-  cleaned = cleaned.replace(/^```(?:json)?\s*|\s*```$/g, '');
+  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
+  if (fenced && fenced[1]) {
+    cleaned = fenced[1].trim();
+  } else {
+    cleaned = cleaned.replace(/^```(?:json)?\s*|\s*```$/g, '');
+  }
+
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (ch !== '[' && ch !== '{') continue;
+    const closer = ch === '[' ? ']' : '}';
+    let lastClose = cleaned.lastIndexOf(closer);
+    while (lastClose > i) {
+      const candidate = cleaned.slice(i, lastClose + 1);
+      try {
+        JSON.parse(candidate);
+        return candidate;
+      } catch {
+        try {
+          JSON.parse(stripTrailingCommasOutsideStrings(candidate));
+          return candidate;
+        } catch {
+          lastClose = cleaned.lastIndexOf(closer, lastClose - 1);
+        }
+      }
+    }
+  }
+
   const firstBracket = cleaned.indexOf('[');
   const lastBracket = cleaned.lastIndexOf(']');
   const firstBrace = cleaned.indexOf('{');
@@ -94,6 +121,10 @@ function sanitizePromptField(value, maxLen) {
     const code = str.charCodeAt(i);
     if ((code >= 0 && code <= 31) || code === 127) {
       clean += ' ';
+    } else if (str[i] === '<') {
+      clean += '‹';
+    } else if (str[i] === '>') {
+      clean += '›';
     } else {
       clean += str[i];
     }
@@ -139,14 +170,33 @@ async function verifyFirebaseBearerToken(req) {
     return { ok: false, status: 503, error: 'FIREBASE_WEB_API_KEY não configurada para validação de token.' };
   }
 
-  const verifyResp = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebApiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken: match[1].trim() }),
+  const authController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const authTimeoutId = authController
+    ? setTimeout(() => {
+      try { authController.abort(); } catch { /* ignore */ }
+    }, 8_000)
+    : null;
+
+  let verifyResp;
+  try {
+    verifyResp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: authController?.signal,
+        body: JSON.stringify({ idToken: match[1].trim() }),
+      }
+    );
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return { ok: false, status: 504, error: 'Tempo limite excedido ao validar autenticação.' };
     }
-  );
+    return { ok: false, status: 503, error: 'Falha ao validar token de autenticação.' };
+  } finally {
+    if (authTimeoutId) clearTimeout(authTimeoutId);
+  }
+
   if (!verifyResp.ok) {
     return { ok: false, status: 401, error: 'Token de autenticação inválido ou expirado.' };
   }
@@ -156,8 +206,12 @@ async function verifyFirebaseBearerToken(req) {
   if (!uid) {
     return { ok: false, status: 401, error: 'Usuário não autenticado.' };
   }
+  if (userRecord?.disabled === true) {
+    return { ok: false, status: 403, error: 'Conta de usuário desativada.' };
+  }
   const email = String(userRecord?.email || '').trim().toLowerCase();
-  const isAdmin = isBackendAdminEmail(email);
+  const isEmailVerified = userRecord?.emailVerified === true;
+  const isAdmin = isEmailVerified && isBackendAdminEmail(email);
   return { ok: true, uid, email, isAdmin };
 }
 

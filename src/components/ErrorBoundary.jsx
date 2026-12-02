@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import ConfirmModal from './ConfirmModal';
-import { del as idbDel } from 'idb-keyval';
+import { get as idbGet, del as idbDel } from 'idb-keyval';
 import {
     isChunkLoadError,
     tryForceChunkReload,
@@ -73,18 +73,33 @@ class ErrorBoundary extends React.Component {
                             Recarregar Página
                         </button>
                         <button
-                            onClick={() => {
+                            onClick={async () => {
                                 const backupKeys = [
                                     'ultra-dashboard-storage',
+                                    'ultra-dashboard-storage:meta',
                                     'ultra-dashboard-data',
                                     'ultra-dashboard-v8',
                                     'ultra-dashboard-storage-v8',
                                     'ultra-dashboard-data-backup-safety'
                                 ];
-                                let foundData = {};
+                                const foundData = {};
+                                try {
+                                    const idbVal = await idbGet('ultra-dashboard-storage');
+                                    if (idbVal != null) {
+                                        foundData['idb:ultra-dashboard-storage'] = typeof idbVal === 'string'
+                                            ? (() => { try { return JSON.parse(idbVal); } catch { return idbVal; } })()
+                                            : idbVal;
+                                    }
+                                } catch {
+                                    // ignore IDB read errors during recovery
+                                }
                                 backupKeys.forEach(key => {
-                                    const val = localStorage.getItem(key);
-                                    if (val) foundData[key] = val;
+                                    try {
+                                        const val = localStorage.getItem(key);
+                                        if (val) foundData[key] = val;
+                                    } catch {
+                                        // ignore storage errors
+                                    }
                                 });
                                 if (Object.keys(foundData).length > 0) {
                                     navigator.clipboard.writeText(JSON.stringify(foundData, null, 2)).then(() =>

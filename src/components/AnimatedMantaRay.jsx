@@ -17,7 +17,7 @@ export default function AnimatedMantaRay({
     ariaLabel = 'Método Arraia',
     interactive = true,
     showFlow = true,
-    respectReducedMotion = false,
+    respectReducedMotion = true,
 }) {
     const uid = useId().replace(/:/g, '');
     const containerRef = useRef(null);

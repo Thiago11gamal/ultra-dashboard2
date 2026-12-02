@@ -11,7 +11,6 @@ import { parseNoonLocal, addDaysNoon } from "../utils/parseNoonLocal";
 import { normalize, isSubjectMatch } from "../utils/normalization";
 import { getSafeScore, extractTopicsTotals, getSyntheticTotal, computeEffectiveScoreRatio, resolveEffectiveCorrect, formatValue } from "../utils/scoreHelper";
 import { normalizeProbability } from "../utils/evolutionGuards";
-import { exportComponentAsPDF } from "../utils/pdfExport";
 import { pointsToRatio, ratioToPoints } from "../utils/scoreHelper.conversions";
 import {
     Download, Loader2, Zap, Target, BarChart3, TrendingUp, ChevronLeft, ChevronRight, ArrowRight,
@@ -1809,6 +1808,7 @@ const handleExport = async () => {
     setExportError(false);
 
     try {
+        const { exportComponentAsPDF } = await import('../utils/pdfExport');
         const ok = await exportComponentAsPDF('evolution-chart-container', 'RaioX_Evolucao_Dashboard.pdf', 'landscape');
         if (!ok) {
             throw new Error('Falha ao exportar PDF');

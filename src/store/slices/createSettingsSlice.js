@@ -1,6 +1,6 @@
 import { validateAppState } from '../schemas.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
-import { clearCoachCaches } from '../../utils/coachPipeline.js';
+import { clearCoachCaches } from '../../utils/coachCaches.js';
 
 const applyDarkModeToggle = (state, mode) => {
   if (!state.appState) return;

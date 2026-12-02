@@ -12,6 +12,7 @@ import PomodoroTimer from '../../components/PomodoroTimer.jsx';
 import StudyHistory from '../../components/StudyHistory.jsx';
 import EvolutionChart from '../../components/EvolutionChart.jsx';
 import AIGeneratedSimulado from '../../components/ai/AIGeneratedSimulado.jsx';
+import { parseVerticalizedSyllabus } from '../syllabusParser.js';
 
 vi.mock('../../hooks/useToast', () => ({
   useToast: () => vi.fn(),
@@ -358,6 +359,8 @@ describe('Recent Changes Bug Fixes Regression Suite', () => {
         },
       ],
       answers: { 'q-1': 'A' },
+      confidences: { 'q-1': 'certeza' },
+      totalAllowedTime: 420,
       currentIndex: 0,
       timeLeft: 120,
       timePerQuestion: { 'q-1': 60 },
@@ -372,6 +375,13 @@ describe('Recent Changes Bug Fixes Regression Suite', () => {
     await act(async () => {
       vi.advanceTimersByTime(10);
     });
+
+    fireEvent.keyDown(window, { key: 'E' });
+    fireEvent(window, new Event('beforeunload'));
+    const restored = JSON.parse(localStorage.getItem(draftKey));
+    expect(restored.answers).toEqual({ 'q-1': 'A' });
+    expect(restored.confidences).toEqual({ 'q-1': 'certeza' });
+    expect(restored.totalAllowedTime).toBe(420);
 
     // Finalizar o simulado via tecla Enter na última questão (ou botão Finalizar)
     const finishBtn = screen.getByRole('button', { name: /Finalizar/i });
@@ -395,6 +405,14 @@ describe('Recent Changes Bug Fixes Regression Suite', () => {
     const persisted = JSON.parse(persistedRaw);
     expect(persisted.questions).toHaveLength(1);
     expect(persisted.questions[0].id).toBe('q-1');
+    expect(persisted.confidences).toEqual({});
+    expect(persisted.timeLeft).toBe(420);
+  });
+
+  it('preserva subtópicos numerados dentro da disciplina, inclusive títulos em caixa alta', () => {
+    const parsed = parseVerticalizedSyllabus('Direito\n1.1. PRINCÍPIOS:\n1.2 Aplicação\n2.3.1 Garantias\n- Recursos');
+    expect(parsed.map(c => c.name)).toEqual(['Direito']);
+    expect(parsed[0].tasks.map(t => t.text)).toEqual(['PRINCÍPIOS:', 'Aplicação', 'Garantias', 'Recursos']);
   });
 
   it('10. deleteSimulado removes legacy DD/MM/YYYY history entries when deleting by ISO date', () => {

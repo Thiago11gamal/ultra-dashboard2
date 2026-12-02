@@ -911,7 +911,7 @@ export function computeCategoryStats(history, weight, _daysValue = 60, maxScore 
                 };
             }
 
-            if (Number.isFinite(total) && total > 0 && h && typeof h === 'object' && !Number.isFinite(Number(h.total))) {
+            if (Number.isFinite(total) && total > 0 && h && typeof h === 'object' && !(Number(h.total) > 0)) {
                 return { ...h, total };
             }
 
@@ -952,7 +952,7 @@ export function computeCategoryStats(history, weight, _daysValue = 60, maxScore 
     });
 
     const mRaw = sumWeightMean > 0 ? sumScoreMean / sumWeightMean : mean(scores);
-    const m = Number.isFinite(mRaw) ? mRaw : 0;
+    const m = Number.isFinite(mRaw) ? mRaw : safeMinScore;
 
     let variance = 0;
 
@@ -981,7 +981,8 @@ export function computeCategoryStats(history, weight, _daysValue = 60, maxScore 
         const robustSamples = [];
         let robustWeightedSum = 0;
         validHistoryForMean.forEach(h => {
-            const totalWeight = Number(h?.total);
+            const compTot = Number(h?.compTotal);
+            const totalWeight = (Number.isFinite(compTot) && compTot > 0) ? compTot : Number(h?.total);
             if (!Number.isFinite(totalWeight) || totalWeight <= 0) return;
 
             const safeScore = getSafeScore(h, safeMaxScore, safeMinScore);

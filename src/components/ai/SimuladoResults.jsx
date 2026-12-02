@@ -10,9 +10,9 @@ export default function SimuladoResults({
   form = {},
   showReview,
   setShowReview,
-  resetAll,
+  onNew,
+  onMenu,
   retrySameQuestions,
-  showToast,
   errorTypes = {},
   onTagErrorType,
   onCreateErrorFlashcards,
@@ -310,7 +310,7 @@ return (
           
           {/* Gerar Novo — white/neutral */}
           <button 
-            onClick={() => typeof resetAll === 'function' && resetAll()} 
+            onClick={onNew}
             className="group relative py-4 rounded-2xl text-[14px] font-bold flex items-center justify-center gap-2.5 transition-all duration-300 overflow-hidden active:scale-[0.97]"
             style={{ 
               background: 'linear-gradient(135deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03))',
@@ -324,11 +324,8 @@ return (
           </button>
 
           {/* Voltar ao Menu — primary indigo */}
-          <button 
-            onClick={() => {
-              if (typeof resetAll === 'function') resetAll();
-              if (typeof showToast === 'function') showToast('Voltando ao menu de simulados', 'info');
-            }} 
+          {onMenu && <button
+            onClick={onMenu}
             className="group relative py-4 rounded-2xl text-[14px] font-black flex items-center justify-center gap-2.5 transition-all duration-300 overflow-hidden active:scale-[0.97]"
             style={{ 
               background: 'linear-gradient(135deg, #4338ca 0%, #7c3aed 50%, #6366f1 100%)',
@@ -339,7 +336,7 @@ return (
             <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
             <BarChart3 size={17} className="text-white" /> 
             <span className="text-white">Menu</span>
-          </button>
+          </button>}
         </div>
 
         <div className="text-center text-[10px] text-slate-600 tracking-wide">

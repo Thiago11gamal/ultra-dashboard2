@@ -172,17 +172,22 @@ export function computeCategoryPerformanceStats(category, fallbackMaxScore = 100
 
     let totalQuestions = 0;
     let totalCorrect = 0;
+    let totalWrong = 0;
+    let totalBlanks = 0;
 
     for (let i = 0; i < history.length; i++) {
         const counts = extractQuestionCounts(history[i], ms, minS);
         if (counts.valid && counts.total > 0) {
             totalQuestions += counts.total;
             totalCorrect += counts.correct;
+            totalWrong += counts.wrong;
+            totalBlanks += Math.max(0, counts.total - counts.correct - counts.wrong);
         }
     }
 
     const safeCorrect = Math.max(0, Math.min(totalQuestions, Math.round(totalCorrect)));
-    const safeWrong = Math.max(0, totalQuestions - safeCorrect);
+    const safeBlanks = Math.max(0, Math.min(totalQuestions - safeCorrect, Math.round(totalBlanks)));
+    const safeWrong = Math.max(0, Math.min(totalQuestions - safeCorrect - safeBlanks, Math.round(totalWrong)));
     const balance = safeCorrect - safeWrong;
     const percentCorrect = totalQuestions > 0 ? Math.round((safeCorrect / totalQuestions) * 100) : 0;
 

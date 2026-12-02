@@ -17,6 +17,12 @@ export default defineConfig({
       registerType: 'autoUpdate',
       devOptions: { enabled: false },
       workbox: {
+        globIgnores: ['**/node_modules/**/*', '**/assets/{jspdf.es.min,pdfExport,html2canvas.esm,backupManager}-*.js'],
+        runtimeCaching: [{
+          urlPattern: ({ sameOrigin, url }) => sameOrigin && /^\/assets\/(jspdf\.es\.min|pdfExport|html2canvas\.esm|backupManager)-[\w-]+\.js$/.test(url.pathname),
+          handler: 'CacheFirst',
+          options: { cacheName: 'optional-tools', expiration: { maxEntries: 20 } },
+        }],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true
@@ -58,7 +64,6 @@ export default defineConfig({
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom', 'zustand'],
           charts: ['recharts'],
-          pdf: ['html-to-image', 'jspdf'],
           motion: ['framer-motion'],
           icons: ['lucide-react'],
           dates: ['date-fns'],

@@ -48,7 +48,14 @@ service cloud.firestore {
       allow read: if request.auth != null && request.auth.uid == userId;
 
       match /checkout_sessions/{id} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow create: if request.auth != null
+          && request.auth.uid == userId
+          && !request.resource.data.keys().hasAny([
+            'url', 'sessionId', 'error', 'discounts', 'coupon',
+            'promotion_code', 'trial_period_days', 'payment_intent_data'
+          ]);
+        allow update, delete: if false;
       }
       match /subscriptions/{id} {
         allow read: if request.auth != null && request.auth.uid == userId;

@@ -1,11 +1,13 @@
 {
-  "functions": {
-    "api/ai/generate-questions.js": { "maxDuration": 120 }
-  },
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",
   "installCommand": "npm ci",
+  "functions": {
+    "api/ai/generate-questions.js": {
+      "maxDuration": 120
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -17,11 +19,15 @@
         {
           "key": "X-Frame-Options",
           "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
         }
       ]
     },
     {
-      "source": "/(index.html|sw.js|manifest.webmanifest|registerSW.js)?",
+      "source": "/(index\\.html|sw\\.js|manifest\\.webmanifest|registerSW\\.js)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -41,7 +47,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api(?:/|$)|assets(?:/|$)|icons(?:/|$)|.*\\.[^/]+$).*)",
       "destination": "/index.html"
     }
   ]

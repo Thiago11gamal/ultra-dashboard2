@@ -324,6 +324,17 @@ describe('Regression: bugs críticos', () => {
       expect(jsonHasNaN(result)).toBe(false);
     });
 
+    it('limita imunidade a 1 e usa só a simulação empírica se houver corte por matéria', () => {
+      const subject = { name: 'Direito', mean: 68, sd: 9, weight: 1, minCutoff: 65 };
+      const simulate = immunityFactor => simulateNormalDistribution({
+        mean: 68, sd: 9, targetScore: 70, simulations: 500, seed: 42,
+        minScore: 0, maxScore: 100, subjects: [{ ...subject, immunityFactor }],
+      });
+      const baseline = simulate(1);
+      expect(baseline.analyticalWeight).toBe(0);
+      expect(simulate(3).projectedSD).toBeCloseTo(baseline.projectedSD, 8);
+    });
+
     it('simulateNormalDistribution deve tolerar subjects com sd NaN', () => {
       const result = simulateNormalDistribution({
         mean: 70,

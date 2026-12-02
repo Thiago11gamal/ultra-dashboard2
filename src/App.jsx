@@ -47,7 +47,6 @@ import { useToast } from './hooks/useToast';
 import { useGlobalToasts } from './hooks/useGlobalToasts';
 import { useLevelUp } from './hooks/useLevelUp';
 import { useThemeSync } from './hooks/useThemeSync';
-import { parseImportedData } from './utils/backupManager';
 import { exportData } from './data/initialData';
 import useIdleLogout from './hooks/useIdleLogout';
 import { stopCleanup } from './hooks/useMonteCarloWorker';
@@ -139,6 +138,7 @@ function MainLayout() {
   const undo = useTemporalStore(state => state.undo);
 
   const importTimeoutRef = useRef(null);
+  const importRequestRef = useRef(0);
 
   // Custom Hooks para lógica global
   const { toasts, removeToast } = useGlobalToasts();
@@ -357,17 +357,21 @@ function MainLayout() {
       return;
     }
 
+    const requestId = ++importRequestRef.current;
+    const isCurrentImport = () => isMountedRef.current && requestId === importRequestRef.current;
     const reader = new FileReader();
     reader.onload = (e) => {
-      if (!isMountedRef.current) return;
+      if (!isCurrentImport()) return;
       showToast('A processar backup... ⏳', 'info');
 
       // Joga o processamento pesado para o final da fila de eventos, 
       // deixando a animação do Toast ocorrer fluida.
       if (importTimeoutRef.current) clearTimeout(importTimeoutRef.current);
-      importTimeoutRef.current = setTimeout(() => {
-        if (!isMountedRef.current) return;
+      importTimeoutRef.current = setTimeout(async () => {
+        if (!isCurrentImport()) return;
         try {
+          const { parseImportedData } = await import('./utils/backupManager');
+          if (!isCurrentImport()) return;
           const currentAppState = useAppStore.getState().appState;
           const result = parseImportedData(e.target.result, currentAppState, {
             maxSizeBytes: effectiveMaxBackupSize,
@@ -408,25 +412,30 @@ function MainLayout() {
           }
           showToast('Backup restaurado com sucesso! ✨', 'success');
         } catch (err) {
+          if (!isCurrentImport()) return;
           console.error("Import Error:", err);
           showToast(`Erro no Backup: ${err.message}`, 'error');
         } finally {
-          importTimeoutRef.current = null;
+          if (isCurrentImport()) importTimeoutRef.current = null;
         }
       }, 350); // Delay de 350ms permite que a animação de entrada do Toast complete suavemente
     };
 
     // FIX: Adicionar handler de erro no FileReader
     reader.onerror = () => {
-      showToast('Erro ao ler arquivo.', 'error');
+      if (isCurrentImport()) showToast('Erro ao ler arquivo.', 'error');
     };
 
     reader.readAsText(file);
   }, [setAppState, showToast, isAdmin]);
 
   const handleExport = useCallback(() => {
-    exportData(useAppStore.getState().appState);
-    showToast('Backup exportado!', 'success');
+    const ok = exportData(useAppStore.getState().appState);
+    if (ok === false) {
+      showToast('Falha ao exportar backup.', 'error');
+    } else {
+      showToast('Backup exportado!', 'success');
+    }
   }, [showToast]);
 
   const handleCloudRestore = useCallback((d) => {
@@ -489,11 +498,6 @@ function MainLayout() {
     );
   }
 
-  // Welcome Screen bloqueante logo após o carregamento inicial (se não tiver sido mostrada nesta sessão)
-  if (currentUser && showWelcome) {
-    return <WelcomeScreen onDismiss={handleDismissWelcome} />;
-  }
-
   return (
     <div suppressHydrationWarning className="min-h-screen text-slate-200 font-sans selection:bg-purple-500/30 relative overflow-x-hidden w-full">
       {(loading || subLoading) ? (
@@ -504,16 +508,17 @@ function MainLayout() {
         <Login />
       ) : !headerData.exists ? (
         <div className="loading-screen">Carregando Store...</div>
+      ) : !isPremium ? (
+        <div className="fixed inset-0 z-[99999] bg-[#0a0f1e] animate-fade-in">
+          <Suspense fallback={null}>
+            <Paywall user={currentUser} onLogout={logout} />
+          </Suspense>
+        </div>
+      ) : showWelcome ? (
+        <WelcomeScreen onDismiss={handleDismissWelcome} />
       ) : (
         <>
-          {!isPremium ? (
-            <div className="fixed inset-0 z-[99999] bg-[#0a0f1e] animate-fade-in">
-              <Suspense fallback={null}>
-                <Paywall user={currentUser} onLogout={logout} />
-              </Suspense>
-            </div>
-          ) : (
-            <div className="flex flex-col lg:grid lg:grid-cols-[auto_1fr] w-full h-dvh overflow-hidden animate-page-entrance">
+          <div className="flex flex-col lg:grid lg:grid-cols-[auto_1fr] w-full h-dvh overflow-hidden animate-page-entrance">
               <Sidebar
                 onOpenHelp={handleOpenHelp}
                 isOpen={isSidebarOpen}
@@ -589,8 +594,7 @@ function MainLayout() {
                   </Suspense>
                 )}
               </div>
-            </div>
-          )}
+          </div>
 
           {levelUpData && (
             <Suspense fallback={null}>

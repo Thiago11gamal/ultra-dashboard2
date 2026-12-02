@@ -19,10 +19,9 @@ import {
   getSuggestedFocus,
   generateDailyGoals,
   getBestTask,
-  clearUrgencyCache,
-  clearTopicsCache,
-  clearMcCache,
 } from '../../utils/coachLogic.js';
+import { clearCoachCaches } from '../../utils/coachCaches.js';
+export { clearCoachCaches };
 import { readFlags } from '../../utils/coachFeatureStore.js';
 import { isValidFeatureKey } from '../../utils/coachFeatures.js';
 
@@ -98,34 +97,6 @@ async function loadOptionalModule(name, meta) {
     meta.errors.push({ module: name, message: err?.message || String(err) });
     return null;
   }
-}
-
-/**
- * Limpa caches principais do Coach.
- */
-export function clearCoachCaches() {
-  try {
-    clearUrgencyCache();
-  } catch {
-    // ignore
-  }
-  try {
-    clearTopicsCache();
-  } catch {
-    // ignore
-  }
-  try {
-    clearMcCache();
-  } catch {
-    // ignore
-  }
-  // FIX: limpar também cache de explicações LLM para evitar stale data
-  try {
-    explanationAgentMod.clearLLMExplanationCache?.();
-    if (typeof globalThis.__COACH_LLM_CACHE__?.clear === 'function') {
-      globalThis.__COACH_LLM_CACHE__.clear();
-    }
-  } catch { /* ignore */ }
 }
 
 /**
@@ -483,11 +454,25 @@ export async function runCoachOrchestrator(input = {}, optionsArg) {
             const llmTimeoutMs = clampFinite(options.llmTimeoutMs, 500, 30000, 5000);
             const focusMaxScore = clampFinite(focus?.maxScore, 1, 1_000_000, maxScore);
             const focusMinScore = clampFinite(focus?.minScore, -1_000_000, focusMaxScore - 1e-6, minScore);
+            const rawFocusCutoff = Number(focus?.minCutoff);
+            const validFocusCutoff =
+              focus?.minCutoff !== null &&
+              focus?.minCutoff !== undefined &&
+              focus?.minCutoff !== '' &&
+              typeof focus?.minCutoff !== 'boolean' &&
+              Number.isFinite(rawFocusCutoff) &&
+              rawFocusCutoff > focusMinScore
+                ? rawFocusCutoff
+                : undefined;
+            const rescaledFallbackTarget =
+              maxScore > minScore
+                ? focusMinScore + ((targetScore - minScore) / (maxScore - minScore)) * (focusMaxScore - focusMinScore)
+                : targetScore;
             const focusTargetScore = clampFinite(
-              focus?.urgency?.details?.monteCarlo?.effectiveMCTarget ?? focus?.minCutoff ?? focus?.targetScore,
+              focus?.urgency?.details?.monteCarlo?.effectiveMCTarget ?? validFocusCutoff ?? focus?.targetScore,
               focusMinScore,
               focusMaxScore,
-              targetScore
+              rescaledFallbackTarget
             );
             const llmTimeout = new Promise((_, reject) => {
               llmTimerId = setTimeout(() => {

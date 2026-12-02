@@ -500,6 +500,13 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [viewMode, rowsSignature, analysisData, loading, error, handleAnalyze]);
 
+    const errorAlert = error && (
+        <div role="alert" className="relative z-30 p-4 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl flex items-center gap-3 text-sm font-medium">
+            <AlertCircle size={20} className="shrink-0" />
+            <p>{error}</p>
+        </div>
+    );
+
     return (
         <div className={`w-full mx-auto space-y-6 animate-fade-in pb-20`}>
 
@@ -534,6 +541,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                     <div className={`${viewMode === 'both' ? 'lg:col-span-5' : 'w-full'} bg-slate-900 border border-slate-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 flex flex-col gap-3 sm:gap-4 shadow-lg`}>
 
                         {/* Cabeçalho do painel */}
+                        {viewMode === 'form' && errorAlert}
                         <div className="flex items-center justify-between">
                             <h3 className="text-base font-bold flex items-center gap-2 text-slate-100">
                                 <FileText size={16} className="text-blue-400" />
@@ -669,7 +677,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         )}
 
                         {/* Empty State */}
-                        {!analysisData && (
+                        {!analysisData && !error && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center bg-slate-900/60 backdrop-blur-sm z-20">
                                 <div className="w-24 h-24 mb-6 rounded-3xl bg-slate-800/80 border border-slate-700 shadow-2xl flex items-center justify-center rotate-3 hover:rotate-6 transition-transform">
                                     <FileText size={40} className="text-slate-500" />
@@ -715,12 +723,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                             </div>
                         )}
 
-                        {error && (
-                            <div className="relative z-10 p-4 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl flex items-center gap-3 text-sm font-medium shadow-[0_0_15px_rgba(244,63,94,0.1)]">
-                                <AlertCircle size={20} className="shrink-0" />
-                                <p>{error}</p>
-                            </div>
-                        )}
+                        {errorAlert}
 
                         {!analysisData && !loading && !error && (
                             <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-slate-500 min-h-[380px] border-2 border-dashed border-slate-800 rounded-2xl gap-5 p-6 bg-slate-950/30">
