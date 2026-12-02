@@ -18,6 +18,19 @@ const getStripe = () => {
     return stripePromise;
 };
 
+const isValidStripeRedirectUrl = (rawUrl) => {
+    try {
+        const parsed = new URL(String(rawUrl || ''));
+        return parsed.protocol === 'https:' && (
+            parsed.hostname === 'checkout.stripe.com' ||
+            parsed.hostname === 'billing.stripe.com' ||
+            parsed.hostname.endsWith('.stripe.com')
+        );
+    } catch {
+        return false;
+    }
+};
+
 export default function Paywall({ user, onLogout }) {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
@@ -125,6 +138,14 @@ export default function Paywall({ user, onLogout }) {
                     clearTimeout(timeoutRef.current);
                     timeoutRef.current = null;
                     if (unsubRef.current) { unsubRef.current(); unsubRef.current = null; } // ← Cleanup imediato
+                    if (!isValidStripeRedirectUrl(url)) {
+                        logger.error("[Stripe] URL de checkout inválida bloqueada:", url);
+                        if (isMountedRef.current) {
+                            setError('URL de redirecionamento de pagamento inválida.');
+                            setLoading(false);
+                        }
+                        return;
+                    }
                     logger.log("[Stripe] Redirecionando via URL...");
                     window.location.assign(url);
                 } else if (sessionId) {
@@ -139,6 +160,12 @@ export default function Paywall({ user, onLogout }) {
                     // ✅ FIX: Verificar null
                     if (!stripe) {
                         setError('Stripe não configurado. Verifique VITE_STRIPE_PUBLIC_KEY.');
+                        setLoading(false);
+                        return;
+                    }
+
+                    if (typeof stripe.redirectToCheckout !== 'function') {
+                        setError('A sessão de pagamento não retornou URL de checkout compatível com Stripe.js v8.');
                         setLoading(false);
                         return;
                     }

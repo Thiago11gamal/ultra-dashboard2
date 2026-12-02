@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../repomix-output.xml";
 
 /* Custom CSS Variables */
 :root {
@@ -436,10 +437,7 @@ select::-ms-expand {
 .recharts-wrapper *,
 .recharts-surface,
 .recharts-surface *,
-.recharts-responsive-container,
-svg,
-svg *,
-[tabindex] {
+.recharts-responsive-container {
   outline: none !important;
   -webkit-tap-highlight-color: transparent !important;
 }
@@ -957,6 +955,7 @@ input[type=range].custom-slider::-moz-range-thumb:active {
 }
 
 .pdf-render-mode .custom-scrollbar,
+.pdf-render-mode .kanban-scrollbar,
 .pdf-render-mode .no-scrollbar {
   overflow: visible !important;
   max-height: none !important;

@@ -264,7 +264,7 @@ export default function Login() {
                                     suppressHydrationWarning
                                     autoComplete={isLogin ? 'current-password' : 'new-password'}
                                     maxLength={128}
-                                    aria-describedby="password-hint"
+                                    aria-describedby={!isLogin && password ? "password-hint" : undefined}
                                 />
                                 {/* FIX 5.1d: Botão de mostrar/ocultar senha com acessibilidade */}
                                 <button
@@ -279,7 +279,7 @@ export default function Login() {
                             </div>
                             {/* FIX 5.1c: Indicador de força de senha */}
                             {!isLogin && password && (
-                                <div style={{ marginTop: '8px' }} aria-describedby="password-hint">
+                                <div style={{ marginTop: '8px' }}>
                                     <div style={{ display: 'flex', gap: '4px', marginBottom: '4px' }}>
                                         {[1, 2, 3, 4].map(i => (
                                             <div key={i} style={{

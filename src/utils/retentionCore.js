@@ -1,4 +1,5 @@
 import { toDateMs as parseBaseDateMs } from './dateHelper.js';
+import { isSubjectMatch } from './normalization.js';
 
 export const MS_PER_DAY = 86_400_000;
 
@@ -206,8 +207,13 @@ export function getLatestStudyMs(entity, tasks = [], studyLogs = []) {
       const d = toFiniteNumber(log.duration, 0);
       if (m <= 0 && d <= 0) return false;
       const matchId = entityIdStr && log.categoryId != null && String(log.categoryId) === entityIdStr;
-      const logName = String(log.subject || log.categoryName || log.category || '').trim().toLowerCase();
-      const matchName = entityNameLower && logName && logName === entityNameLower;
+      const rawLogSubj = String(log.subject || log.categoryName || log.category || '').trim();
+      const logName = rawLogSubj.toLowerCase();
+      const matchName = Boolean(
+        entityNameLower &&
+        logName &&
+        (logName === entityNameLower || isSubjectMatch(entity?.name, rawLogSubj))
+      );
       return matchId || matchName;
     })
     .map(log => toDateMs(log.date ?? log.createdAt));

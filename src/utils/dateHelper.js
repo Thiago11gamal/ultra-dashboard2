@@ -534,10 +534,15 @@ export function parseGoalDateUnified(value) {
     const safeDays = Number.isFinite(raw) ? Math.max(1, Math.min(3650, Math.floor(raw))) : 1;
     const todayKey = getDateKey(new Date());
     const [y, m, d] = (todayKey || '').split('-').map(Number);
-    const anchor = (y && m && d) ? createNoonInTimezone(y, m, d, APP_TIMEZONE) : new Date();
-    const future = addDays(anchor, safeDays);
-    const key = getDateKey(future);
-    return key || getFlashcardTodayKey();
+    if (y && m && d) {
+      const civilUtcNoon = new Date(Date.UTC(y, m - 1, d + safeDays, 12, 0, 0));
+      const yy = civilUtcNoon.getUTCFullYear();
+      const mm = String(civilUtcNoon.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(civilUtcNoon.getUTCDate()).padStart(2, '0');
+      return `${yy}-${mm}-${dd}`;
+    }
+    const future = addDays(new Date(), safeDays);
+    return getDateKey(future) || getFlashcardTodayKey();
   };
 
   export const isFlashcardDue = (cardDue, referenceKey = null) => {

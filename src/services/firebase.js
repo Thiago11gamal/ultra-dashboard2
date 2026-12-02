@@ -101,7 +101,6 @@ export async function secureLogout() {
     let firestoreTerminated = false;
     try {
         if (auth) await signOut(auth);
-        firestoreTerminated = await clearFirestoreCache();
     } catch (err) {
         console.error('[Firebase] Erro durante logout:', err);
         signOutFailed = true;
@@ -110,6 +109,12 @@ export async function secureLogout() {
 
     // Só limpar persistência e dados locais quando o signOut remoto não falhou
     if (!signOutFailed) {
+        try {
+            firestoreTerminated = await clearFirestoreCache();
+        } catch (cacheErr) {
+            console.warn('[Firebase] Limpeza de cache Firestore falhou pós-signOut:', cacheErr);
+        }
+
         // ✅ FIX N-01: Limpar TODAS as chaves relevantes de sessão local/sessionStorage de forma unificada
         clearClientSessionKeys();
 

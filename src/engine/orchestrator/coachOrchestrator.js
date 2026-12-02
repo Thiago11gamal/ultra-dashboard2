@@ -483,11 +483,25 @@ export async function runCoachOrchestrator(input = {}, optionsArg) {
             const llmTimeoutMs = clampFinite(options.llmTimeoutMs, 500, 30000, 5000);
             const focusMaxScore = clampFinite(focus?.maxScore, 1, 1_000_000, maxScore);
             const focusMinScore = clampFinite(focus?.minScore, -1_000_000, focusMaxScore - 1e-6, minScore);
+            const rawFocusCutoff = Number(focus?.minCutoff);
+            const validFocusCutoff =
+              focus?.minCutoff !== null &&
+              focus?.minCutoff !== undefined &&
+              focus?.minCutoff !== '' &&
+              typeof focus?.minCutoff !== 'boolean' &&
+              Number.isFinite(rawFocusCutoff) &&
+              rawFocusCutoff > focusMinScore
+                ? rawFocusCutoff
+                : undefined;
+            const rescaledFallbackTarget =
+              maxScore > minScore
+                ? focusMinScore + ((targetScore - minScore) / (maxScore - minScore)) * (focusMaxScore - focusMinScore)
+                : targetScore;
             const focusTargetScore = clampFinite(
-              focus?.urgency?.details?.monteCarlo?.effectiveMCTarget ?? focus?.minCutoff ?? focus?.targetScore,
+              focus?.urgency?.details?.monteCarlo?.effectiveMCTarget ?? validFocusCutoff ?? focus?.targetScore,
               focusMinScore,
               focusMaxScore,
-              targetScore
+              rescaledFallbackTarget
             );
             const llmTimeout = new Promise((_, reject) => {
               llmTimerId = setTimeout(() => {

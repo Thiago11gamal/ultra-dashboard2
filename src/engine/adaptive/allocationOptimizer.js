@@ -346,8 +346,11 @@ export function generateOptimalWeeklySchedule(
   simuladoRows = [],
   options = {}
 ) {
-  const dailyHours = options.dailyHours || [2, 3, 3, 3, 3, 3, 4]; // Dom..Sáb
-  const totalBudget = dailyHours.reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
+  const rawDailyHours = Array.isArray(options.dailyHours) && options.dailyHours.length >= 7
+    ? options.dailyHours
+    : [2, 3, 3, 3, 3, 3, 4]; // Dom..Sáb
+  const dailyHours = rawDailyHours.slice(0, 7).map((h) => Math.min(8, Math.max(0, Math.round(Number(h) || 0))));
+  const totalBudget = dailyHours.reduce((a, b) => a + b, 0);
   if (totalBudget <= 0 || !safeArr(categories).length) return { events: [], summary: null };
 
   const allocation = computeEfficientAllocation(categories, studyLogs, {
@@ -488,15 +491,23 @@ export function rebalanceRemainingWeekSchedule(
     if (dk && m > 0) studiedByDay.set(dk, (studiedByDay.get(dk) || 0) + m);
   });
 
-  // Conta blocos perdidos nesta semana antes de hoje
-  let missedBlocks = 0;
+  // Conta blocos perdidos nesta semana antes de hoje comparando minutos planejados vs estudados por dia
+  const plannedMinsByDay = new Map();
   const safeEvents = safeArr(existingEvents);
   safeEvents.forEach((ev) => {
     if (!ev || !ev.date || ev.date >= todayKey) return;
     const evMs = parseNoonLocal(ev.date)?.getTime();
     if (!Number.isFinite(evMs) || evMs < startOfWeekMs) return;
-    const studiedMins = studiedByDay.get(ev.date) || 0;
-    if (studiedMins < 30) missedBlocks += 1;
+    const dur = Math.max(15, Number(ev.duration) || 60);
+    plannedMinsByDay.set(ev.date, (plannedMinsByDay.get(ev.date) || 0) + dur);
+  });
+  let missedBlocks = 0;
+  plannedMinsByDay.forEach((plannedMins, dateKey) => {
+    const studiedMins = studiedByDay.get(dateKey) || 0;
+    const deficitMins = Math.max(0, plannedMins - studiedMins);
+    if (deficitMins >= 30) {
+      missedBlocks += Math.max(1, Math.round(deficitMins / 60));
+    }
   });
 
   // Redistribui orçamento restante + compensação suave de até +1h/dia (máx 6h/dia)

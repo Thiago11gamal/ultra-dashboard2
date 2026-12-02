@@ -71,15 +71,17 @@ export function validateCoachExplanation(raw, options = {}) {
     raw.confidence !== '' &&
     typeof raw.confidence !== 'boolean';
   const confidenceRaw = hasConfidence ? Number(raw.confidence) : NaN;
-  const isConfidenceInRange =
+  const isStrictConfidenceInRange =
     Number.isFinite(confidenceRaw) &&
     confidenceRaw >= 0 &&
-    confidenceRaw <= 100;
-  if (strict && raw.confidence !== undefined && !isConfidenceInRange) {
+    confidenceRaw <= 1;
+  if (strict && raw.confidence !== undefined && !isStrictConfidenceInRange) {
     return null;
   }
   const normalizedConfidence = Number.isFinite(confidenceRaw)
-    ? (confidenceRaw > 1 && confidenceRaw <= 100 ? confidenceRaw / 100 : confidenceRaw)
+    ? (confidenceRaw > 1.5 && confidenceRaw <= 100
+      ? confidenceRaw / 100
+      : (confidenceRaw > 1 && confidenceRaw <= 1.5 ? 1 : confidenceRaw))
     : NaN;
   const confidence = Number.isFinite(normalizedConfidence)
     ? Math.min(1, Math.max(0, normalizedConfidence))

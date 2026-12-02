@@ -16,7 +16,7 @@ import { createSimuladoSlice } from './slices/createSimuladoSlice.js';
 import { createTrashSlice } from './slices/createTrashSlice.js';
 import { createSettingsSlice } from './slices/createSettingsSlice.js';
 import { createMonteCarloSlice } from './slices/createMonteCarloSlice.js';
-import { clearCoachCaches } from '../utils/coachPipeline.js';
+import { clearCoachCaches } from '../utils/coachCaches.js';
 import { auth as firebaseAuth, db as firebaseDb, secureLogout as firebaseSecureLogout } from '../services/firebase.js';
 
 const STORAGE_META_SUFFIX = ':meta';

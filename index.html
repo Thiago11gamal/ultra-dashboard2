@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/vite.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0f172a" />
-  <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/1157/1157077.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>MÉTODO ARRAIA</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -79,14 +79,18 @@
       console.warn('[AutoRecovery] Falha ao carregar script/módulo:', reason);
       let alreadyAttempted = false;
       try {
-        alreadyAttempted = sessionStorage.getItem('ultra_auto_reloaded') === 'true';
+        alreadyAttempted =
+          sessionStorage.getItem('ultra_auto_reloaded') === 'true' ||
+          sessionStorage.getItem('page-has-been-force-refreshed') === 'true';
       } catch { /* ignore */ }
 
       if (!alreadyAttempted) {
         try {
+          const nowStr = String(Date.now());
           sessionStorage.setItem('ultra_auto_reloaded', 'true');
-          // C-15 FIX: Timestamp para expirar o flag após 60s
-          sessionStorage.setItem('ultra_auto_reloaded_at', String(Date.now()));
+          sessionStorage.setItem('ultra_auto_reloaded_at', nowStr);
+          sessionStorage.setItem('page-has-been-force-refreshed', 'true');
+          sessionStorage.setItem('page-has-been-force-refreshed-at', nowStr);
         } catch { /* ignore */ }
 
         if ('serviceWorker' in navigator) {
@@ -102,10 +106,17 @@
         return true;
       }
       // C-15 FIX: Se já tentou e faz mais de 60s, permitir nova tentativa
-      const reloadAt = parseInt(sessionStorage.getItem('ultra_auto_reloaded_at') || '0', 10);
+      const reloadAt = parseInt(
+        sessionStorage.getItem('ultra_auto_reloaded_at') ||
+        sessionStorage.getItem('page-has-been-force-refreshed-at') ||
+        '0',
+        10
+      );
       if (alreadyAttempted && Date.now() - reloadAt > 60000) {
         sessionStorage.removeItem('ultra_auto_reloaded');
         sessionStorage.removeItem('ultra_auto_reloaded_at');
+        sessionStorage.removeItem('page-has-been-force-refreshed');
+        sessionStorage.removeItem('page-has-been-force-refreshed-at');
         return handleChunkOrScriptError(reason); // retry
       }
       return false;
@@ -119,7 +130,7 @@
         msg.includes('module script') ||
         msg.includes('MIME type') ||
         msg.includes('Loading chunk') ||
-        msg.includes('Failed to fetch') ||
+        msg.includes('Failed to fetch dynamically imported module') ||
         isScriptElement
       ) {
         if (handleChunkOrScriptError(msg)) return;
@@ -207,37 +218,49 @@
             }
           }
 
-          if ('indexedDB' in window && typeof indexedDB.databases === 'function') {
-            const dbs = await indexedDB.databases();
-            if (Array.isArray(dbs)) {
-              // FIX C01: Usar allowedPrefixes corretamente no filtro
-              const allowedPrefixes = ['ultra-dashboard', 'firestore/'];
-              const projectId = (typeof window.__FIREBASE_PROJECT_ID__ === 'string')
-                ? window.__FIREBASE_PROJECT_ID__
-                : null;
-              const firestorePrefix = projectId
-                ? `firestore/${projectId}`
-                : 'firestore/';
+          if ('indexedDB' in window) {
+            const deleteDbSafe = (dbName) => new Promise((resolve) => {
+              try {
+                const req = indexedDB.deleteDatabase(dbName);
+                req.onsuccess = () => resolve();
+                req.onerror = () => resolve();
+                req.onblocked = () => resolve();
+              } catch {
+                resolve();
+              }
+            });
 
-              const deletePromises = dbs
-                .filter(db => {
-                  if (!db.name) return false;
-                  // FIX C01: Agora usa allowedPrefixes corretamente
-                  return allowedPrefixes.some(prefix => {
-                    if (prefix === 'firestore/') {
-                      return String(db.name).startsWith(firestorePrefix);
-                    }
-                    return String(db.name).startsWith(prefix);
-                  });
-                })
-                .map(db => new Promise((resolve) => {
-                  const req = indexedDB.deleteDatabase(db.name);
-                  req.onsuccess = () => resolve();
-                  req.onerror = () => resolve();
-                  req.onblocked = () => resolve();
-                }));
+            if (typeof indexedDB.databases === 'function') {
+              const dbs = await indexedDB.databases();
+              if (Array.isArray(dbs)) {
+                const allowedPrefixes = ['ultra-dashboard', 'firestore/', 'keyval-store', 'firebaseLocalStorageDb'];
+                const projectId = (typeof window.__FIREBASE_PROJECT_ID__ === 'string')
+                  ? window.__FIREBASE_PROJECT_ID__
+                  : null;
+                const firestorePrefix = projectId
+                  ? `firestore/${projectId}`
+                  : 'firestore/';
 
-              await Promise.all(deletePromises);
+                const deletePromises = dbs
+                  .filter(db => {
+                    if (!db.name) return false;
+                    return allowedPrefixes.some(prefix => {
+                      if (prefix === 'firestore/') {
+                        return String(db.name).startsWith(firestorePrefix);
+                      }
+                      return String(db.name) === prefix || String(db.name).startsWith(prefix);
+                    });
+                  })
+                  .map(db => deleteDbSafe(db.name));
+
+                await Promise.all(deletePromises);
+              }
+            } else {
+              await Promise.all([
+                deleteDbSafe('keyval-store'),
+                deleteDbSafe('ultra-dashboard-storage'),
+                deleteDbSafe('firebaseLocalStorageDb'),
+              ]);
             }
           }
         } catch (error) {

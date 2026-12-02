@@ -59,3 +59,5 @@ codigos_para_auditoria.txt
 ultra-patched/
 .vercel
 .env*
+!.env.example
+repomix-output.xml

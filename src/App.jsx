@@ -425,8 +425,12 @@ function MainLayout() {
   }, [setAppState, showToast, isAdmin]);
 
   const handleExport = useCallback(() => {
-    exportData(useAppStore.getState().appState);
-    showToast('Backup exportado!', 'success');
+    const ok = exportData(useAppStore.getState().appState);
+    if (ok === false) {
+      showToast('Falha ao exportar backup.', 'error');
+    } else {
+      showToast('Backup exportado!', 'success');
+    }
   }, [showToast]);
 
   const handleCloudRestore = useCallback((d) => {
@@ -489,11 +493,6 @@ function MainLayout() {
     );
   }
 
-  // Welcome Screen bloqueante logo após o carregamento inicial (se não tiver sido mostrada nesta sessão)
-  if (currentUser && showWelcome) {
-    return <WelcomeScreen onDismiss={handleDismissWelcome} />;
-  }
-
   return (
     <div suppressHydrationWarning className="min-h-screen text-slate-200 font-sans selection:bg-purple-500/30 relative overflow-x-hidden w-full">
       {(loading || subLoading) ? (
@@ -504,16 +503,17 @@ function MainLayout() {
         <Login />
       ) : !headerData.exists ? (
         <div className="loading-screen">Carregando Store...</div>
+      ) : !isPremium ? (
+        <div className="fixed inset-0 z-[99999] bg-[#0a0f1e] animate-fade-in">
+          <Suspense fallback={null}>
+            <Paywall user={currentUser} onLogout={logout} />
+          </Suspense>
+        </div>
+      ) : showWelcome ? (
+        <WelcomeScreen onDismiss={handleDismissWelcome} />
       ) : (
         <>
-          {!isPremium ? (
-            <div className="fixed inset-0 z-[99999] bg-[#0a0f1e] animate-fade-in">
-              <Suspense fallback={null}>
-                <Paywall user={currentUser} onLogout={logout} />
-              </Suspense>
-            </div>
-          ) : (
-            <div className="flex flex-col lg:grid lg:grid-cols-[auto_1fr] w-full h-dvh overflow-hidden animate-page-entrance">
+          <div className="flex flex-col lg:grid lg:grid-cols-[auto_1fr] w-full h-dvh overflow-hidden animate-page-entrance">
               <Sidebar
                 onOpenHelp={handleOpenHelp}
                 isOpen={isSidebarOpen}
@@ -589,8 +589,7 @@ function MainLayout() {
                   </Suspense>
                 )}
               </div>
-            </div>
-          )}
+          </div>
 
           {levelUpData && (
             <Suspense fallback={null}>

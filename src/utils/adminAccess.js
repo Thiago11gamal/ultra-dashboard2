@@ -48,6 +48,7 @@ export function isVerifiedAuthIdentity(user) {
   const isDevBypassEnv = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_PREMIUM_BYPASS === 'true';
   if (isDevBypassEnv) return true;
   if (isLocalMode && user?.uid === 'local-user') return true;
+  if (user?.emailVerified === false) return false;
   return Boolean(user?.uid && typeof user?.getIdTokenResult === 'function');
 }
 

@@ -40,24 +40,37 @@ export async function getSuggestedFocusWithLLM(
     const definedExtraContext = Object.fromEntries(
       Object.entries(rawExtraContext).filter(([, val]) => val !== undefined)
     );
+    const globalMax = Number.isFinite(Number(options.maxScore)) && Number(options.maxScore) > 0 ? Number(options.maxScore) : 100;
+    const globalMin = Number.isFinite(Number(options.minScore)) ? Number(options.minScore) : 0;
     const resolvedMaxScore =
       Number.isFinite(Number(focus.maxScore)) && Number(focus.maxScore) > 0
         ? Number(focus.maxScore)
-        : options.maxScore;
+        : globalMax;
     const resolvedMinScore =
       focus.minScore !== null &&
       focus.minScore !== undefined &&
       focus.minScore !== '' &&
       Number.isFinite(Number(focus.minScore))
         ? Number(focus.minScore)
-        : options.minScore;
-    const resolvedTargetScore =
+        : globalMin;
+    const rawMinCutoff = Number(focus.minCutoff);
+    const hasPositiveCutoff =
       focus.minCutoff !== null &&
       focus.minCutoff !== undefined &&
       focus.minCutoff !== '' &&
-      Number.isFinite(Number(focus.minCutoff))
-        ? Number(focus.minCutoff)
+      typeof focus.minCutoff !== 'boolean' &&
+      Number.isFinite(rawMinCutoff) &&
+      rawMinCutoff > resolvedMinScore;
+    const mcTarget = focus?.urgency?.details?.monteCarlo?.effectiveMCTarget;
+    const rescaledGlobalTarget =
+      Number.isFinite(Number(options.targetScore)) && globalMax > globalMin
+        ? resolvedMinScore +
+          ((Number(options.targetScore) - globalMin) / (globalMax - globalMin)) *
+            Math.max(1e-6, resolvedMaxScore - resolvedMinScore)
         : options.targetScore;
+    const resolvedTargetScore = Number.isFinite(Number(mcTarget))
+      ? Number(mcTarget)
+      : (hasPositiveCutoff ? rawMinCutoff : rescaledGlobalTarget);
 
     const enhancedUrgency = await enhanceCoachResultWithLLM(focus.urgency, {
       ...options,

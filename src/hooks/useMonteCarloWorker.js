@@ -185,6 +185,7 @@ export function useMonteCarloWorker() {
                     historyLength: options.historyLength,
                     subjects: options.subjects,
                     historicalCutoffs: options.historicalCutoffs,
+                    examGroupCutoffs: options.examGroupCutoffs,
                     flashcardImmunity: options.flashcardImmunity,
                     simuladoRows: options.simuladoRows,
                     categoryName: options.categoryName,

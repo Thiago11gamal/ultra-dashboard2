@@ -431,7 +431,7 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
 
 
 export const sanitizeContest = (data, contestId = '') => {
-  if (!data || typeof data !== 'object') return { ...INITIAL_DATA };
+  if (!data || typeof data !== 'object') return safeClone(INITIAL_DATA);
 
   let source = (data.simuladoRows && data.simuladoRows.length > 0)
     ? repairContestHistory(data)
@@ -782,7 +782,7 @@ export const extractCore = (obj, depth = 0) => {
 
 export const validateAppState = (data) => {
   try {
-    if (!data) return { contests: { 'default': INITIAL_DATA }, activeId: 'default', lastUpdated: null };
+    if (!data) return { contests: { 'default': safeClone(INITIAL_DATA) }, activeId: 'default', lastUpdated: null };
 
     let coreData = extractCore(data);
     let d = coreData || data;
@@ -798,7 +798,7 @@ export const validateAppState = (data) => {
     }
 
     const validatedContests = {};
-    const rawContests = (d.contests && typeof d.contests === 'object') ? d.contests : { 'default': INITIAL_DATA };
+    const rawContests = (d.contests && typeof d.contests === 'object') ? d.contests : { 'default': safeClone(INITIAL_DATA) };
 
     const sanitizeContestKey = (key) =>
       String(key).replace(/[.#$/\\[\]]/g, '').trim() || 'default';

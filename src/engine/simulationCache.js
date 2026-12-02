@@ -16,10 +16,22 @@ export function buildSimulationCacheKey(seed, params = null) {
 
 function cloneSimulationResult(val) {
   if (!val || typeof val !== 'object') return val;
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(val);
+    } catch {
+      // fallback to manual clone below
+    }
+  }
   return {
     ...val,
     kdeData: Array.isArray(val.kdeData) ? val.kdeData.map((pt) => ({ ...pt })) : val.kdeData,
-    diagnostics: val.diagnostics && typeof val.diagnostics === 'object' ? { ...val.diagnostics } : val.diagnostics,
+    riskDecomposition: val.riskDecomposition && typeof val.riskDecomposition === 'object'
+      ? JSON.parse(JSON.stringify(val.riskDecomposition))
+      : val.riskDecomposition,
+    diagnostics: val.diagnostics && typeof val.diagnostics === 'object'
+      ? JSON.parse(JSON.stringify(val.diagnostics))
+      : val.diagnostics,
   };
 }
 
