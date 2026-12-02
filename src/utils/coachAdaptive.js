@@ -3,7 +3,9 @@
  *
  * Motor adaptativo Monte Carlo do Coach.
  */
-import { monteCarloSimulation, clearEngineMcCache } from '../engine/monteCarlo.js';
+import { monteCarloSimulation } from '../engine/monteCarlo.js';
+import { adaptiveMcCache as mcCache } from './coachCaches.js';
+export { clearMcCache } from './coachCaches.js';
 import { getSafeScore } from './scoreHelper.js';
 import {
   computeBrierScore, computeLogLoss, summarizeCalibration, shrinkProbabilityLogistic,
@@ -257,14 +259,8 @@ export function simuladosToHistory(simulados, maxScore = 100, minScore = 0) {
   return sorted.filter(item => typeof item.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.date.trim()));
 }
 
-const mcCache = new Map();
 const MC_CACHE_MAX = 50;
 const MC_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min
-
-export function clearMcCache() {
-  mcCache.clear();
-  clearEngineMcCache();
-}
 
 export function deriveCoachAdaptiveParams(history = [], maxScore = 100, cfg = {}, minScore = 0) {
   const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;

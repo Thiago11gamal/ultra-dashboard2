@@ -205,7 +205,7 @@ async function verifyFirebaseBearerToken(req) {
     return { ok: false, status: 403, error: 'Conta de usuário desativada.' };
   }
   const email = String(userRecord?.email || '').trim().toLowerCase();
-  const isEmailVerified = userRecord?.emailVerified !== false;
+  const isEmailVerified = userRecord?.emailVerified === true;
   const isAdmin = isEmailVerified && isBackendAdminEmail(email);
   return { ok: true, uid, email, isAdmin };
 }

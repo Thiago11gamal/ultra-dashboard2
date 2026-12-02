@@ -6,7 +6,6 @@ import AICoachPlanner from './AICoachPlanner';
 import { AdaptiveTacticalAlerts } from './coach/AdaptiveTacticalAlerts';
 import { useAppStore } from '../store/useAppStore';
 import { useNavigate } from 'react-router-dom';
-import { exportComponentAsPDF } from '../utils/pdfExport';
 import { getSafeId } from '../utils/idGenerator';
 import { ensureCoachTaskId } from '../utils/coachTaskId';
 import { parseCoachTask, isSystemAlertTask } from '../utils/coachText';
@@ -365,6 +364,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
         if (isExporting) return;
         setIsExporting(true);
         try {
+            const { exportComponentAsPDF } = await import('../utils/pdfExport');
             const ok = await exportComponentAsPDF('ai-coach-container', 'Plano_Execucao_Coach.pdf', 'portrait');
             if (!isMountedRef.current) return;
             if (!ok) {

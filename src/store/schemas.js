@@ -4,7 +4,7 @@ import { generateId } from '../utils/idGenerator.js';
 import { normalize, aliases, isSubjectMatch } from '../utils/normalization.js';
 import { getDateKey, toDateMs } from '../utils/dateHelper.js';
 import { computeCategorySimuladoStats } from '../utils/simuladoReconciler.js';
-import { RECOVERED_DIREITO_CONTEST } from '../data/recoveredContests.js';
+import { createRecoveredDireito, needsDireitoRecovery } from '../data/legacyDireito.js';
 import { getSyntheticTotal, getSafeScore, extractTopicsTotals } from '../utils/scoreHelper.js';
 import { computeEffectiveScoreRatio } from '../utils/measurement.js';
 import { normalizeHexColor, normalizePriority } from '../utils/colorHelper.js';
@@ -437,14 +437,13 @@ export const sanitizeContest = (data, contestId = '') => {
     ? repairContestHistory(data)
     : data;
 
-  const isDireito = contestId === 'contest-7e146398-1fbf-48b6-904f-98d2f70d9f66';
-
-  if (isDireito && (!source.categories || !Array.isArray(source.categories) || source.categories.length === 0)) {
+  if (needsDireitoRecovery(contestId, source)) {
+    const recovered = createRecoveredDireito();
     source = {
       ...source,
       contestName: 'Direito',
-      user: { ...safeClone(RECOVERED_DIREITO_CONTEST.user), ...(source.user || {}) },
-      categories: safeClone(RECOVERED_DIREITO_CONTEST.categories)
+      user: { ...recovered.user, ...(source.user || {}) },
+      categories: recovered.categories
     };
   }
 

@@ -3,7 +3,7 @@ import { INITIAL_DATA } from '../../data/initialData.js';
 import { safeClone } from '../../utils/safeClone.js';
 import { current, isDraft } from 'immer';
 import { markStorageDirty } from '../../utils/storageSafe.js';
-import { RECOVERED_DIREITO_CONTEST } from '../../data/recoveredContests.js';
+import { createRecoveredDireito, needsDireitoRecovery } from '../../data/legacyDireito.js';
 
 // BUG-FIX: Pomodoro reset shape estava incompleto (mode/neuralQueue/neuralMode ausentes),
 // causando crash silencioso no timer quando o concurso era trocado/deletado.
@@ -45,10 +45,10 @@ export const createContestSlice = (set) => ({
         const nowIso = new Date().toISOString();
         const activeData = state.appState.contests[targetId];
         if (activeData) {
-            const isDireito = targetId === 'contest-7e146398-1fbf-48b6-904f-98d2f70d9f66';
-            if (isDireito && (!activeData.categories || !Array.isArray(activeData.categories) || activeData.categories.length === 0)) {
-                activeData.categories = safeClone(RECOVERED_DIREITO_CONTEST.categories);
-                activeData.user = { ...safeClone(RECOVERED_DIREITO_CONTEST.user), ...(activeData.user || {}) };
+            if (needsDireitoRecovery(targetId, activeData)) {
+                const recovered = createRecoveredDireito();
+                activeData.categories = recovered.categories;
+                activeData.user = { ...recovered.user, ...(activeData.user || {}) };
                 activeData.contestName = 'Direito';
                 activeData.lastUpdated = nowIso;
                 didMutate = true;

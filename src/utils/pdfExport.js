@@ -13,10 +13,15 @@ function resolvePdfBgColor(element) {
 }
 
 function parseRgbCss(color) {
-  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(String(color || ''));
-  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (String(color).toLowerCase() === '#ffffff') return [255, 255, 255];
-  return [2, 6, 23];
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = document.documentElement.matches('.light, [data-theme="light"]') ? '#fff' : '#020617';
+  ctx.fillRect(0, 0, 1, 1);
+  // Let the browser convert CSS colors (including OKLCH) into sRGB for jsPDF.
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 1, 1);
+  return ctx.getImageData(0, 0, 1, 1).data.slice(0, 3);
 }
 
 export const exportComponentAsPDF = async (elementId, filename = 'documento.pdf', orientation = 'landscape') => {
@@ -33,12 +38,13 @@ export const exportComponentAsPDF = async (elementId, filename = 'documento.pdf'
   await new Promise(resolve => setTimeout(resolve, 300));
 
   try {
+    const [r, g, b] = parseRgbCss(bgColor);
     const captureWidth = Math.max(element.scrollWidth || 0, element.clientWidth || 0);
     const captureHeight = Math.max(element.scrollHeight || 0, element.clientHeight || 0);
     const dataUrl = await toPng(element, {
       quality: 1.0,
       pixelRatio: 2.0,
-      backgroundColor: bgColor,
+      backgroundColor: `rgb(${r}, ${g}, ${b})`,
       ...(captureWidth > 0 ? { width: captureWidth } : {}),
       ...(captureHeight > 0 ? { height: captureHeight } : {}),
       fetchRequestInit: { cache: 'no-cache' },
@@ -64,7 +70,6 @@ export const exportComponentAsPDF = async (elementId, filename = 'documento.pdf'
     const pageHeight = pdfHeight - (margin * 2);
     const printHeight = (imgProps.height * printWidth) / imgProps.width;
     const PAGE_EPSILON_MM = 0.5;
-    const [r, g, b] = parseRgbCss(bgColor);
 
     let heightLeft = printHeight;
     let position = margin;
@@ -72,8 +77,10 @@ export const exportComponentAsPDF = async (elementId, filename = 'documento.pdf'
 
     while (heightLeft > PAGE_EPSILON_MM || pageIndex === 0) {
       if (pageIndex > 0) pdf.addPage();
+      pdf.setFillColor(r, g, b);
+      pdf.rect(0, 0, pdfWidth, pdfHeight, 'F');
       position = margin - (pageIndex * pageHeight);
-      pdf.addImage(dataUrl, 'PNG', margin, position, printWidth, printHeight);
+      pdf.addImage(dataUrl, 'PNG', margin, position, printWidth, printHeight, 'capture', 'FAST');
 
       // Máscaras nas margens superior e inferior evitam vazamento de conteúdo fatiado fora da área útil
       pdf.setFillColor(r, g, b);

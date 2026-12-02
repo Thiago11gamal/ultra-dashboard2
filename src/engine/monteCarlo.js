@@ -397,7 +397,7 @@ export function simulateNormalDistribution(
         const safeImmunity = toFiniteNumber(s.immunityFactor, 1.0);
         return {
             ...s,
-            sd: safeSd * Math.max(0.80, safeImmunity)
+            sd: safeSd * Math.min(1, Math.max(0.80, safeImmunity))
         };
     });
 
@@ -727,7 +727,7 @@ export function simulateNormalDistribution(
 
     // Quando há notas de corte por disciplina (hasCutoffs) ou composição multivariada de matérias,
     // a CDF normal univariada ignora eliminações conjuntas e truncamentos heterogêneos.
-    const analyticalCap = hasCutoffs ? 0 : (subjectParams.length > 0 ? 0.25 : 0.9);
+    const analyticalCap = hasCutoffs || hasSubjOrGroupCutoffs ? 0 : (subjectParams.length > 0 ? 0.25 : 0.9);
     const analyticalWeight = Math.min(analyticalCap, Math.max(0, (1 - empiricalConfidence) * truncationPenalty * disagreementPenalty));
 
     const blendedProbability = (finiteAnalyticalProbability * analyticalWeight)

@@ -12,6 +12,7 @@ import { isSubjectMatch } from '../utils/normalization';
 import DueForecast from '../components/DueForecast';
 
 import ConfirmModal from '../components/ConfirmModal';
+import ModalPortal from '../components/ModalPortal';
 
 const EMPTY_ARRAY = Object.freeze([]);
 
@@ -303,7 +304,11 @@ export default function Flashcards() {
       showToast('Este deck não possui cartões para exportar.', 'warning');
       return;
     }
-    const escapeField = (v) => String(v || '').replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim();
+    const escapeField = (v) => {
+      const value = String(v ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+      const safeValue = /^[=+@-]/.test(value) ? "'" + value : value;
+      return safeValue.includes('"') ? '"' + safeValue.replace(/"/g, '""') + '"' : safeValue;
+    };
     const tsv = cards.map((c) => `${escapeField(c.front)}\t${escapeField(c.back)}`).join('\n');
     try {
       const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8;' });
@@ -652,7 +657,7 @@ export default function Flashcards() {
 
         {/* Create deck modal */}
         {showCreateDeck && (
-          <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4" onClick={() => setShowCreateDeck(false)}>
+          <ModalPortal label="Criar Novo Deck" className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 text-slate-200 p-4" onClose={() => setShowCreateDeck(false)}>
             <div className="premium-card w-full max-w-md p-6" onClick={e => e.stopPropagation()}>
               <h3 className="font-bold text-lg mb-4 leading-tight">Criar Novo Deck</h3>
               <div className="space-y-3">
@@ -713,7 +718,7 @@ export default function Flashcards() {
                 <button onClick={createDeck} className="tool-btn flex-1">Criar Deck</button>
               </div>
             </div>
-          </div>
+          </ModalPortal>
         )}
 
         {/* Decks grid */}
@@ -918,7 +923,7 @@ export default function Flashcards() {
 
         {/* STUDY MODAL */}
         {isStudying && currentStudyCard && (
-          <div className="fixed inset-0 z-[300] bg-[#05070f]/95 flex flex-col items-center justify-center p-4">
+          <ModalPortal label="Estudar flashcards" onClose={closeStudy} dismissOnBackdrop={false} className="fixed inset-0 z-[2000] bg-[#05070f]/95 text-slate-200 flex flex-col items-center justify-center p-4">
             <div className="w-full max-w-[680px]">
               {/* Top bar */}
               <div className="flex items-center justify-between mb-4 px-1 text-sm">
@@ -973,7 +978,7 @@ export default function Flashcards() {
                 </button>
               </div>
             </div>
-          </div>
+          </ModalPortal>
         )}
 
         {!selectedDeck && decks.length > 0 && (

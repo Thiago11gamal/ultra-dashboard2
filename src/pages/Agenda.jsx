@@ -11,6 +11,7 @@ import { isSubjectMatch, normalize } from '../utils/normalization';
 import { parseCoachTask, isSystemAlertTask } from '../utils/coachText';
 import { PageErrorBoundary } from '../components/ErrorBoundary';
 import ConfirmModal from '../components/ConfirmModal';
+import ModalPortal from '../components/ModalPortal';
 import { generateOptimalWeeklySchedule, rebalanceRemainingWeekSchedule } from '../engine/adaptive/allocationOptimizer';
 import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
 import { isSubjectAlreadyActiveInPomodoro } from '../utils/pomodoroHelpers';
@@ -701,7 +702,7 @@ export default function Agenda() {
 
         {/* Add modal */}
         {showAdd && (
-          <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-[200]" onClick={() => setShowAdd(false)}>
+          <ModalPortal label="Novo Bloco de Estudo" className="fixed inset-0 bg-black/70 text-slate-200 flex items-center justify-center p-4 z-[2000]" onClose={() => setShowAdd(false)}>
             <div className="premium-card w-full max-w-md p-6" onClick={e => e.stopPropagation()}>
               <h3 className="font-extrabold text-xl mb-1 leading-tight">Novo Bloco de Estudo</h3>
               <div className="text-xs text-teal-400 mb-4">{format(selectedDate, "dd 'de' MMMM yyyy", { locale: ptBR })}</div>
@@ -745,11 +746,11 @@ export default function Agenda() {
                 <button onClick={addEvent} className="tool-btn flex-1">Agendar Bloco</button>
               </div>
             </div>
-          </div>
+          </ModalPortal>
         )}
 
         {showAutoModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4" onClick={() => setShowAutoModal(false)}>
+          <ModalPortal label="Gerador de Grade Semanal Ótima" className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/75 text-slate-200 backdrop-blur-md p-4" onClose={() => setShowAutoModal(false)}>
             <div className="glass max-w-xl w-full p-6 rounded-3xl border border-indigo-400/25 shadow-2xl space-y-5 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -761,7 +762,7 @@ export default function Agenda() {
                     Combina alocação Markowitz + seu cronotipo circadiano + retenção FSRS + pré-requisitos
                   </p>
                 </div>
-                <button type="button" onClick={() => setShowAutoModal(false)} className="text-slate-400 hover:text-white text-sm font-bold px-2">✕</button>
+                <button type="button" aria-label="Fechar" onClick={() => setShowAutoModal(false)} className="text-slate-400 hover:text-white text-sm font-bold px-2">✕</button>
               </div>
 
               <div>
@@ -812,7 +813,7 @@ export default function Agenda() {
                 <button type="button" onClick={applyOptimalSchedule} className="tool-btn flex-1">Aplicar na Agenda</button>
               </div>
             </div>
-          </div>
+          </ModalPortal>
         )}
 
         <ConfirmModal

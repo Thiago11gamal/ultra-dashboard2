@@ -27,7 +27,7 @@
       ]
     },
     {
-      "source": "/(index.html|sw.js|manifest.webmanifest|registerSW.js)?",
+      "source": "/(index\\.html|sw\\.js|manifest\\.webmanifest|registerSW\\.js)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -47,7 +47,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|icons/|sw\\.js|workbox-|manifest\\.webmanifest|registerSW\\.js|vite\\.svg).*)",
+      "source": "/((?!api(?:/|$)|assets(?:/|$)|icons(?:/|$)|.*\\.[^/]+$).*)",
       "destination": "/index.html"
     }
   ]

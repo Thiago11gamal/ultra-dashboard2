@@ -86,6 +86,19 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
     expect(result.current.loading).toBe(false);
   });
 
+  it.each([{ emailVerified: false }, {}])('requires explicit email verification for owner privileges', async (verification) => {
+    const owner = { uid: 'owner-test', email: OWNER_ADMIN_EMAIL, getIdTokenResult: async () => ({ claims: {} }) };
+    const { result, rerender } = renderHook(({ user }) => useSubscription(user), {
+      initialProps: { user: { ...owner, emailVerified: true } },
+    });
+    expect(result.current.isPremium).toBe(true);
+    const user = { ...owner, ...verification };
+    expect(isAdminUser(user)).toBe(false);
+    rerender({ user });
+    expect(result.current.isPremium).toBe(false);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+  });
+
   it('unlocks all Coach feature flags including Control Center panels and N5 adaptive mode for admin', () => {
     const allKeys = Object.keys(DEFAULT_COACH_FEATURES);
     expect(allKeys.length).toBeGreaterThan(30);
@@ -132,12 +145,13 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
       process.env.GEMINI_API_KEY = 'test-gemini-key';
 
       let lastGeminiPayload = null;
+      let verification = { emailVerified: true };
       globalThis.fetch = vi.fn(async (url, init) => {
         if (String(url).includes('identitytoolkit.googleapis.com')) {
           return {
             ok: true,
             json: async () => ({
-              users: [{ localId: 'admin-uid-999', email: 'antunest040@gmail.com' }],
+              users: [{ localId: 'admin-uid-999', email: OWNER_ADMIN_EMAIL, ...verification }],
             }),
           };
         }
@@ -191,6 +205,22 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
 
       const promptText = lastGeminiPayload?.contents?.[0]?.parts?.[0]?.text || '';
       expect(promptText).toContain('"quantidade":40');
+      const request = {
+        method: 'POST', headers: { authorization: 'Bearer valid-admin-token' },
+        body: { materia: 'Direito', assunto: 'Constitucional', quantidade: 40 },
+      };
+      for (verification of [{ emailVerified: false }, {}]) {
+        const limited = createMockRes();
+        await generateQuestionsHandler(request, limited);
+        expect(limited.statusCode).toBe(200);
+        expect(lastGeminiPayload.contents[0].parts[0].text).toContain('"quantidade":20');
+      }
+      verification = { emailVerified: true, disabled: true };
+      lastGeminiPayload = null;
+      const disabled = createMockRes();
+      await generateQuestionsHandler(request, disabled);
+      expect(disabled.statusCode).toBe(403);
+      expect(lastGeminiPayload).toBeNull();
     } finally {
       Object.entries(prevEnv).forEach(([k, v]) => {
         if (v === undefined) delete process.env[k];
@@ -272,6 +302,7 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
     const verifiedAdmin = {
       uid: 'firebase-owner-uid',
       email: OWNER_ADMIN_EMAIL,
+      emailVerified: true,
       getIdTokenResult: async () => ({ claims: {} }),
     };
 

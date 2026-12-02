@@ -22,7 +22,7 @@ import { getCoachFeature } from '../utils/coachFeatures.js';
 import { getFlag } from '../utils/coachFeatureStore.js';
 import { hashString64 } from '../utils/coachSafe.js';
 
-const explanationCache = new Map();
+import { explanationCache } from '../utils/coachCaches.js';
 const CACHE_MAX_SIZE = 60;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 

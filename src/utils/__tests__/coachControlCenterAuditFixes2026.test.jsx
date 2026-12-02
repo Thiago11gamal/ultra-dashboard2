@@ -104,6 +104,7 @@ describe('Coach AI & Control Center — 22-Bug Audit Regression Suite', () => {
     const verifiedAdmin = {
       uid: 'admin-uid',
       email: OWNER_ADMIN_EMAIL,
+      emailVerified: true,
       getIdTokenResult: async () => ({ claims: {} }),
     };
 

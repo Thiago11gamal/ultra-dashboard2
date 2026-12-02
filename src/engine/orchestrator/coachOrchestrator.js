@@ -19,10 +19,9 @@ import {
   getSuggestedFocus,
   generateDailyGoals,
   getBestTask,
-  clearUrgencyCache,
-  clearTopicsCache,
-  clearMcCache,
 } from '../../utils/coachLogic.js';
+import { clearCoachCaches } from '../../utils/coachCaches.js';
+export { clearCoachCaches };
 import { readFlags } from '../../utils/coachFeatureStore.js';
 import { isValidFeatureKey } from '../../utils/coachFeatures.js';
 
@@ -98,34 +97,6 @@ async function loadOptionalModule(name, meta) {
     meta.errors.push({ module: name, message: err?.message || String(err) });
     return null;
   }
-}
-
-/**
- * Limpa caches principais do Coach.
- */
-export function clearCoachCaches() {
-  try {
-    clearUrgencyCache();
-  } catch {
-    // ignore
-  }
-  try {
-    clearTopicsCache();
-  } catch {
-    // ignore
-  }
-  try {
-    clearMcCache();
-  } catch {
-    // ignore
-  }
-  // FIX: limpar também cache de explicações LLM para evitar stale data
-  try {
-    explanationAgentMod.clearLLMExplanationCache?.();
-    if (typeof globalThis.__COACH_LLM_CACHE__?.clear === 'function') {
-      globalThis.__COACH_LLM_CACHE__.clear();
-    }
-  } catch { /* ignore */ }
 }
 
 /**

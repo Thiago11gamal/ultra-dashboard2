@@ -20,19 +20,16 @@ export function useSubscription(user) {
 
     const targetUid = user?.uid || null;
     const [subState, setSubState] = useState(() => ({
-        uid: isDevBypass ? targetUid : null,
-        isPremium: isDevBypass,
+        uid: null,
+        isPremium: false,
         loading: Boolean(!isDevBypass && targetUid && (db || hasTokenProvider)),
     }));
     const fallbackUnsubRef = useRef(null);
 
     useEffect(() => {
-        if (isDevBypass || isAdminEmail) {
-            const t = setTimeout(() => {
-                setSubState({ uid: targetUid, isPremium: true, loading: false });
-            }, 0);
-            return () => clearTimeout(t);
-        }
+        // Administrative access is derived from the current identity on every render.
+        // Keep the asynchronous billing state reserved for actual subscription checks.
+        if (isDevBypass || isAdminEmail) return;
 
         if (!targetUid) {
             const t = setTimeout(() => {

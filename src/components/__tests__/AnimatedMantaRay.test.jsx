@@ -162,7 +162,7 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
         expect(Math.abs(xAfterRetap - xBeforeRetap)).toBeLessThan(1);
     });
 
-    it('keeps swimming by default even under OS reduced-motion, and honors respectReducedMotion when enabled', () => {
+    it('honors OS reduced motion by default and allows an explicit animation override', () => {
         window.matchMedia = vi.fn().mockImplementation((query) => ({
             matches: query === '(prefers-reduced-motion: reduce)',
             media: query,
@@ -171,13 +171,13 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
         }));
 
         const { container: defaultContainer, unmount: unmountDefault } = render(
-            <AnimatedMantaRay ariaLabel="Arraia Padrão" />
+            <AnimatedMantaRay ariaLabel="Arraia Animada" respectReducedMotion={false} />
         );
         expect(defaultContainer.querySelector('path[data-manta-body="true"]')).toBeTruthy();
         expect(rafCallbacks.size).toBe(1);
         unmountDefault();
 
-        const { container } = render(<AnimatedMantaRay ariaLabel="Arraia Reduzida" respectReducedMotion />);
+        const { container } = render(<AnimatedMantaRay ariaLabel="Arraia Reduzida" />);
         const pathEl = container.querySelector('path[data-manta-body="true"]');
         expect(pathEl.getAttribute('d')).toBe(buildMantaPath(0, 0, 0, 0, true));
         expect(rafCallbacks.size).toBe(0);

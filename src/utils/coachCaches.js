@@ -5,6 +5,8 @@
  * Separated to avoid circular dependency between useAppStore -> store slices -> coachLogic -> useAppStore.
  */
 
+import { clearSimulationCache } from '../engine/simulationCache.js';
+
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
 
 // FIX: adicionar TTL aos caches. Antes: entradas viviam para sempre até clear(),
@@ -53,7 +55,19 @@ export function cacheSet(cache, maxSize, key, value) {
 export const _topicsCache = new Map();
 export const clearTopicsCache = () => _topicsCache.clear();
 
+export const adaptiveMcCache = new Map();
+export const explanationCache = new Map();
+export const clearMcCache = () => {
+  adaptiveMcCache.clear();
+  clearSimulationCache();
+};
+
 export const clearCoachCaches = () => {
   clearUrgencyCache();
   clearTopicsCache();
+  clearMcCache();
+  explanationCache.clear();
+  if (globalThis.__COACH_LLM_CACHE__ !== explanationCache) {
+    globalThis.__COACH_LLM_CACHE__?.clear?.();
+  }
 };

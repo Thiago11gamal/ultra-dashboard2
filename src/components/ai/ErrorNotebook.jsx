@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import ModalPortal from '../ModalPortal';
 import { AlertTriangle, BookOpen, Filter, RotateCcw, Sparkles, Clock, Plus, X } from 'lucide-react';
 import { getDateKey } from '../../utils/dateHelper';
 import { generateId } from '../../utils/idGenerator';
@@ -175,11 +176,11 @@ export default function ErrorNotebook({
   };
 
   const manualModalNode = showManualModal && typeof onAddManualError === 'function' ? (
-    <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4" onClick={() => setShowManualModal(false)}>
+    <ModalPortal label="Registrar Erro Manual (Prova / PDF)" className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/75 text-slate-200 backdrop-blur-sm p-4" onClose={() => setShowManualModal(false)}>
       <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-slate-900 p-6 space-y-4 shadow-2xl text-left" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h4 className="text-base font-black text-white">Registrar Erro Manual (Prova / PDF)</h4>
-          <button type="button" onClick={() => setShowManualModal(false)} className="text-slate-400 hover:text-white p-1">
+          <button type="button" aria-label="Fechar" onClick={() => setShowManualModal(false)} className="text-slate-400 hover:text-white p-1">
             <X size={16} />
           </button>
         </div>
@@ -279,7 +280,7 @@ export default function ErrorNotebook({
           </button>
         </div>
       </div>
-    </div>
+    </ModalPortal>
   ) : null;
 
   if (allErrors.length === 0) {
