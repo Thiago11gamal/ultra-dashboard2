@@ -36,6 +36,7 @@ const Sessions = lazyWithRetry(() => import('./pages/Sessions'), '/sessions');
 const Flashcards = lazyWithRetry(() => import('./pages/Flashcards'), '/flashcards');
 const Agenda = lazyWithRetry(() => import('./pages/Agenda'), '/agenda');
 const Paywall = lazyWithRetry(() => import('./components/Paywall'));
+const AdminEmailVerification = lazyWithRetry(() => import('./components/AdminEmailVerification'));
 
 import { useAuth } from './context/useAuth';
 import { useSubscription } from './hooks/useSubscription';
@@ -52,7 +53,7 @@ import useIdleLogout from './hooks/useIdleLogout';
 import { stopCleanup } from './hooks/useMonteCarloWorker';
 import { MAX_BACKUP_SIZE } from './config.js';
 import { removeCategoryTombstone } from './utils/tombstones';
-import { isAdminUser, syncAdminCoachFlags } from './utils/adminAccess';
+import { getConfiguredAdminEmails, normalizeAdminEmail, isAdminUser, syncAdminCoachFlags } from './utils/adminAccess';
 
 
 
@@ -511,7 +512,11 @@ function MainLayout() {
       ) : !isPremium ? (
         <div className="fixed inset-0 z-[99999] bg-[#0a0f1e] animate-fade-in">
           <Suspense fallback={null}>
-            <Paywall user={currentUser} onLogout={logout} />
+            {currentUser.emailVerified !== true && getConfiguredAdminEmails().includes(normalizeAdminEmail(currentUser.email)) ? (
+              <AdminEmailVerification key={currentUser.uid} user={currentUser} onLogout={logout} onVerified={() => window.location.reload()} />
+            ) : (
+              <Paywall user={currentUser} onLogout={logout} />
+            )}
           </Suspense>
         </div>
       ) : showWelcome ? (
