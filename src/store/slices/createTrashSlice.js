@@ -1,9 +1,11 @@
 import { generateId } from '../../utils/idGenerator.js';
 import { safeClone } from '../../utils/safeClone.js';
+import { manualDays, refreshDailySummaries, simuladoDay } from './simuladoLifecycle.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
-import { addCategoryTombstones, removeCategoryTombstone } from '../../utils/tombstones.js';
+import { addCategoryTombstones, removeCategoryTombstone, simuladoRecordKey } from '../../utils/tombstones.js';
 import { normalize } from '../../utils/normalization.js';
 import { reconcileContestCategoriesHistory, computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP } from '../../utils/simuladoReconciler.js';
+import { reconcileContestCalibration } from '../../utils/simuladoCalibration.js';
 import { getTaskXP } from '../../utils/gamification.js';
 import { clearCoachCaches } from '../../utils/coachCaches.js';
 import { INITIAL_DATA } from '../../data/initialData.js';
@@ -400,10 +402,25 @@ export const createTrashSlice = (set, get) => ({
             const restoredSims = safeClone(item.data?.simulados || []);
             const currentRows = Array.isArray(contest.simuladoRows) ? contest.simuladoRows : Object.values(contest.simuladoRows || {});
             const currentSims = Array.isArray(contest.simulados) ? contest.simulados : Object.values(contest.simulados || {});
-            const rowIds = new Set(currentRows.map(r => r?.id).filter(Boolean));
-            const simIds = new Set(currentSims.map(s => s?.id).filter(Boolean));
-            contest.simuladoRows = [...currentRows, ...restoredRows.filter(r => r && (!r.id || !rowIds.has(r.id)))];
-            contest.simulados = [...currentSims, ...restoredSims.filter(s => s && (!s.id || !simIds.has(s.id)))];
+            const rowIds = new Set(currentRows.map(simuladoRecordKey).filter(Boolean));
+            const simIds = new Set(currentSims.map(simuladoRecordKey).filter(Boolean));
+            const keys = new Set([...restoredRows, ...restoredSims, ...(item.data?.dailySummaries || [])].map(simuladoRecordKey));
+            const lastDelete = [...(contest.deletedSimuladoRowIds || []), ...(contest.deletedSimuladoIds || [])]
+                .reduce((ms, marker) => keys.has(marker.id) ? Math.max(ms, Date.parse(marker.deletedAt) || 0) : ms, Date.parse(item.deletedAt) || 0);
+            const restoredAt = new Date(Math.max(Date.now(), lastDelete + 1)).toISOString();
+            const stamp = record => ({...record, lastUpdated: restoredAt, updatedAt: restoredAt});
+            contest.simuladoRows = [...currentRows, ...restoredRows.filter(r => r && !rowIds.has(simuladoRecordKey(r))).map(stamp)];
+            const liveDays = new Set(currentSims.filter(s => s?.type === 'auto-analyzer').map(simuladoDay));
+            const toRestore = [...restoredSims, ...safeClone(item.data?.dailySummaries || [])].filter(s => {
+                if (!s || simIds.has(simuladoRecordKey(s))) return false;
+                if (s.type === 'auto-analyzer') {
+                    const day = simuladoDay(s);
+                    if (liveDays.has(day)) return false;
+                    liveDays.add(day);
+                }
+                return true;
+            });
+            contest.simulados = refreshDailySummaries([...currentSims, ...toRestore.map(stamp)], contest.simuladoRows, manualDays(restoredRows), contest, restoredAt);
             if (contest.categories) {
                 const reconciledCats = reconcileContestCategoriesHistory(
                     contest.categories,
@@ -429,7 +446,8 @@ export const createTrashSlice = (set, get) => ({
                     };
                 });
             }
-            contest.lastUpdated = new Date().toISOString();
+            contest.lastUpdated = restoredAt;
+            reconcileContestCalibration(contest, state.appState.mcEqualWeights);
         } else if (item.type === 'study_note') {
             const targetContestId = resolveOrRecreateContestForItem(state, item);
             const contest = state.appState.contests[targetContestId];
@@ -452,6 +470,7 @@ export const createTrashSlice = (set, get) => ({
         const removeIdx = state.appState.trash.findIndex(t => t.id === trashId);
         if (removeIdx !== -1) {
             state.appState.trash.splice(removeIdx, 1);
+            state.appState.dismissedTrashIds = [...new Set([...(state.appState.dismissedTrashIds || []), trashId])].slice(-500);
         }
         state.appState.version = (state.appState.version || 0) + 1;
         state.appState.lastUpdated = new Date().toISOString();
@@ -508,6 +527,7 @@ export const createTrashSlice = (set, get) => ({
                 state.appState.deletedContestIds = Array.from(map.values()).slice(-50);
             }
         }
+        state.appState.dismissedTrashIds = [...new Set([...(state.appState.dismissedTrashIds || []), ...Object.values(state.appState.trash || {}).map(t => t?.id).filter(Boolean)])].slice(-500);
         state.appState.trash = [];
         state.appState.version = (state.appState.version || 0) + 1;
         state.appState.lastUpdated = nowIso;

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { normalize, isSubjectMatch } from '../utils/normalization';
 import ConfirmModal from './ConfirmModal';
 import { useAppStore } from '../store/useAppStore';
+import { combinedPenaltyPerWrong } from '../utils/simuladoReconciler';
 
 import { BrainCircuit, Play, FileText, AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
 
@@ -19,7 +20,7 @@ const computeRowPercentage = (correct, total, blanks = 0, penaltyPerWrong = 0) =
 
 const withPctScore = (row, correct, total, penaltyPerWrong = 0) => {
     const blanks = Math.max(0, Number(row?.blanks) || 0);
-    const pct = computeRowPercentage(correct, total, blanks, penaltyPerWrong);
+    const pct = computeRowPercentage(correct, total, blanks, row?.penaltyPerWrong ?? penaltyPerWrong);
     const { scorePoints: _stalePoints, ...restRow } = row || {};
     return {
         ...restRow,
@@ -71,7 +72,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
     // ✅ NOVO: Resetta analysisData quando as rows mudam (novo simulado salvo)
     const rowsSignature = React.useMemo(
-      () => `${effectivePenalty}|` + rows.map((r) => `${r.id || ''}-${r.total || 0}-${r.correct || 0}-${r.blanks || 0}`).join('|'),
+      () => JSON.stringify(rows.map(r => [r.id, r.subject, r.topic, r.total, r.correct, r.blanks, r.penaltyPerWrong ?? effectivePenalty, r.difficulty])),
       [rows, effectivePenalty]
     );
 
@@ -354,8 +355,9 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         correct = Math.min(correct, total);
                     }
                     const blanks = total > 0 ? Math.min(Math.max(0, total - correct), Math.max(0, parseInt(row.blanks, 10) || 0)) : 0;
+                    const penalty = row.penaltyPerWrong ?? effectivePenalty;
                     const pct = (total > 0 && Number.isFinite(correct) && Number.isFinite(total))
-                      ? Math.round(computeRowPercentage(correct, total, blanks, effectivePenalty))
+                      ? Math.round(computeRowPercentage(correct, total, blanks, penalty))
                       : 0;
 
                     let status = 'ATENÇÃO';
@@ -376,6 +378,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         name: String(row.topic || ""),
                         correct,
                         total,
+                        penaltyPerWrong: penalty,
                         ...(blanks > 0 ? { blanks } : {}),
                         percentage: pct,
                         difficulty: Number(row.difficulty || 1.0),
@@ -394,7 +397,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                     d.topics.sort((a, b) => (a.percentage || 0) - (b.percentage || 0));
 
                     const discPct = d.totalQuestions > 0
-                      ? Math.round(computeRowPercentage(d.totalCorrect, d.totalQuestions, d.totalBlanks, effectivePenalty))
+                      ? Math.round(computeRowPercentage(d.totalCorrect, d.totalQuestions, d.totalBlanks, combinedPenaltyPerWrong(d.topics, effectivePenalty)))
                       : 0;
 
                     let overview = "";
@@ -429,7 +432,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                     totalC += rowC;
                     totalB += rowB;
                 });
-                const globalPct = totalQ > 0 ? Math.round(computeRowPercentage(totalC, totalQ, totalB, effectivePenalty)) : 0;
+                const globalPct = totalQ > 0 ? Math.round(computeRowPercentage(totalC, totalQ, totalB, combinedPenaltyPerWrong(validRows, effectivePenalty))) : 0;
                 const analyzedTopics = validRows.length;
                 const analyzedSubjects = new Set(validRows.map(r => String(r.subject || '').trim()).filter(Boolean)).size;
                 const rowCoverage = rows.length > 0 ? (analyzedTopics / rows.length) * 100 : 0;

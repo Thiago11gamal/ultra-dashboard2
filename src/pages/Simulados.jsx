@@ -7,7 +7,9 @@ import { useAppStore } from '../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '../hooks/useToast';
 import { normalize, isSubjectMatch } from '../utils/normalization';
-import { computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP, resolveCategoryScoreDomain } from '../utils/simuladoReconciler';
+import { combinedPenaltyPerWrong, computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP, getSimuladoRowTotal, isAISimuladoRow as isAiSimuladoRow, isRealSimuladoRow, resolveCategoryScoreDomain } from '../utils/simuladoReconciler';
+import { markReplacedManualRows } from '../store/slices/simuladoLifecycle.js';
+import { reconcileContestCalibration } from '../utils/simuladoCalibration';
 import { computeEffectiveScoreRatio } from '../utils/aiSaveHelper';
 import { getDateKey, normalizeDate } from '../utils/dateHelper';
 import { generateId } from '../utils/idGenerator';
@@ -62,12 +64,6 @@ const formatDateTime = (r) => {
 };
 
 const isErrorNotebookOnlyRow = (r) => r?.source === 'manual-error-notebook';
-
-const isAiSimuladoRow = (r) =>
-  !isErrorNotebookOnlyRow(r) && (
-    r?.source === 'ai-generated' ||
-    (Boolean(r?.batchId) && r?.source !== 'manual' && !String(r?.id || '').startsWith('manual'))
-  );
 
 const getSimuladoSource = (rows) => {
   if (!rows || rows.length === 0) return null;
@@ -298,7 +294,7 @@ export default function Simulados() {
     const rows = [];
     const savedManualRows = {};
     rawDayRows.forEach(r => {
-      if (!r.isAuto && r.source !== 'ai-generated') {
+      if (!isAiSimuladoRow(r)) {
         if (r.categoryId && r.topicId) {
           savedManualRows[`${r.categoryId}-${r.topicId}`] = r;
         }
@@ -322,7 +318,7 @@ export default function Simulados() {
           subject: cat.name,
           topic: 'nenhum'
         } : {
-          id: `manual-fallback-${cat.id}`, categoryId: cat.id, topicId: 'nenhum', subject: cat.name, topic: 'nenhum',
+          id: `manual-${targetDayKey}-fallback-${cat.id}`, categoryId: cat.id, topicId: 'nenhum', subject: cat.name, topic: 'nenhum',
           correct: 0, total: 0, isAuto: false, source: 'manual'
         });
       } else {
@@ -339,7 +335,7 @@ export default function Simulados() {
             subject: cat.name,
             topic: title
           } : {
-            id: `manual-${cat.id}-${task.id}`, categoryId: cat.id, topicId: task.id, subject: cat.name, topic: title,
+            id: `manual-${targetDayKey}-${cat.id}-${task.id}`, categoryId: cat.id, topicId: task.id, subject: cat.name, topic: title,
             correct: 0, total: 0, isAuto: false, source: 'manual'
           });
         });
@@ -354,7 +350,7 @@ export default function Simulados() {
 
     // 1. Filtra apenas rows com dados reais de simulado (ignora notas avulsas do Caderno de Erros)
     const answeredRows = simuladoRowsArray.filter(
-      (r) => r && typeof r === 'object' && r.valid !== false && r.validated !== false && !isErrorNotebookOnlyRow(r) && (parseInt(r.total, 10) > 0 || parseInt(r.correct, 10) > 0)
+      (r) => isRealSimuladoRow(r) && getSimuladoRowTotal(r) > 0
     );
     if (answeredRows.length === 0) return { rows: [], source: null, timestamp: null };
 
@@ -363,54 +359,14 @@ export default function Simulados() {
     const lastRef = sorted[0];
     if (!lastRef) return { rows: [], source: null, timestamp: null };
 
-    let resultRows = [];
-
-    // 3. Estratégia A: batchId (Simulado IA)
-    if (lastRef.batchId && lastRef.source !== 'manual') {
-      resultRows = simuladoRowsArray.filter((r) => r && !isErrorNotebookOnlyRow(r) && r.batchId === lastRef.batchId);
-      // ✅ FIX BUG-49: fallback se batchId não encontrar nada
-      if (resultRows.length === 0) {
-        console.warn(`[SimuladoFilter] batchId ${lastRef.batchId} não encontrou rows. Fallback para data.`);
-        // Cai para estratégia B
-      }
-    }
-
-    if (!lastRef.batchId || (lastRef.batchId && resultRows.length === 0) || lastRef.source === 'manual') {
-      // 4. Estratégia B: mesma data + mesma origem (manual)
-      const refDateKey = getDateKey(normalizeDate(
-        lastRef.date || lastRef.lastUpdated || lastRef.createdAt || new Date()
-      ));
-
-      // ✅ FIX BUG-36: cache de dateKey por row (evita N chamadas de normalizeDate)
-      const dateKeyCache = new WeakMap();
-      const getRowDateKey = (r) => {
-        if (!r || typeof r !== 'object') return null;
-        if (dateKeyCache.has(r)) return dateKeyCache.get(r);
-        const key = getDateKey(normalizeDate(r.date || r.createdAt));
-        dateKeyCache.set(r, key);
-        return key;
-      };
-
-      resultRows = simuladoRowsArray.filter((r) => {
-        if (!r || typeof r !== 'object' || isErrorNotebookOnlyRow(r)) return false;
-        // Para manual, queremos agrupar todos do dia excluindo linhas de IA
-        const isAi = isAiSimuladoRow(r);
-        const isManual = !isAi && (
-          r?.source === 'manual' ||
-          r?.isAuto === false ||
-          (r?.source == null && r?.isAuto == null && r?.id?.startsWith('manual'))
-        );
-        if (!isManual) return false;
-        return getRowDateKey(r) === refDateKey;
-      });
-
-      // ✅ FIX BUG-49: fallback final se nada encontrado
-      if (resultRows.length === 0) {
-        console.warn(`[SimuladoFilter] Data ${refDateKey} não encontrou rows manual.`);
-      }
-    }
-
-    const finalRows = resultRows.length > 0 ? resultRows : [lastRef];
+    const lastIsAI = Boolean(isAiSimuladoRow(lastRef));
+    const day = getDateKey(normalizeDate(lastRef.date || lastRef.createdAt));
+    const finalRows = answeredRows.filter(row => {
+      if (Boolean(isAiSimuladoRow(row)) !== lastIsAI) return false;
+      if (lastIsAI && lastRef.batchId) return row.batchId === lastRef.batchId;
+      if (lastIsAI && row.batchId) return false;
+      return row === lastRef || (day && getDateKey(normalizeDate(row.date || row.createdAt)) === day);
+    });
     return {
       rows: finalRows,
       source: getSimuladoSource(finalRows),
@@ -477,7 +433,7 @@ export default function Simulados() {
 
         const rowsToKeep = prevSimuladoRowsArray.filter((r) => {
           const isToday = getDateKey(normalizeDate(r?.date || r?.createdAt)) === todayKey;
-          const isManual = r && !r.isAuto && r.source !== 'ai-generated' && !isErrorNotebookOnlyRow(r);
+          const isManual = r && !isAiSimuladoRow(r) && !isErrorNotebookOnlyRow(r);
 
           if (isToday && isManual) {
             if (r?.id && submittedIds.has(r.id)) return false;
@@ -498,9 +454,10 @@ export default function Simulados() {
             const total = Math.max(0, Number(r.total) || 0);
             const correct = Math.max(0, Math.min(Number(r.correct) || 0, total));
             const blanks = total > 0 ? Math.min(Math.max(0, total - correct), Math.max(0, Number(r.blanks) || 0)) : 0;
+            const rowPenalty = Math.max(0, Number(r.penaltyPerWrong ?? contestPenalty) || 0);
             const effRow = computeEffectiveScoreRatio(correct, total, {
               blanks,
-              penaltyPerWrong: contestPenalty,
+              penaltyPerWrong: rowPenalty,
               minScore: 0,
               maxScore: 100,
             });
@@ -512,15 +469,15 @@ export default function Simulados() {
               Number.isFinite(Number(r.scorePoints)) &&
               r.scoreUnit !== 'pct' &&
               !r.isPercentage;
-            const { scorePoints: _stalePts, ...cleanRow } = r;
+            const { scorePoints: _stalePts, netPoints: _staleNet, ...cleanRow } = r;
             return {
-              ...cleanRow, id: r.id || generateId('row'), batchId: batchId,
+              ...cleanRow, id: r.id || generateId('row'), batchId: r.batchId || batchId,
               date: r.date || todayKey, createdAt: nowIso, lastUpdated: nowIso,
               validated: true, isAuto: false, source: 'manual',
               subject: String(r.subject || '').trim(), topic: String(r.topic || '').trim() || 'Geral',
               correct, total,
-              ...(effRow.blanks > 0 ? { blanks: effRow.blanks } : {}),
-              ...(effRow.penaltyApplied ? { netPoints: effRow.netPoints, penaltyPerWrong: contestPenalty } : {}),
+              blanks: effRow.blanks, penaltyPerWrong: rowPenalty,
+              ...(effRow.penaltyApplied ? { netPoints: effRow.netPoints } : {}),
               ...(hasExplicitPoints
                 ? { scorePoints: Number(r.scorePoints) }
                 : { score: pct, scorePct: pct, isPercentage: true, scoreUnit: 'pct' })
@@ -551,7 +508,6 @@ export default function Simulados() {
           const rawHistory = Array.isArray(cat.simuladoStats.history)
             ? cat.simuladoStats.history : Object.values(cat.simuladoStats.history || {});
           const history = rawHistory.filter(Boolean);
-          const todayHistoryEntries = history.filter((h) => getDateKey(normalizeDate(h?.date || h?.createdAt)) === todayKey);
           const historyWithoutToday = history.filter((h) => getDateKey(normalizeDate(h?.date || h?.createdAt)) !== todayKey);
 
           const todayRows = validatedRows.filter((r) => {
@@ -561,13 +517,7 @@ export default function Simulados() {
               isSubjectMatch(r?.subject, cat.name);
             return isToday && isSubject;
           });
-          const todayBatchIds = Array.from(new Set([
-            ...todayHistoryEntries.flatMap((h) => [
-              ...(h?.batchId ? [String(h.batchId)] : []),
-              ...(Array.isArray(h?.batchIds) ? h.batchIds.filter(Boolean).map(String) : [])
-            ]),
-            ...todayRows.map((r) => r?.batchId).filter(Boolean).map(String)
-          ]));
+          const todayBatchIds = [...new Set(todayRows.map(r => r.batchId).filter(Boolean))];
 
           const finalC = todayRows.reduce((sum, r) => sum + (Number(r.correct) || 0), 0);
           const finalQ = todayRows.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
@@ -576,7 +526,7 @@ export default function Simulados() {
           const finalTimedQuestoes = todayRows.reduce(
             (sum, r) => sum + (Number(r.timeSpent) > 0 ? Number(r.total) || 0 : 0), 0
           );
-          const contestPenalty = Math.max(0, Number(prev?.penaltyPerWrong) || 0);
+          const contestPenalty = combinedPenaltyPerWrong(todayRows, prev.penaltyPerWrong);
 
           const topicsMap = {};
           todayRows.forEach((r) => {
@@ -584,7 +534,7 @@ export default function Simulados() {
             const rowTaskId = r.taskId || r.topicId || null;
             if (!topicsMap[tName]) {
               topicsMap[tName] = {
-                correct: 0, total: 0, blanks: 0, difficulty: [], timeSpent: 0, timedQuestoes: 0,
+                correct: 0, total: 0, blanks: 0, rows: [], difficulty: [], timeSpent: 0, timedQuestoes: 0,
                 taskId: rowTaskId
               };
             } else if (!topicsMap[tName].taskId && rowTaskId) {
@@ -593,6 +543,7 @@ export default function Simulados() {
             const rTotal = Number(r.total) || 0;
             const rCorrect = Math.min(rTotal, Math.max(0, Number(r.correct) || 0));
             const rBlanks = Math.min(Math.max(0, rTotal - rCorrect), Math.max(0, Number(r.blanks) || 0));
+            topicsMap[tName].rows.push(r);
             topicsMap[tName].correct += rCorrect;
             topicsMap[tName].total += rTotal;
             topicsMap[tName].blanks += rBlanks;
@@ -603,16 +554,17 @@ export default function Simulados() {
           });
 
           const finalTopics = Object.entries(topicsMap).map(([name, td]) => {
+            const topicPenalty = combinedPenaltyPerWrong(td.rows, prev.penaltyPerWrong);
             const effTopic = computeEffectiveScoreRatio(td.correct, td.total, {
               blanks: td.blanks,
-              penaltyPerWrong: contestPenalty,
+              penaltyPerWrong: topicPenalty,
               minScore: 0,
               maxScore: 100,
             });
             return {
               name, taskId: td.taskId, correct: td.correct, total: td.total,
               ...(td.blanks > 0 ? { blanks: td.blanks } : {}),
-              ...(effTopic.penaltyApplied ? { penaltyPerWrong: contestPenalty } : {}),
+              penaltyPerWrong: topicPenalty,
               percentage: td.total > 0 ? Number((effTopic.ratio * 100).toFixed(2)) : 0,
               difficulty: td.difficulty.length > 0 ? td.difficulty.reduce((a, b) => a + b, 0) / td.difficulty.length : 1.0,
               timeSpent: td.timeSpent, timedQuestoes: td.timedQuestoes
@@ -697,7 +649,7 @@ export default function Simulados() {
         const contestMin = Math.min(rawContestMin, rawContestMax);
         const contestMax = Math.max(rawContestMin, rawContestMax);
         const contestRange = Math.max(1e-9, contestMax - contestMin);
-        const globalPenalty = Math.max(0, Number(prev?.penaltyPerWrong) || 0);
+        const globalPenalty = combinedPenaltyPerWrong(todayValidatedRows, prev.penaltyPerWrong);
         const globalEff = computeEffectiveScoreRatio(totalC, totalQ, {
           blanks: totalBlanks,
           penaltyPerWrong: globalPenalty,
@@ -710,13 +662,14 @@ export default function Simulados() {
 
         const existingSimuladosRaw = Array.isArray(prev.simulados) ? prev.simulados : Object.values(prev.simulados || {});
         let updatedSimulados = existingSimuladosRaw.filter(Boolean);
-        const alreadyAwardedToday = updatedSimulados.some(
-          s => s && s.type === 'auto-analyzer' && getDateKey(normalizeDate(s.date || s.createdAt)) === todayKey && s.xpAwarded
+        const dailyEvents = updatedSimulados.filter(
+          s => s.type === 'auto-analyzer' && getDateKey(normalizeDate(s.date || s.createdAt)) === todayKey
         );
+        const alreadyAwardedToday = dailyEvents.some(s => s.xpAwarded);
         if (totalQ > 0) {
           shouldAwardDailyXP = totalQForToast > 0 && !alreadyAwardedToday;
           const newSimuladoEvent = {
-            id: generateId('sim'), batchId, date: todayKey,
+            id: dailyEvents[0]?.id || generateId('sim'), batchId, date: todayKey,
             score: globalPoints,
             scorePoints: globalPoints,
             scorePct: globalPct,
@@ -734,7 +687,10 @@ export default function Simulados() {
             .sort((a, b) => getMs(a) - getMs(b)).slice(-DEFAULT_SIMULADO_HISTORY_CAP);
         }
 
-        return { ...prev, categories: newCategories, simuladoRows: validatedRows, simulados: updatedSimulados, lastUpdated: nowIso };
+        const next = { ...prev, categories: newCategories, simuladoRows: validatedRows, simulados: updatedSimulados, lastUpdated: nowIso };
+        markReplacedManualRows(next, prevSimuladoRowsArray, rowsToKeep, manualSubmittedRows, nowIso);
+        reconcileContestCalibration(next, useAppStore.getState().appState?.mcEqualWeights ?? true);
+        return next;
       });
 
       clearUrgencyCache();

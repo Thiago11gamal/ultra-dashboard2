@@ -8,6 +8,7 @@ import {
 import { useToast } from '../hooks/useToast';
 import { normalizeDate, getDateKey, formatDuration as globalFormatDuration } from '../utils/dateHelper';
 import ConfirmModal from './ConfirmModal';
+import { getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow, isRealSimuladoRow } from '../utils/simuladoReconciler';
 
 const formatDuration = (minutes) => {
     return globalFormatDuration((minutes || 0) / 60);
@@ -39,7 +40,15 @@ const StudyHistory = React.memo(function StudyHistory({
         [rawCategories]
     );
     const simuladoRows = useMemo(
-        () => (Array.isArray(rawSimuladoRows) ? rawSimuladoRows : Object.values(rawSimuladoRows || {})).filter(Boolean),
+        () => Object.values(rawSimuladoRows || {})
+            .filter(isRealSimuladoRow)
+            .map(row => ({
+                ...row,
+                subject: row.subject || row.categoryName || row.materia || row.disciplina,
+                total: getSimuladoRowTotal(row),
+                correct: getSimuladoRowCorrect(row),
+            }))
+            .filter(row => row.total > 0 && row.subject),
         [rawSimuladoRows]
     );
     const showToast = useToast();
@@ -423,12 +432,10 @@ const StudyHistory = React.memo(function StudyHistory({
                         {(() => {
                             // Agrupar simulados do histórico por batchId ou data
                             const groupedSimulados = Object.values(simuladoRows.reduce((acc, r) => {
-                                if (!r || r.source === 'manual-error-notebook' || (!r.date && !r.createdAt) || r.valid === false || r.validated === false) return acc;
-                                const hasData = parseInt(r.total, 10) > 0 || parseInt(r.correct, 10) > 0;
-                                if (!r.validated && !hasData) return acc;
+                                if (!r.date && !r.createdAt) return acc;
                                 const rDate = normalizeDate(r.date || r.createdAt);
                                 if (!rDate) return acc;
-                                const isAi = r.source === 'ai-generated' || (r.batchId && r.source !== 'manual' && !String(r.id || '').startsWith('manual'));
+                                const isAi = isAISimuladoRow(r);
                                 const key = (isAi && r.batchId) ? String(r.batchId) : (isAi ? `ai-${getDateKey(rDate)}` : `manual-${getDateKey(rDate)}`);
                                 if (!acc[key]) {
                                     acc[key] = { key, date: rDate, rows: [], isAi };
@@ -437,7 +444,7 @@ const StudyHistory = React.memo(function StudyHistory({
                                 }
                                 acc[key].rows.push(r);
                                 return acc;
-                            }, {})).sort((a, b) => b.date.getTime() - a.date.getTime());
+                            }, Object.create(null))).sort((a, b) => b.date.getTime() - a.date.getTime());
 
                             if (groupedSimulados.length === 0) {
                                 return (
@@ -462,13 +469,9 @@ const StudyHistory = React.memo(function StudyHistory({
                             const uniqueTopicStats = new Map();
 
                             groupedSimulados.forEach(group => {
-                                const valid = group.rows.filter(r => r && r.subject && (parseInt(r.total, 10) || 0) > 0);
-                                valid.forEach(r => {
-                                    const tot = Math.max(0, parseInt(r.total, 10) || 0);
-                                    const cor = Math.max(0, parseInt(r.correct, 10) || 0);
-                                    const safeC = Math.min(cor, tot);
-                                    totalGlobalQuestions += tot;
-                                    totalGlobalCorrect += safeC;
+                                group.rows.forEach(r => {
+                                    totalGlobalQuestions += r.total;
+                                    totalGlobalCorrect += r.correct;
 
                                     const topicLabel = String(r.topic || '').trim() || 'Geral';
                                     const tKey = `${r.subject}__${topicLabel}`;
@@ -476,8 +479,8 @@ const StudyHistory = React.memo(function StudyHistory({
                                         uniqueTopicStats.set(tKey, { correct: 0, total: 0 });
                                     }
                                     const current = uniqueTopicStats.get(tKey);
-                                    current.correct += safeC;
-                                    current.total += tot;
+                                    current.correct += r.correct;
+                                    current.total += r.total;
                                 });
                             });
 
@@ -575,16 +578,9 @@ const StudyHistory = React.memo(function StudyHistory({
                             };
 
                             // Função de processamento de simulado
-                            const processSimulado = (rows) => {
-                                const validRows = (Array.isArray(rows) ? rows : []).filter(
-                                    r => r && r.subject && (parseInt(r.total, 10) || 0) > 0
-                                );
-                                const totalQuestions = validRows.reduce((acc, r) => acc + Math.max(0, parseInt(r.total, 10) || 0), 0);
-                                const totalCorrect = validRows.reduce((acc, r) => {
-                                    const tot = Math.max(0, parseInt(r.total, 10) || 0);
-                                    const cor = Math.max(0, parseInt(r.correct, 10) || 0);
-                                    return acc + Math.min(cor, tot);
-                                }, 0);
+                            const processSimulado = (validRows) => {
+                                const totalQuestions = validRows.reduce((acc, r) => acc + r.total, 0);
+                                const totalCorrect = validRows.reduce((acc, r) => acc + r.correct, 0);
                                 const globalPct = totalQuestions > 0 ? Math.max(0, Math.min(100, Math.round((totalCorrect / totalQuestions) * 100))) : 0;
 
                                 const subjectMap = {};
@@ -594,8 +590,8 @@ const StudyHistory = React.memo(function StudyHistory({
                                     if (!subjectMap[subj]) {
                                         subjectMap[subj] = { name: subj, correct: 0, total: 0, topicMap: {} };
                                     }
-                                    const tot = Math.max(0, parseInt(row.total, 10) || 0);
-                                    const cor = Math.min(Math.max(0, parseInt(row.correct, 10) || 0), tot);
+                                    const tot = row.total;
+                                    const cor = row.correct;
                                     subjectMap[subj].correct += cor;
                                     subjectMap[subj].total += tot;
 

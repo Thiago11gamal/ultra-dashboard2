@@ -8,6 +8,8 @@ import {
 } from './index.js';
 import { getSafeScore, getSyntheticTotal, isPhantomZeroTimeAttempt } from '../utils/scoreHelper.js';
 import { getDateKey, normalizeDate } from '../utils/dateHelper.js';
+import { sanitizeWeightUnit, weightedSubjectScore } from '../utils/weightedSubjectScore.js';
+export { sanitizeWeightUnit };
 import {
     getConfidenceMultiplier,
     winsorizeSeries,
@@ -54,22 +56,6 @@ const clampCorrectToTotal = (correct, total) => {
 
 // FIX: parseInt truncava pesos decimais ("2.5" -> 2).
 // Agora aceita decimais e arredonda de forma previsível.
-export const sanitizeWeightUnit = (value) => {
-    if (typeof value === 'boolean') return value ? 1 : 0;
-    if (typeof value === 'string') {
-        const trimmed = value.trim();
-        if (trimmed === '') return 0;
-    }
-    let numeric = Number(value);
-
-    if (!Number.isFinite(numeric)) {
-        numeric = parseInt(String(value), 10);
-    }
-
-    if (Number.isNaN(numeric)) return 0;
-
-    return Math.max(0, Math.min(999, Math.round(numeric)));
-};
 
 export const getHistoryDate = (entry) => entry?.date || entry?.createdAt || null;
 
@@ -469,8 +455,7 @@ export function generateAnalyticsStats({
     const pooledBayesianSD = Math.sqrt(Math.max(0, pooledBayesianVar));
 
     const rawGlobalHistory = sortedDates.map(date => {
-        let pooledWeightedProp = 0;
-        let pooledWeightSum = 0;
+        const subjects = [];
 
         Object.keys(scoresByDate[date]).forEach(name => {
             const w = weightsByKey.get(name) ?? 0;
@@ -502,14 +487,13 @@ export function generateAnalyticsStats({
                     ? clamp(correct / total, 0, 1)
                     : clamp((Number(metrics.score) - catMinScore) / catDomain, 0, 1);
 
-                pooledWeightedProp += subProp * w;
-                pooledWeightSum += w;
+                subjects.push({ ratio: subProp, weight: w });
             }
         });
 
         return {
             date,
-            score: pooledWeightSum > 0 ? safeMinScore + (pooledWeightedProp / pooledWeightSum) * globalDomain : null
+            score: weightedSubjectScore(subjects, safeMinScore, safeMaxScore)
         };
     }).filter(item => item.score !== null && Number.isFinite(item.score) && item.score >= safeMinScore);
 

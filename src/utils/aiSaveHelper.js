@@ -1,7 +1,7 @@
 import { getDateKey, normalizeDate } from './dateHelper.js';
 import { generateId } from './idGenerator.js';
 import { normalize, isSubjectMatch } from './normalization.js';
-import { computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP, resolveCategoryScoreDomain } from './simuladoReconciler.js';
+import { combinedPenaltyPerWrong, computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP, resolveCategoryScoreDomain } from './simuladoReconciler.js';
 import { computeEffectiveScoreRatio, mergeQuestionResult, safeDomain } from './measurement.js';
 
 export { computeEffectiveScoreRatio };
@@ -30,7 +30,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
   const catResolved = matchedCat ? resolveCategoryScoreDomain(matchedCat, domain.max, domain.min) : null;
   const rowDomain = catResolved ? { min: catResolved.minScore, max: catResolved.maxScore, range: catResolved.range } : domain;
 
-  const penaltyPerWrong = Math.max(0, Number(draft.penaltyPerWrong ?? formData?.penaltyPerWrong) || 0);
+  const penaltyPerWrong = Math.max(0, Number(formData?.penaltyPerWrong ?? draft.penaltyPerWrong) || 0);
   const inferredBlanks = Number.isFinite(Number(formData?.blanks))
     ? Math.max(0, Number(formData.blanks))
     : (Array.isArray(formData?.questionTelemetry)
@@ -58,7 +58,8 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
     correct,
     total,
     ...(inferredBlanks > 0 ? { blanks: effectiveScore.blanks } : {}),
-    ...(effectiveScore.penaltyApplied ? { netPoints: effectiveScore.netPoints, penaltyPerWrong } : {}),
+    penaltyPerWrong,
+    ...(effectiveScore.penaltyApplied ? { netPoints: effectiveScore.netPoints } : {}),
     score: computedScore,
     scorePct: ratio * 100,
     scorePoints: rowDomain.min + ratio * rowDomain.range,
@@ -99,7 +100,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
           correct,
           total,
           blanks: effectiveScore.blanks,
-          penaltyPerWrong,
+          penaltyPerWrong: combinedPenaltyPerWrong([r, newRow]),
           timeSpentSecs,
           questionTelemetry: formData?.questionTelemetry,
           isDelta: true,
@@ -123,11 +124,22 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
         id: generateId('ai-sim'),
         batchId: assignedBatchId,
         date: todayKey,
+        createdAt: newRow.createdAt,
+        lastUpdated: newRow.createdAt,
+        minScore: rowDomain.min,
+        maxScore: rowDomain.max,
         scorePoints: rowDomain.min + ratio * rowDomain.range,
         scorePct: ratio * 100,
         score: rowDomain.min + ratio * rowDomain.range,
         total,
         correct,
+        blanks: effectiveScore.blanks,
+        wrong: effectiveScore.wrong,
+        penaltyPerWrong,
+        netPoints: effectiveScore.netPoints,
+        timeSpent: timeSpentSecs,
+        timedQuestoes: timeSpentSecs > 0 ? total : 0,
+        source: 'ai-generated',
         type: 'ai-simulado',
         subject: materia,
         categoryId,
@@ -142,12 +154,8 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
       }
   }
 
-  for (const cat of categoriesList) {
-    if (!cat) continue;
-    const idMatch = categoryId && cat.id === categoryId;
-    const nameMatch = !idMatch && isSubjectMatch(cat.name, materia);
-    
-    if (idMatch || nameMatch) {
+  if (matchedCat) {
+      const cat = matchedCat;
       const { maxScore: catMaxScore, minScore: catMinScore, range: catScoreRange } = resolveCategoryScoreDomain(
         cat,
         draft.maxScore,
@@ -174,7 +182,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
         correct,
         total,
         ...(effectiveScore.blanks > 0 ? { blanks: effectiveScore.blanks } : {}),
-        ...(topicEff.penaltyApplied ? { penaltyPerWrong } : {}),
+        penaltyPerWrong,
         percentage: total > 0 ? Number((topicEff.ratio * 100).toFixed(2)) : 0,
         taskId,
         timeSpent: timeSpentSecs,
@@ -196,7 +204,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
               const newTTotal = (Number(t.total) || 0) + total;
               const newTCorrect = (Number(t.correct) || 0) + correct;
               const newTBlanks = (Number(t.blanks) || 0) + effectiveScore.blanks;
-              const newTPenalty = Math.max(Number(t.penaltyPerWrong) || 0, penaltyPerWrong);
+              const newTPenalty = combinedPenaltyPerWrong([t, newTopicEntry]);
               const prevTWeight = (Number(t.difficulty) || 1.0) * (Number(t.total) || 0);
               const newTWeight = numericDifficulty * total;
               const mergedTEff = computeEffectiveScoreRatio(newTCorrect, newTTotal, {
@@ -209,7 +217,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
               t.correct = newTCorrect;
               t.total = newTTotal;
               if (newTBlanks > 0) t.blanks = newTBlanks;
-              if (mergedTEff.penaltyApplied) t.penaltyPerWrong = newTPenalty;
+              t.penaltyPerWrong = newTPenalty;
               t.percentage = newTTotal > 0 ? Number((mergedTEff.ratio * 100).toFixed(2)) : 0;
               t.difficulty = newTTotal > 0 ? (prevTWeight + newTWeight) / newTTotal : 1.0;
               t.timeSpent = (Number(t.timeSpent) || 0) + timeSpentSecs;
@@ -233,7 +241,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
         const dayTotal = prevTotal + total;
         const dayCorrect = prevCorrect + correct;
         const dayBlanks = (Number(existing.blanks) || 0) + effectiveScore.blanks;
-        const dayPenalty = Math.max(Number(existing.penaltyPerWrong) || 0, penaltyPerWrong);
+        const dayPenalty = combinedPenaltyPerWrong([{ ...existing, correct: prevCorrect }, newRow]);
         const dayTimeSpent = (Number(existing.timeSpent) || 0) + timeSpentSecs;
         const dayTimedQuestoes = (Number(existing.timedQuestoes) || 0) + (timeSpentSecs > 0 ? total : 0);
 
@@ -250,10 +258,9 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
         existing.correct = dayCorrect;
         existing.total = dayTotal;
         if (dayBlanks > 0) existing.blanks = dayBlanks;
-        if (dayEff.penaltyApplied) {
-          existing.penaltyPerWrong = dayPenalty;
-          existing.netPoints = dayEff.netPoints;
-        }
+        existing.penaltyPerWrong = dayPenalty;
+        if (dayEff.penaltyApplied) existing.netPoints = dayEff.netPoints;
+        else delete existing.netPoints;
         existing.isPercentage = false;
         existing.score = dayTotal > 0 ? Math.min(catMaxScore, Math.max(catMinScore, catMinScore + dayEff.ratio * catScoreRange)) : catMinScore;
         existing.difficulty = newDiff;
@@ -282,7 +289,8 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
           correct,
           total,
           ...(effectiveScore.blanks > 0 ? { blanks: effectiveScore.blanks } : {}),
-          ...(entryEff.penaltyApplied ? { penaltyPerWrong, netPoints: entryEff.netPoints } : {}),
+          penaltyPerWrong,
+          ...(entryEff.penaltyApplied ? { netPoints: entryEff.netPoints } : {}),
           isPercentage: false,
           timeSpent: timeSpentSecs,
           timedQuestoes: timeSpentSecs > 0 ? total : 0,
@@ -301,7 +309,6 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
         draft.minScore,
         { maxHistory: DEFAULT_SIMULADO_HISTORY_CAP }
       );
-    }
   }
 
   draft.lastUpdated = new Date().toISOString();

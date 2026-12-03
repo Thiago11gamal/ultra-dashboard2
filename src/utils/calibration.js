@@ -1,8 +1,7 @@
 import { kahanSum } from '../engine/math/kahan.js';
 import { logBeta } from '../engine/math/gaussian.js';
-import { getDateKey, normalizeDate } from './dateHelper.js';
-import { getSafeScore } from './scoreHelper.js';
-import { isSubjectMatch } from './normalization.js';
+import { getDateKey } from './dateHelper.js';
+export { backfillObservedFromSimulados } from './simuladoCalibration.js';
 import { generateId } from './idGenerator.js';
 
 const isStrictFiniteNum = (v) =>
@@ -188,14 +187,15 @@ export function recordPredictionEvent(prediction = {}) {
   const prob = clamp01(prediction.probability);
   const event = {
     id: prediction.id || generateId('calib'),
-    timestamp: Number.isFinite(Number(prediction.timestamp)) ? Number(prediction.timestamp) : Date.now(),
+    timestamp: isStrictFiniteNum(prediction.timestamp) ? Number(prediction.timestamp) : Date.now(),
     probability: prob,
-    probabilityRaw: Number.isFinite(Number(prediction.probabilityRaw)) ? clamp01(prediction.probabilityRaw) : prob,
-    observed: prediction.observed != null ? (prediction.observed ? 1 : 0) : null,
-    targetScore: Number.isFinite(Number(prediction.targetScore)) ? Number(prediction.targetScore) : null,
+    probabilityRaw: isStrictFiniteNum(prediction.probabilityRaw) ? clamp01(prediction.probabilityRaw) : prob,
+    observed: [true, 1, '1', 'true'].includes(prediction.observed) ? 1
+      : ([false, 0, '0', 'false'].includes(prediction.observed) ? 0 : null),
+    targetScore: isStrictFiniteNum(prediction.targetScore) ? Number(prediction.targetScore) : null,
     sims: Number(prediction.sims) || 5000,
     category: prediction.category || 'global',
-    effectiveN: Number.isFinite(Number(prediction.effectiveN)) ? Number(prediction.effectiveN) : null
+    effectiveN: isStrictFiniteNum(prediction.effectiveN) ? Number(prediction.effectiveN) : null
   };
   if (prediction.minBackfillDays !== undefined && prediction.minBackfillDays !== null && Number.isFinite(Number(prediction.minBackfillDays))) {
     event.minBackfillDays = Math.max(0, Number(prediction.minBackfillDays));
@@ -238,98 +238,6 @@ export function computeCalibrationSummary(events = [], options = {}) {
   };
 }
 
-export function backfillObservedFromSimulados(calibrationEvents = [], simuladoRows = [], categories = [], maxScore = 100, minScore = 0) {
-  if (!Array.isArray(calibrationEvents)) return [];
-  if (!Array.isArray(simuladoRows) || simuladoRows.length === 0) return calibrationEvents;
-  const timed = simuladoRows
-    .map(row => {
-      if (!row || row.valid === false || row.validated === false || row.source === 'manual-error-notebook') return null;
-      // Priorizar createdAt se disponível para timestamp exato; fallback para date
-      const parsed = normalizeDate(row?.createdAt || row?.timestamp || row?.date);
-      return { row, ts: parsed ? parsed.getTime() : NaN };
-    })
-    .filter(x => x && Number.isFinite(x.ts))
-    .sort((a, b) => a.ts - b.ts);
-  if (timed.length === 0) return calibrationEvents;
-  return calibrationEvents.map(ev => {
-    if (!ev || ev.observed != null || !ev.category) return ev;
-    if (ev.targetScore == null || !Number.isFinite(Number(ev.timestamp))) return ev;
-    const minHorizonMs = isStrictFiniteNum(ev.minBackfillDays)
-      ? Number(ev.minBackfillDays) * 86400000
-      : 0;
-    const target = isStrictFiniteNum(ev.stepTargetScore)
-      ? Number(ev.stepTargetScore)
-      : (isStrictFiniteNum(ev.targetScore) ? Number(ev.targetScore) : 70);
-    // ✅ LOTE-03 FIX (C6): eventos com category 'global' NUNCA casavam porque
-    // simuladoRows são registros POR MATÉRIA — o loop de aprendizagem global
-    // estava morto (observed ficava null para sempre).
-    let score = null;
-    let observedAt = null;
-    if (String(ev.category).toLowerCase() === 'global') {
-      // FIX-I05: agregar eventos do mesmo ciclo/fim-de-semana sem cruzar meses futuros.
-      const horizonUpperMs = Number.isFinite(Number(ev.maxBackfillDays))
-        ? Number(ev.maxBackfillDays) * 86400000
-        : (3 * 86400000);
-      const candidates = timed.filter(x => x.ts >= Number(ev.timestamp) + minHorizonMs);
-      if (candidates.length > 0) {
-        const windowEndTs = candidates[0].ts + horizonUpperMs;
-        const boundedCandidates = candidates.filter(x => x.ts <= windowEndTs);
-        // Coletar dias distintos dentro da janela do primeiro simulado encontrado
-        const dayKeys = [...new Set(boundedCandidates.map(x => getDateKey(x.row.date || x.row.createdAt)).filter(Boolean))];
-        if (dayKeys.length === 0) return { ...ev, backfilled: false };
-        const allDays = boundedCandidates.filter(x => {
-          const key = getDateKey(x.row.date || x.row.createdAt);
-          return key !== null && dayKeys.includes(key);
-        });
-        const safeGlobalMin = Number.isFinite(Number(minScore)) ? Number(minScore) : 0;
-        const safeGlobalMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > safeGlobalMin ? Number(maxScore) : Math.max(safeGlobalMin + 1, 100);
-        const globalRange = Math.max(1e-9, safeGlobalMax - safeGlobalMin);
-
-        let sumScore = 0;
-        let sumWeight = 0;
-        allDays.forEach(x => {
-          const rowSubj = x.row.subject || x.row.categoryName || x.row.materia || x.row.disciplina;
-          const catMeta = Array.isArray(categories) && rowSubj
-            ? categories.find(c => isSubjectMatch(rowSubj, c?.name || c?.id || c?.subject || c?.categoryName))
-            : null;
-          const catMin = catMeta?.minScore != null && Number.isFinite(Number(catMeta.minScore)) ? Number(catMeta.minScore) : safeGlobalMin;
-          const catMax = catMeta?.maxScore != null && Number.isFinite(Number(catMeta.maxScore)) && Number(catMeta.maxScore) > catMin ? Number(catMeta.maxScore) : safeGlobalMax;
-          const rawScore = getSafeScore(x.row, catMax, catMin);
-          if (!Number.isFinite(rawScore)) return;
-          const catRange = Math.max(1e-9, catMax - catMin);
-          const s = (catMin === safeGlobalMin && catMax === safeGlobalMax)
-            ? rawScore
-            : safeGlobalMin + Math.max(0, Math.min(1, (rawScore - catMin) / catRange)) * globalRange;
-          const w = Math.max(1, Number(x.row.total ?? x.row.questoes ?? x.row.totalQuestoes) || 1);
-          sumScore += s * w;
-          sumWeight += w;
-        });
-        if (sumWeight > 0) {
-          score = sumScore / sumWeight;
-          observedAt = candidates[0].ts;
-        }
-      }
-    } else {
-      const hit = timed.find(x =>
-        x.ts >= Number(ev.timestamp) + minHorizonMs &&
-        isSubjectMatch(ev.category, x.row.subject || x.row.categoryName || x.row.materia || x.row.disciplina)
-      );
-      if (hit) {
-        const catMeta = Array.isArray(categories)
-          ? categories.find(c => isSubjectMatch(ev.category, c?.name || c?.id || c?.subject || c?.categoryName))
-          : null;
-        const hasCatMax = catMeta?.maxScore !== null && catMeta?.maxScore !== undefined && typeof catMeta?.maxScore !== 'boolean' && String(catMeta?.maxScore).trim() !== '' && Number.isFinite(Number(catMeta?.maxScore));
-        const hasCatMin = catMeta?.minScore !== null && catMeta?.minScore !== undefined && typeof catMeta?.minScore !== 'boolean' && String(catMeta?.minScore).trim() !== '' && Number.isFinite(Number(catMeta?.minScore));
-        const catMin = hasCatMin ? Number(catMeta.minScore) : minScore;
-        const catMax = hasCatMax && Number(catMeta.maxScore) > catMin ? Number(catMeta.maxScore) : maxScore;
-        score = getSafeScore(hit.row, catMax, catMin);
-        observedAt = hit.ts;
-      }
-    }
-    if (score === null || !Number.isFinite(score)) return { ...ev, backfilled: false };
-    return { ...ev, observed: score >= target ? 1 : 0, observedScore: score, backfilled: true, observedAt };
-  });
-}
 
 // FIX F1: baseline posterior que aprende (fallback avgBrier + pesos corretos)
 export function computeRollingCalibrationParams(history = [], cfg = {}) {

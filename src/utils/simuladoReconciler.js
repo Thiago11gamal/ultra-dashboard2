@@ -20,6 +20,13 @@ export function getSimuladoRowTotal(row) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
+export function isAISimuladoRow(row) {
+  if (!row || row.source === 'manual-error-notebook' || row.source === 'manual') return false;
+  if (row.source === 'ai-generated' || row.type === 'ai-simulado') return true;
+  if (row.type === 'auto-analyzer' || String(row.id || '').startsWith('manual')) return false;
+  return Boolean(row.batchId || row.isAuto === true);
+}
+
 export function getSimuladoRowCorrect(row) {
   const total = getSimuladoRowTotal(row);
   const raw = Number(row?.correct ?? row?.acertos ?? row?.correctCount);
@@ -27,11 +34,28 @@ export function getSimuladoRowCorrect(row) {
   return total > 0 ? Math.min(safe, total) : safe;
 }
 
+// Preserve the sum of points deducted: combined rate × total wrong answers
+// must equal the deductions of the individual marking schemes.
+export function combinedPenaltyPerWrong(rows, fallback = 0) {
+  let wrongCount = 0;
+  let deduction = 0;
+  let highestRate = 0;
+  for (const row of rows) {
+    const total = getSimuladoRowTotal(row);
+    const wrong = Math.max(0, total - getSimuladoRowCorrect(row) - Math.max(0, Number(row?.blanks) || 0));
+    const rate = Math.max(0, Number(row?.penaltyPerWrong ?? fallback) || 0);
+    deduction += wrong * rate;
+    wrongCount += wrong;
+    highestRate = Math.max(highestRate, rate);
+  }
+  return wrongCount ? deduction / wrongCount : highestRate;
+}
+
 /**
  * Reconcilia tópicos de um mesmo dia entre histórico agregado e simuladoRows
  * sem somar entradas duplicadas do mesmo tópico no mesmo dia.
  */
-export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
+export function reconcileDayTopics(oldTopics = [], incomingTopics = [], fallbackPenalty = 0) {
   const safeOld = Array.isArray(oldTopics)
     ? oldTopics
     : Object.values(oldTopics || {});
@@ -67,7 +91,7 @@ export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
     const incTotal = Math.max(0, Number(topic?.total) || 0);
     const incCorrect = Math.min(incTotal, Math.max(0, Number(topic?.correct) || 0));
     const incBlanks = Math.min(Math.max(0, incTotal - incCorrect), Math.max(0, Number(topic?.blanks) || 0));
-    const incPenalty = Math.max(0, Number(topic?.penaltyPerWrong) || 0);
+    const incPenalty = Math.max(0, Number(topic?.penaltyPerWrong ?? fallbackPenalty) || 0);
     const incTime = Math.max(0, Number(topic?.timeSpent) || 0);
     const incTimedQ = incTime > 0
       ? (Number(topic?.timedQuestoes) > 0 ? Math.max(0, Number(topic.timedQuestoes)) : incTotal)
@@ -78,10 +102,10 @@ export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
       prev._diffWeightSum += incDiff * w;
       prev._diffWeightTotal += w;
     }
+    prev.penaltyPerWrong = combinedPenaltyPerWrong([prev, { correct: incCorrect, total: incTotal, blanks: incBlanks, penaltyPerWrong: incPenalty }]);
     prev.correct += incCorrect;
     prev.total += incTotal;
     prev.blanks += incBlanks;
-    prev.penaltyPerWrong = Math.max(prev.penaltyPerWrong || 0, incPenalty);
     prev.timeSpent += incTime;
     prev.timedQuestoes += incTimedQ;
     prev._rowCount += 1;
@@ -105,7 +129,7 @@ export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
     const curTotal = Math.max(0, Number(topic?.total) || 0);
     const curCorrect = Math.min(curTotal, Math.max(0, Number(topic?.correct) || 0));
     const curBlanks = Math.min(Math.max(0, curTotal - curCorrect), Math.max(0, Number(topic?.blanks) || 0));
-    const curPenalty = Math.max(0, Number(topic?.penaltyPerWrong) || 0);
+    const curPenalty = Math.max(0, Number(topic?.penaltyPerWrong ?? fallbackPenalty) || 0);
     const curTaskId = topic?.taskId ?? topic?.topicId ?? null;
     const curTime = Math.max(0, Number(topic?.timeSpent) || 0);
     const curTimedQ = curTime > 0
@@ -124,7 +148,7 @@ export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
         correct: curCorrect,
         total: curTotal,
         ...(curBlanks > 0 ? { blanks: curBlanks } : {}),
-        ...(curPenalty > 0 ? { penaltyPerWrong: curPenalty } : {}),
+        penaltyPerWrong: curPenalty,
         ...(curTime > 0 ? { timeSpent: curTime, timedQuestoes: curTimedQ } : {}),
         ...(Number.isFinite(curDiff) && curDiff > 0 ? { difficulty: Number(curDiff.toFixed(2)) } : {}),
         ...(curPct !== undefined ? { percentage: curPct } : {}),
@@ -149,7 +173,7 @@ export function reconcileDayTopics(oldTopics = [], incomingTopics = []) {
       correct: inc.correct,
       total: inc.total,
       ...(inc.blanks > 0 ? { blanks: inc.blanks } : {}),
-      ...(inc.penaltyPerWrong > 0 ? { penaltyPerWrong: inc.penaltyPerWrong } : {}),
+      penaltyPerWrong: inc.penaltyPerWrong,
       ...(inc.timeSpent > 0 ? { timeSpent: inc.timeSpent, timedQuestoes: inc.timedQuestoes } : {}),
       ...(incDiff !== undefined ? { difficulty: incDiff } : {}),
       ...(incPct !== undefined ? { percentage: incPct } : {}),
@@ -223,20 +247,19 @@ export function computeCategorySimuladoStats(
     ? Number(options.maxHistory)
     : 0;
   const finalHistory = maxHistory > 0 ? sorted.slice(-maxHistory) : sorted;
+  const usableHistory = finalHistory.filter(entry => isUsableSimEntry(entry, maxScore, minScore));
 
   const weight = Number(category?.weight) > 0 ? Number(category.weight) : 10;
-  const statsResult = finalHistory.length > 0
-    ? computeCategoryStats(finalHistory, weight, 60, maxScore, minScore)
+  const statsResult = usableHistory.length > 0
+    ? computeCategoryStats(usableHistory, weight, 60, maxScore, minScore)
     : null;
 
   let scoreSum = 0;
   let scoreCount = 0;
   let questionWeightedScoreSum = 0;
   let questionWeight = 0;
-  finalHistory.forEach((entry) => {
-    if (!entry || entry.valid === false || entry.validated === false) return;
+  usableHistory.forEach((entry) => {
     const score = getSafeScore(entry, maxScore, minScore);
-    if (!Number.isFinite(score)) return;
 
     scoreSum += score;
     scoreCount += 1;
@@ -255,20 +278,8 @@ export function computeCategorySimuladoStats(
     ? Number((questionWeightedScoreSum / questionWeight).toFixed(2))
     : minScore;
 
-  const lastEntry = finalHistory.length > 0 ? finalHistory[finalHistory.length - 1] : null;
-  const lastScoreRaw = lastEntry ? getSafeScore(lastEntry, maxScore, minScore) : NaN;
-  let lastAttempt = minScore;
-  if (Number.isFinite(lastScoreRaw)) {
-    lastAttempt = Number(lastScoreRaw.toFixed(2));
-  } else if (lastEntry) {
-    const lTot = getSimuladoRowTotal(lastEntry);
-    const lCor = getSimuladoRowCorrect(lastEntry);
-    if (lTot > 0) {
-      lastAttempt = Number((minScore + (lCor / lTot) * range).toFixed(2));
-    } else if (lastEntry.score != null && Number.isFinite(Number(lastEntry.score))) {
-      lastAttempt = Number(Number(lastEntry.score).toFixed(2));
-    }
-  }
+  const lastEntry = usableHistory.at(-1);
+  const lastAttempt = lastEntry ? Number(getSafeScore(lastEntry, maxScore, minScore).toFixed(2)) : minScore;
 
   return {
     ...(category?.simuladoStats && typeof category.simuladoStats === 'object' ? category.simuladoStats : {}),
@@ -343,7 +354,7 @@ export function reconcileContestCategoriesHistory(
       const rowTotal = getSimuladoRowTotal(r);
       const rowCorrect = getSimuladoRowCorrect(r);
       const rowBlanks = Math.min(Math.max(0, rowTotal - rowCorrect), Math.max(0, Number(r.blanks) || 0));
-      const rowPenalty = Math.max(0, Number(r.penaltyPerWrong) || 0);
+      const rowPenalty = Math.max(0, Number(r.penaltyPerWrong ?? contestPenalty) || 0);
       const rowTime = Math.max(0, Number(r.timeSpent) || 0);
       const rowTimedQ = rowTime > 0
         ? (Number(r.timedQuestoes) > 0 ? Math.max(0, Number(r.timedQuestoes)) : rowTotal)
@@ -363,7 +374,7 @@ export function reconcileContestCategoriesHistory(
         correct: rowCorrect,
         total: rowTotal,
         ...(rowBlanks > 0 ? { blanks: rowBlanks } : {}),
-        ...(rowPenalty > 0 ? { penaltyPerWrong: rowPenalty } : {}),
+        penaltyPerWrong: rowPenalty,
         ...(rowTime > 0 ? { timeSpent: rowTime, timedQuestoes: rowTimedQ } : {}),
         ...(Number.isFinite(rowDiff) && rowDiff > 0 ? { difficulty: rowDiff } : {}),
         score: r.score,
@@ -385,7 +396,7 @@ export function reconcileContestCategoriesHistory(
 
     const mergedHistoryMap = {};
     existingHistory.forEach((h) => {
-      if (!h || h.valid === false || h.validated === false) return;
+      if (!isRealSimuladoRow(h) || isPhantomZeroTimeAttempt(h, getSafeScore(h, catMax, catMin))) return;
       const dateKey = safeDateKey(h?.date || h?.createdAt);
       if (!dateKey) return;
       const existingBatches = Array.from(new Set([
@@ -393,7 +404,7 @@ export function reconcileContestCategoriesHistory(
         ...(Array.isArray(h.batchIds) ? h.batchIds.filter(Boolean).map(String) : [])
       ]));
       const hBlanks = Math.max(0, Number(h.blanks) || 0);
-      const hPenalty = Math.max(0, Number(h.penaltyPerWrong) || 0);
+      const hPenalty = Math.max(0, Number(h.penaltyPerWrong ?? contestPenalty) || 0);
       const hTopics = Array.isArray(h.topics) ? h.topics : Object.values(h.topics || {});
       const hTotal = Math.max(0, Number(h.total) || 0);
       const rawHCorr = h.correct;
@@ -419,7 +430,7 @@ export function reconcileContestCategoriesHistory(
           correct: h.correct,
           total: h.total,
           ...(hBlanks > 0 ? { blanks: hBlanks } : {}),
-          ...(hPenalty > 0 ? { penaltyPerWrong: hPenalty } : {}),
+          penaltyPerWrong: hPenalty,
           ...(h.netPoints !== undefined ? { netPoints: h.netPoints } : {}),
           ...(hTime > 0 ? { timeSpent: hTime, timedQuestoes: hTimedQ } : {}),
           ...(Number.isFinite(hDiff) && hDiff > 0 ? { difficulty: hDiff } : {}),
@@ -458,14 +469,20 @@ export function reconcileContestCategoriesHistory(
         const combTot = prevTot + effHTot;
         const combCorr = prevCorr + effHCorr;
         const combBlanks = (Math.max(0, Number(prev.blanks) || 0)) + hBlanks;
-        const combPenalty = Math.max(Number(prev.penaltyPerWrong) || 0, hPenalty, contestPenalty);
+        const combPenalty = combinedPenaltyPerWrong([
+          { ...prev, total: prevTot, correct: prevCorr },
+          { ...h, total: effHTot, correct: effHCorr, penaltyPerWrong: hPenalty }
+        ]);
         const combTime = (Math.max(0, Number(prev.timeSpent) || 0)) + hTime;
         const combTimedQ = (Math.max(0, Number(prev.timedQuestoes) || 0)) + hTimedQ;
         if (combTime > 0) {
           prev.timeSpent = combTime;
           prev.timedQuestoes = combTimedQ;
         }
-        prev.topics = reconcileDayTopics(prev.topics, hTopics);
+        // These are separate attempts; identical topics contribute in both.
+        prev.topics = reconcileDayTopics([], [...prev.topics, ...hTopics.map(t =>
+          t && typeof t === 'object' ? { ...t, penaltyPerWrong: t.penaltyPerWrong ?? hPenalty } : t
+        )], prev.penaltyPerWrong);
         if (combTot > 0) {
           const eff = computeEffectiveScoreRatio(combCorr, combTot, {
             blanks: combBlanks,
@@ -507,9 +524,8 @@ export function reconcileContestCategoriesHistory(
       const totalC = topics.reduce((s, t) => s + t.correct, 0);
       const totalQ = topics.reduce((s, t) => s + t.total, 0);
       const totalBlanks = topics.reduce((s, t) => s + (Number(t.blanks) || 0), 0);
-      const topicMaxPenalty = topics.reduce((m, t) => Math.max(m, Number(t.penaltyPerWrong) || 0), 0);
       const scoredTopics = topics.filter(t => t.score != null && String(t.score).trim() !== '' && Number.isFinite(Number(t.score)));
-      const basePenalty = Math.max(contestPenalty, topicMaxPenalty);
+      const basePenalty = combinedPenaltyPerWrong(topics, contestPenalty);
       const baseEff = computeEffectiveScoreRatio(totalC, totalQ, {
         blanks: totalBlanks,
         penaltyPerWrong: basePenalty,
@@ -548,8 +564,7 @@ export function reconcileContestCategoriesHistory(
       const prevEntryTotal = Math.max(0, Number(entry.total) || 0);
       const prevEntryCorrect = Math.max(0, Number(entry.correct) || 0);
       const prevEntryBlanks = Math.max(0, Number(entry.blanks) || 0);
-      const prevEntryPenalty = Math.max(0, Number(entry.penaltyPerWrong) || 0);
-      entry.topics = reconcileDayTopics(entry.topics, topics);
+      entry.topics = reconcileDayTopics(entry.topics, topics, entry.penaltyPerWrong ?? contestPenalty);
       const nextTimeSpent = Math.max(Number(entry.timeSpent) || 0, dayMeta.timeSpent || 0);
       const nextTimedQuestoes = Math.max(Number(entry.timedQuestoes) || 0, dayMeta.timedQuestoes || 0);
       if (nextTimeSpent > 0) {
@@ -563,11 +578,7 @@ export function reconcileContestCategoriesHistory(
       const combinedQ = entry.topics.reduce((s, t) => s + (Number(t.total) || 0), 0);
       const combinedTopicBlanks = entry.topics.reduce((s, t) => s + (Number(t.blanks) || 0), 0);
       const combinedBlanks = Math.max(combinedTopicBlanks, totalBlanks, prevEntryBlanks);
-      const effectivePenalty = Math.max(
-        basePenalty,
-        prevEntryPenalty,
-        entry.topics.reduce((m, t) => Math.max(m, Number(t.penaltyPerWrong) || 0), 0)
-      );
+      const effectivePenalty = combinedPenaltyPerWrong(entry.topics, contestPenalty);
 
       if (combinedQ > 0 && combinedQ >= prevEntryTotal) {
         const eff = computeEffectiveScoreRatio(combinedC, combinedQ, {
@@ -582,6 +593,9 @@ export function reconcileContestCategoriesHistory(
         if (eff.penaltyApplied) {
           entry.netPoints = eff.netPoints;
           entry.penaltyPerWrong = effectivePenalty;
+        } else {
+          delete entry.netPoints;
+          entry.penaltyPerWrong = 0;
         }
         entry.score = catMin + eff.ratio * catRange;
         entry.isPercentage = false;
@@ -720,8 +734,13 @@ export function computeCategorySimCounts(categories = [], rawSimulados = [], raw
           unbatchedHistoryDates.add(dStr);
         }
       }
-      const dKey = h.batchId ? `b_${h.batchId}` : (h.id ? `id_${h.id}` : `hist_${dStr || 'nodate'}_${idx}`);
-      catAttempts.add(dKey);
+      if (hasBatchMeta) {
+        for (const bid of [h.batchId, ...(Array.isArray(h.batchIds) ? h.batchIds : [])]) {
+          if (bid) catAttempts.add(`b_${bid}`);
+        }
+      } else {
+        catAttempts.add(h.id ? `id_${h.id}` : `hist_${dStr || 'nodate'}_${idx}`);
+      }
     });
 
     const groupedRows = [];

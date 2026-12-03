@@ -8,6 +8,7 @@ import { getSafeScore, getSyntheticTotal, formatValue, extractTopicsTotals, reso
 import { ratioToPoints, pointsToRatio } from '../../../utils/scoreHelper.conversions';
 import { filterHistoryByTimeWindow } from '../../../hooks/useSubjectAggData';
 import { isSubjectMatch } from '../../../utils/normalization';
+import { isRealSimuladoRow } from '../../../utils/simuladoReconciler';
 import { Target, TrendingUp, TrendingDown, Minus, Scale } from 'lucide-react';
 import { BenchmarkStrip } from '../../ui/BenchmarkStrip';
 
@@ -162,7 +163,7 @@ export const TodayVsGeneralChart = React.memo(function TodayVsGeneralChart({
             const catMin = hasValidNumber(focusCategory?.minScore)
                 ? Math.min(Number(focusCategory.minScore), catMax)
                 : (safeMin < catMax ? safeMin : 0);
-            const history = filterHistoryByTimeWindow(focusCategory.simuladoStats?.history || [], timeWindow);
+            const history = filterHistoryByTimeWindow(Object.values(focusCategory.simuladoStats?.history || {}).filter(isRealSimuladoRow), timeWindow);
             let totalQ = 0;
             let totalC = 0;
             history.forEach(h => {
@@ -212,7 +213,7 @@ export const TodayVsGeneralChart = React.memo(function TodayVsGeneralChart({
             const catMin = hasValidNumber(cat?.minScore)
                 ? Math.min(Number(cat.minScore), catMax)
                 : (safeMinScore < catMax ? safeMinScore : 0);
-            const history = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow);
+            const history = filterHistoryByTimeWindow(Object.values(cat.simuladoStats?.history || {}).filter(isRealSimuladoRow), timeWindow);
             history.forEach(h => {
                 const dKey = getDateKey(h.date || h.createdAt);
                 if (!dKey || dKey > maxAllowedDateKey) return;
@@ -265,7 +266,7 @@ export const TodayVsGeneralChart = React.memo(function TodayVsGeneralChart({
             const catMin = hasValidNumber(cat?.minScore)
                 ? Math.min(Number(cat.minScore), catMax)
                 : (safeMinScore < catMax ? safeMinScore : 0);
-            const history = Object.values(cat.simuladoStats?.history || {}).filter(h => h && h.valid !== false && h.validated !== false);
+            const history = Object.values(cat.simuladoStats?.history || {}).filter(isRealSimuladoRow);
             history.forEach(h => {
                 const hDateKey = getDateKey(h.date || h.createdAt);
                 if (!hDateKey || hDateKey > maxAllowedDateKey) return;
@@ -309,7 +310,7 @@ export const TodayVsGeneralChart = React.memo(function TodayVsGeneralChart({
             const sortedRows = simuladoRows
                 .map((r, origIdx) => ({ r, origIdx }))
                 .filter(({ r }) => {
-                  if (!r || r.valid === false || r.validated === false || r.source === 'manual-error-notebook') return false;
+                  if (!isRealSimuladoRow(r)) return false;
                   const rDateKey = getDateKey(r.date || r.createdAt);
                   if (!rDateKey || rDateKey > maxAllowedDateKey) return false;
                   const hasExplicitRowCatId = r.categoryId !== null && r.categoryId !== undefined && String(r.categoryId).trim() !== '';
@@ -358,7 +359,7 @@ export const TodayVsGeneralChart = React.memo(function TodayVsGeneralChart({
             const catMin = hasValidNumber(cat?.minScore)
                 ? Math.min(Number(cat.minScore), catMax)
                 : (safeMinScore < catMax ? safeMinScore : 0);
-            const history = Object.values(cat.simuladoStats?.history || {}).filter(h => h && h.valid !== false && h.validated !== false);
+            const history = Object.values(cat.simuladoStats?.history || {}).filter(isRealSimuladoRow);
             history.forEach(h => {
                 const hDateKey = getDateKey(h?.date || h?.createdAt);
                 if (!hDateKey || hDateKey > maxAllowedDateKey) return;

@@ -320,6 +320,21 @@ describe('Recent Changes Bug Fixes Regression Suite', () => {
     expect(container.textContent).not.toContain('Tópico Malformado');
   });
 
+  it('StudyHistory reconhece linhas antigas da IA e elimina provas sem questões do histórico', () => {
+    const { rerender } = render(
+      <StudyHistory mode="performance" simuladoRows={[
+        { date: '2026-11-19', validated: true, subject: 'Direito', correct: 4, total: 0 },
+      ]} />
+    );
+    expect(screen.getByText('Nenhum dado de simulado encontrado')).toBeTruthy();
+    rerender(<StudyHistory mode="performance" simuladoRows={[
+      { date: '2026-11-20', type: 'ai-simulado', materia: 'Direito', topic: 'Atos', questoes: 10, acertos: 8 },
+    ]} />);
+    expect(screen.getByText('Simulado IA')).toBeTruthy();
+    expect(screen.getAllByText('Atos').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/8\s*\/\s*10/).length).toBeGreaterThan(0);
+  });
+
   it('11. AIGeneratedSimulado retrySameQuestions restores latestQuestionsRef so unmount persists retried draft', async () => {
     vi.useFakeTimers();
     useAppStore.getState().resetStore();

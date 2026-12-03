@@ -1,11 +1,12 @@
 import { SYNC_LOG_CAP } from '../config';
 import { logger } from './logger';
-import { normalize } from './normalization';
+import { isSubjectMatch, normalize } from './normalization';
 import { getSafeScore } from './scoreHelper.js';
 import { toArray } from './normalize.js';
-import { isCategoryTombstoned } from './tombstones.js';
-import { computeCategorySimuladoStats } from './simuladoReconciler.js';
-import { toDateMs as parseDateMs } from './dateHelper.js';
+import { isCategoryTombstoned, simuladoRecordKey } from './tombstones.js';
+import { computeCategorySimuladoStats, isRealSimuladoRow, reconcileContestCategoriesHistory } from './simuladoReconciler.js';
+import { getDateKey, toDateMs as parseDateMs } from './dateHelper.js';
+import { reconcileContestCalibration } from './simuladoCalibration.js';
 
 const toSafeMs = (value) => parseDateMs(value) || 0;
 
@@ -278,6 +279,8 @@ export const stateStringForSync = (state) => {
         }
         catFp += (c?.simuladoRows?.length || 0) * 7;
         catFp += (c?.simulados?.length || 0) * 5;
+        catFp += (c.deletedSimuladoRowIds?.length || 0) * 47;
+        catFp += (c.deletedSimuladoIds?.length || 0) * 53;
         catFp += (c?.studyLogs?.length || 0) * 3;
         catFp += (c?.studySessions?.length || 0) * 11;
         catFp += (c?.flashcardDecks?.length || 0) * 17;
@@ -302,7 +305,7 @@ export const stateStringForSync = (state) => {
 
   const trashLen = Array.isArray(state.trash) ? state.trash.length : 0;
   const deletedLen = Array.isArray(state.deletedContestIds) ? state.deletedContestIds.length : 0;
-  const rawFpString = `${contentFingerprint}|c:[${contestSignatures.join(',')}]|t:${trashLen}|d:${deletedLen}`;
+  const rawFpString = `${contentFingerprint}|c:[${contestSignatures.join(',')}]|t:${trashLen}|d:${deletedLen}|td:${state.dismissedTrashIds?.length || 0}`;
 
   const hashStr = (s) => {
     let h = 0x811c9dc5;
@@ -378,7 +381,7 @@ export const mergeArraysPure = (arr1, arr2, options = {}) => {
     if (typeof item === 'string' || typeof item === 'boolean') return `prim:${typeof item}:${String(item)}`;
     if (typeof item !== 'object') return null;
 
-    if (item.id) return `id:${String(item.id)}`;
+    if (item.id) return options.recordKey ? options.recordKey(item) : `id:${String(item.id)}`;
 
     if (item.text || item.title) {
       return `task:${String(item.text || item.title).toLowerCase().trim()}`;
@@ -884,6 +887,15 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
   const base = preferCloudBase ? { ...localContest, ...cloudContest } : { ...cloudContest, ...localContest };
   const localContestTime = new Date(localContest?.lastUpdated || 0).getTime();
   const arrayOptions = { preferCloudBase, localContestTime };
+  const rowDeletions = mergeTombstoneListsPure(localContest.deletedSimuladoRowIds, cloudContest.deletedSimuladoRowIds, 2000);
+  const simDeletions = mergeTombstoneListsPure(localContest.deletedSimuladoIds, cloudContest.deletedSimuladoIds, 2000);
+  const mergeExamItems = (field, markers) => {
+    const deleted = buildTombstoneLookup(markers).byId;
+    return mergeArraysPure(localContest[field], cloudContest[field], {preferCloudBase, recordKey:simuladoRecordKey}).filter(record => {
+      const ms = deleted.get(simuladoRecordKey(record));
+      return ms === undefined || toSafeMs(record?.lastUpdated || record?.updatedAt || record?.createdAt) > ms;
+    });
+  };
   const mergedDeletedDecks = mergeTombstoneListsPure(
     localContest.deletedFlashcardDeckIds,
     cloudContest.deletedFlashcardDeckIds,
@@ -911,9 +923,8 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
     localContest.studyNotes !== undefined ||
     cloudContest.studyNotes !== undefined ||
     mergedDeletedNotes.length > 0;
-  return {
-    ...base,
-    categories: mergeContestCategoriesPure(
+  const simuladoRows = mergeExamItems('simuladoRows', rowDeletions);
+  let categories = mergeContestCategoriesPure(
       localContest.categories,
       cloudContest.categories,
       preferCloudBase,
@@ -922,11 +933,33 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
       contestId,
       base.maxScore ?? 100,
       base.minScore ?? 0
-    ),
+    );
+  if (rowDeletions.length) {
+    const liveIds = new Set(simuladoRows.map(simuladoRecordKey));
+    const removedIds = new Set(rowDeletions.map(t => t.id));
+    const removed = [...toArray(localContest.simuladoRows), ...toArray(cloudContest.simuladoRows)]
+      .filter(r => isRealSimuladoRow(r) && removedIds.has(simuladoRecordKey(r)) && !liveIds.has(simuladoRecordKey(r)));
+    categories = categories.map(cat => {
+      const belongs = r => r.categoryId && cat.id ? String(r.categoryId) === String(cat.id) :
+        isSubjectMatch(r.subject || r.categoryName || r.materia || r.disciplina || '', cat.name);
+      const days = new Set(removed.filter(belongs).map(r => getDateKey(r.date || r.createdAt)).filter(Boolean));
+      if (!days.size) return cat;
+      const history = toArray(cat.simuladoStats?.history).filter(h => !days.has(getDateKey(h.date || h.createdAt)));
+      const survivingRows = simuladoRows.filter(r => isRealSimuladoRow(r) && belongs(r) && days.has(getDateKey(r.date || r.createdAt)));
+      const [rebuilt] = reconcileContestCategoriesHistory([{...cat, simuladoStats:{...cat.simuladoStats, history:[]}}],
+        survivingRows, base.maxScore, base.minScore, {penaltyPerWrong:base.penaltyPerWrong});
+      return {...cat, simuladoStats:computeCategorySimuladoStats(cat, [...history, ...toArray(rebuilt.simuladoStats?.history)], base.maxScore, base.minScore)};
+    });
+  }
+  return {
+    ...base,
+    categories,
     studyLogs: mergeArraysPure(localContest.studyLogs, cloudContest.studyLogs, arrayOptions),
     studySessions: mergeArraysPure(localContest.studySessions, cloudContest.studySessions, arrayOptions),
-    simuladoRows: mergeArraysPure(localContest.simuladoRows, cloudContest.simuladoRows, arrayOptions),
-    simulados: mergeArraysPure(localContest.simulados, cloudContest.simulados, arrayOptions),
+    simuladoRows,
+    simulados: mergeExamItems('simulados', simDeletions),
+    ...(rowDeletions.length ? {deletedSimuladoRowIds:rowDeletions} : {}),
+    ...(simDeletions.length ? {deletedSimuladoIds:simDeletions} : {}),
     monteCarloHistory: mergeMonteCarloHistoryPure(localContest.monteCarloHistory, cloudContest.monteCarloHistory, preferCloudBase),
     coachPlan: mergeArraysPure(localContest.coachPlan, cloudContest.coachPlan, arrayOptions),
     coachPlanner: mergeCoachPlannerPure(localContest.coachPlanner, cloudContest.coachPlanner, arrayOptions),
@@ -1153,7 +1186,16 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
 
   const preferLocalRoot = Boolean(options.preserveLocalBase) || !(cloudFullUpdate > localFullUpdate);
   const base = preferLocalRoot ? { ...cloud, ...local } : { ...local, ...cloud };
+  for (const id of mergedContestIds) {
+    const merged = mergedContests[id];
+    if (!merged?.calibrationEvents) continue;
+    const reconciled = { ...merged };
+    reconcileContestCalibration(reconciled, base.mcEqualWeights);
+    if (reconciled.calibrationEvents !== merged.calibrationEvents) mergedContests[id] = reconciled;
+  }
 
+  const dismissedTrashIds = [...new Set([...(local.dismissedTrashIds || []), ...(cloud.dismissedTrashIds || [])])].slice(-500);
+  const dismissed = new Set(dismissedTrashIds);
   const mergedTrash = (() => {
     const combined = [
       ...(Array.isArray(local.trash) ? local.trash : []),
@@ -1161,7 +1203,7 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
     ];
     const seen = new Set();
     return combined.filter((item) => {
-      if (!item || typeof item !== 'object') return false;
+      if (!item || typeof item !== 'object' || dismissed.has(item.id)) return false;
       if (item.type === 'contest') {
         if (item.reason === 'cloud-sync' && !localExplicitDeleted.has(item.contestId) && !cloudExplicitDeleted.has(item.contestId)) {
           return false;
@@ -1226,6 +1268,7 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
     ...base,
     contests: mergedContests,
     trash: mergedTrash,
+    ...(dismissedTrashIds.length ? {dismissedTrashIds} : {}),
     deletedContestIds: mergedDeletedContestIds,
     activeId: activeId || local.activeId || cloud.activeId,
     version: nextVersion,

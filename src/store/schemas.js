@@ -678,6 +678,8 @@ export const sanitizeContest = (data, contestId = '') => {
       };
     }),
     simuladoRows: (Array.isArray(source.simuladoRows) ? source.simuladoRows : Object.values(source.simuladoRows || {})).filter(r => r && r.id),
+    ...(Array.isArray(source.deletedSimuladoRowIds) ? { deletedSimuladoRowIds: source.deletedSimuladoRowIds.slice(-2000) } : {}),
+    ...(Array.isArray(source.deletedSimuladoIds) ? { deletedSimuladoIds: source.deletedSimuladoIds.slice(-2000) } : {}),
     simulados: (Array.isArray(source.simulados) ? source.simulados : Object.values(source.simulados || {})).filter(s => s && s.id),
     studyLogs: (Array.isArray(source.studyLogs) ? source.studyLogs : Object.values(source.studyLogs || {}))
       .filter(l => l && typeof l === 'object')
@@ -907,6 +909,7 @@ export const validateAppState = (data) => {
         return (new Date() - deletedAt) / (1000 * 60 * 60 * 24) <= 30;
       }),
       deletedContestIds: Array.from(dedupDeletedMap.values()).slice(-50),
+      ...(Array.isArray(d.dismissedTrashIds) ? { dismissedTrashIds: d.dismissedTrashIds.slice(-500) } : {}),
       hasSeenTour: Boolean(d.hasSeenTour),
       lastSeenTourDate: typeof d.lastSeenTourDate === 'string' ? d.lastSeenTourDate : '',
       lastHistoryTime: Number(d.lastHistoryTime) || 0,

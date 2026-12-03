@@ -1,3 +1,10 @@
+import { getDateKey } from './dateHelper.js';
+
+// Older manual inputs reused a topic's row ID on multiple exam days.
+export const simuladoRecordKey = row => row?.id == null ? null : JSON.stringify([
+  String(row.id), getDateKey(row.date || row.createdAt) || ''
+]);
+
 /**
  * Gerenciador de tombstones para prevenção de categorias e entidades fantasmas
  * após exclusão local e esvaziamento de lixeira.

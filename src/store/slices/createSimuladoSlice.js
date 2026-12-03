@@ -1,4 +1,6 @@
 import {
+  combinedPenaltyPerWrong,
+  isAISimuladoRow,
   computeCategorySimCounts,
   computeCategorySimuladoStats,
   getSimuladoRowCorrect,
@@ -10,8 +12,11 @@ import { markStorageDirty } from '../../utils/storageSafe.js';
 import { getDateKey, normalizeDate } from '../../utils/dateHelper.js';
 import { isSubjectMatch, normalize } from '../../utils/normalization.js';
 import { getCalibrationKey } from '../../utils/coachSafe.js';
+import { reconcileContestCalibration } from '../../utils/simuladoCalibration.js';
 import { getSafeId, generateId } from '../../utils/idGenerator.js';
 import { safeClone } from '../../utils/safeClone.js';
+import { simuladoRecordKey } from '../../utils/tombstones.js';
+import { manualDays, refreshDailySummaries, simuladoDay, markSimuladoDeletions } from './simuladoLifecycle.js';
 
 export const createSimuladoSlice = (set) => ({
   resetSimuladoStats: () => set((state) => {
@@ -40,12 +45,14 @@ export const createSimuladoSlice = (set) => ({
     }
 
     const nowIso = new Date().toISOString();
+    markSimuladoDeletions(activeData, activeData.simuladoRows, activeData.simulados, nowIso);
     activeData.simuladoRows = [];
     activeData.simulados = [];
     activeData.calibrationHistoryByCategory = {};
     activeData.calibrationOps = {};
     activeData.calibrationAuditLog = [];
     activeData.lastUpdated = nowIso;
+    reconcileContestCalibration(activeData, state.appState.mcEqualWeights);
 
     state.appState.version = (state.appState.version || 0) + 1;
     state.appState.lastUpdated = nowIso;
@@ -57,6 +64,10 @@ export const createSimuladoSlice = (set) => ({
     if (!activeData || !dateInput) return;
 
     const normalizedInput = String(dateInput).trim();
+    const legacyAiDate = /^ai-(\d{4}-\d{2}-\d{2})$/.exec(normalizedInput)?.[1];
+    const hasUnbatchedGroup = legacyAiDate && [
+      ...Object.values(activeData.simuladoRows || {}), ...Object.values(activeData.simulados || {})
+    ].some(row => isAISimuladoRow(row) && !row.batchId && simuladoDay(row) === legacyAiDate);
 
     const matchesItem = (item) => {
       if (!item) return false;
@@ -79,19 +90,16 @@ export const createSimuladoSlice = (set) => ({
       const rawDatePart = normalizedRaw.includes('T') ? normalizedRaw.split('T')[0] : normalizedRaw;
       const normalizedItemDateKey = getDateKey(normalizeDate(raw));
 
-      if (dateRegex.test(inputDatePart) && (rawDatePart === inputDatePart || normalizedItemDateKey === inputDatePart)) {
+      if (dateRegex.test(inputDatePart) && (normalizedItemDateKey || rawDatePart) === inputDatePart) {
         return true;
       }
 
       if (normalizedInput.startsWith('ai-') || normalizedInput.startsWith('manual-')) {
         const prefixStripped = normalizedInput.replace(/^(ai|manual)-/, '');
         const strippedDatePart = prefixStripped.includes('T') ? prefixStripped.split('T')[0] : prefixStripped;
-        if (dateRegex.test(strippedDatePart) && (rawDatePart === strippedDatePart || normalizedItemDateKey === strippedDatePart)) {
-          const itemIsAi =
-            item.source === 'ai-generated' ||
-            item.type === 'ai-simulado' ||
-            (Boolean(item.batchId) && item.source !== 'manual' && item.type !== 'auto-analyzer' && !String(item.id || '').startsWith('manual'));
-          if (normalizedInput.startsWith('ai-') && itemIsAi) return true;
+        if (dateRegex.test(strippedDatePart) && (normalizedItemDateKey || rawDatePart) === strippedDatePart) {
+          const itemIsAi = isAISimuladoRow(item);
+          if (normalizedInput.startsWith('ai-') && itemIsAi) return !hasUnbatchedGroup || !item.batchId;
           if (normalizedInput.startsWith('manual-') && !itemIsAi) return true;
         }
       }
@@ -106,90 +114,36 @@ export const createSimuladoSlice = (set) => ({
       : Object.values(activeData.simulados || {});
 
     const removedRows = safeRows.filter(matchesItem);
-    const removedSimulados = safeSimulados.filter(matchesItem);
-    if (removedRows.length > 0 || removedSimulados.length > 0) {
+    const remainingRows = safeRows.filter(r => !matchesItem(r));
+    const removedDays = manualDays(removedRows);
+    const now = new Date().toISOString();
+    const remainingSimulados = refreshDailySummaries(
+      safeSimulados.filter(s => !matchesItem(s) || (s?.type === 'auto-analyzer' && removedDays.has(simuladoDay(s)))),
+      remainingRows, removedDays, activeData, now
+    );
+    const survivingIds = new Set(remainingSimulados.map(simuladoRecordKey));
+    const removedSimulados = safeSimulados.filter(s => s && !survivingIds.has(simuladoRecordKey(s)));
+    if (removedRows.length || removedSimulados.length) {
       if (!Array.isArray(state.appState.trash)) state.appState.trash = [];
-      const firstRef = removedRows[0] || removedSimulados[0] || {};
-      const dateLabel = getDateKey(normalizeDate(firstRef.date || firstRef.createdAt)) || normalizedInput;
+      const firstRef = removedRows[0] || removedSimulados[0];
+      const dateLabel = simuladoDay(firstRef) || normalizedInput;
       const subjLabel = firstRef.subject || firstRef.categoryName || 'Simulado';
       state.appState.trash = [
         ...state.appState.trash,
         {
-          id: generateId('trash'),
-          type: 'simulado',
-          contestId: state.appState.activeId,
-          deletedAt: new Date().toISOString(),
+          id: generateId('trash'), type: 'simulado', contestId: state.appState.activeId,
+          deletedAt: now,
           data: {
             title: `${subjLabel} (${dateLabel})`,
             rows: safeClone(removedRows),
             simulados: safeClone(removedSimulados),
+            dailySummaries: safeClone(safeSimulados.filter(s => s?.type === 'auto-analyzer' && removedDays.has(simuladoDay(s)))),
           }
         }
       ].slice(-50);
+      markSimuladoDeletions(activeData, removedRows, removedSimulados, now);
     }
-    const remainingRows = safeRows.filter(r => !matchesItem(r));
     activeData.simuladoRows = remainingRows;
-    let remainingSimulados = safeSimulados.filter(s => !matchesItem(s));
-
-    // Se rows foram removidas em datas que tinham resumo manual 'auto-analyzer', reconciliar ou remover esse resumo
-    if (removedRows.length > 0 && remainingSimulados.some(s => s && s.type === 'auto-analyzer')) {
-      const removedDates = new Set(
-        removedRows.map(r => getDateKey(normalizeDate(r?.date || r?.createdAt))).filter(Boolean)
-      );
-      if (removedDates.size > 0) {
-        const rawContestMax = Number.isFinite(Number(activeData.maxScore)) && Number(activeData.maxScore) > 0 ? Number(activeData.maxScore) : 100;
-        const rawContestMin = Number.isFinite(Number(activeData.minScore)) ? Number(activeData.minScore) : 0;
-        const contestMin = Math.min(rawContestMin, rawContestMax);
-        const contestMax = Math.max(rawContestMin, rawContestMax);
-        const contestRange = Math.max(1e-9, contestMax - contestMin);
-        const globalPenalty = Math.max(0, Number(activeData.penaltyPerWrong) || 0);
-
-        remainingSimulados = remainingSimulados.map((sim) => {
-          if (!sim || sim.type !== 'auto-analyzer') return sim;
-          const simDateKey = getDateKey(normalizeDate(sim.date || sim.createdAt));
-          if (!simDateKey || !removedDates.has(simDateKey)) return sim;
-
-          const manualRowsForDay = remainingRows.filter((r) => {
-            if (!r || r.valid === false || r.validated === false || r.source === 'manual-error-notebook') return false;
-            const rIsAi = r.source === 'ai-generated' || (Boolean(r.batchId) && r.source !== 'manual' && !String(r.id || '').startsWith('manual'));
-            if (rIsAi) return false;
-            return getDateKey(normalizeDate(r.date || r.createdAt)) === simDateKey;
-          });
-
-          const totalQ = manualRowsForDay.reduce((sum, r) => sum + getSimuladoRowTotal(r), 0);
-          if (totalQ <= 0) return null;
-          const totalC = manualRowsForDay.reduce((sum, r) => sum + getSimuladoRowCorrect(r), 0);
-          const totalB = manualRowsForDay.reduce((sum, r) => sum + Math.min(Math.max(0, getSimuladoRowTotal(r) - getSimuladoRowCorrect(r)), Math.max(0, Number(r.blanks) || 0)), 0);
-          const eff = computeEffectiveScoreRatio(totalC, totalQ, {
-            blanks: totalB,
-            penaltyPerWrong: globalPenalty,
-            minScore: contestMin,
-            maxScore: contestMax,
-          });
-          const pts = Number(Math.max(contestMin, Math.min(contestMax, contestMin + eff.ratio * contestRange)).toFixed(2));
-          const pct = Number(Math.max(0, Math.min(100, eff.ratio * 100)).toFixed(2));
-          const nextSim = {
-            ...sim,
-            total: totalQ,
-            correct: totalC,
-            score: pts,
-            scorePoints: pts,
-            scorePct: pct,
-            lastUpdated: new Date().toISOString(),
-          };
-          if (eff.blanks > 0) nextSim.blanks = eff.blanks;
-          else delete nextSim.blanks;
-          if (eff.penaltyApplied) {
-            nextSim.penaltyPerWrong = globalPenalty;
-            nextSim.netPoints = eff.netPoints;
-          } else {
-            delete nextSim.penaltyPerWrong;
-            delete nextSim.netPoints;
-          }
-          return nextSim;
-        }).filter(Boolean);
-      }
-    }
     activeData.simulados = remainingSimulados;
 
     const affectedCategorySet = new Set();
@@ -289,12 +243,9 @@ if (c.simuladoStats?.history) {
         0
       );
       const dayBlanks = catRowsForDay.reduce((sum, r) => sum + Math.max(0, Number(r.blanks) || 0), 0);
-      const dayPenalty = catRowsForDay.reduce(
-        (maxP, r) => Math.max(maxP, Math.max(0, Number(r.penaltyPerWrong) || 0)),
-        Math.max(0, Number(activeData.penaltyPerWrong) || 0)
-      );
+      const dayPenalty = combinedPenaltyPerWrong(catRowsForDay, activeData.penaltyPerWrong);
 
-      const topicsMap = {};
+      const topicsMap = Object.create(null);
       let totalDiffWeight = 0;
       let diffRowSum = 0;
       catRowsForDay.forEach(r => {
@@ -302,7 +253,6 @@ if (c.simuladoStats?.history) {
         const rTot = getSimuladoRowTotal(r);
         const rCor = getSimuladoRowCorrect(r);
         const rBlanks = Math.min(Math.max(0, rTot - rCor), Math.max(0, Number(r.blanks) || 0));
-        const rPen = Math.max(0, Number(r.penaltyPerWrong) || 0);
         const rDiff = Number.isFinite(Number(r.difficulty)) && Number(r.difficulty) > 0 ? Number(r.difficulty) : 1.0;
         const rTime = Number(r.timeSpent) || 0;
         const rTimedQ = rTime > 0
@@ -318,7 +268,7 @@ if (c.simuladoStats?.history) {
             correct: 0,
             total: 0,
             blanks: 0,
-            penaltyPerWrong: 0,
+            rows: [],
             diffWeight: 0,
             diffWeightCount: 0,
             timeSpent: 0,
@@ -332,7 +282,7 @@ if (c.simuladoStats?.history) {
         topicsMap[tName].correct += rCor;
         topicsMap[tName].total += rTot;
         topicsMap[tName].blanks += rBlanks;
-        topicsMap[tName].penaltyPerWrong = Math.max(topicsMap[tName].penaltyPerWrong, rPen);
+        topicsMap[tName].rows.push(r);
         topicsMap[tName].diffWeight += rDiff * (rTot > 0 ? rTot : 1);
         topicsMap[tName].diffWeightCount += rTot > 0 ? rTot : 1;
         topicsMap[tName].timeSpent += rTime;
@@ -346,7 +296,7 @@ if (c.simuladoStats?.history) {
         const avgTopicScore = td.scores.length > 0
           ? td.scores.reduce((s, v) => s + v, 0) / td.scores.length
           : null;
-        const effPen = Math.max(td.penaltyPerWrong, dayPenalty);
+        const effPen = combinedPenaltyPerWrong(td.rows, activeData.penaltyPerWrong);
         const effTop = td.total > 0
           ? computeEffectiveScoreRatio(td.correct, td.total, { blanks: td.blanks, penaltyPerWrong: effPen, minScore: 0, maxScore: 100 })
           : null;
@@ -482,6 +432,7 @@ return c;
 
 const nowIso = new Date().toISOString();
 activeData.lastUpdated = nowIso;
+reconcileContestCalibration(activeData, state.appState.mcEqualWeights);
 state.appState.version = (state.appState.version || 0) + 1;
 state.appState.lastUpdated = nowIso;
 markStorageDirty();

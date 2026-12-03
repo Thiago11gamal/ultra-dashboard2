@@ -10,9 +10,9 @@ import { getDateKey, normalizeDate, parseNoonLocal, daysUntilGoal, getAppTimezon
 import {
   shrinkProbabilityToNeutral,
   recordPredictionEvent,
-  backfillObservedFromSimulados,
   computeCalibrationSummary
 } from '../utils/calibration.js';
+import { reconcileContestCalibration } from '../utils/simuladoCalibration.js';
 import {
   getConfidenceTier,
   buildHumanExplanation,
@@ -551,34 +551,25 @@ export function useMonteCarloStats({
   const [subjectBatchTick, setSubjectBatchTick] = useState(0);
 
   useEffect(() => {
-    if (!rawSimuladoRows || rawSimuladoRows.length === 0) return;
     if (!calibrationEvents || calibrationEvents.length === 0) return;
 
     try {
-      const backfilled = backfillObservedFromSimulados(
-        calibrationEvents,
-        rawSimuladoRows,
-        statsData?.categoryStats || [],
-        maxScore,
-        minScore
-      );
-
-      const changed = backfilled.length !== calibrationEvents.length ||
-        backfilled.some((ev, idx) => {
-          const orig = calibrationEvents[idx];
-          return !orig || ev.observed !== orig.observed || ev.observedScore !== orig.observedScore || ev.observedAt !== orig.observedAt;
-        });
-
-      if (changed) {
+      const live = useAppStore.getState();
+      if (live.appState?.activeId !== activeId) return;
+      const contest = live.appState?.contests?.[activeId];
+      if (!contest) return;
+      const snapshot = { ...contest, simuladoRows: contest.simuladoRows ?? rawSimuladoRows };
+      reconcileContestCalibration(snapshot, equalWeightsMode);
+      if (snapshot.calibrationEvents !== contest.calibrationEvents) {
         const setD = useAppStore.getState().setData;
         if (setD) {
-          setD(c => ({ ...c, calibrationEvents: backfilled }));
+          setD(c => ({ ...c, calibrationEvents: snapshot.calibrationEvents }));
         }
       }
     } catch {
       // ignore
     }
-  }, [rawSimuladoRows, maxScore, minScore, calibrationEvents, statsData?.categoryStats]);
+  }, [activeId, rawSimuladoRows, contestSimuladoRows, maxScore, minScore, calibrationEvents, safeCategories, weights, equalWeightsMode]);
 
   const projectDaysRef = useRef(projectDays);
   useEffect(() => { projectDaysRef.current = projectDays; }, [projectDays]);

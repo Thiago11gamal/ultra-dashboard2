@@ -1,21 +1,18 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { current, isDraft } from 'immer';
 import { generateAIQuestions } from '../../services/aiQuestionService';
 import { useAppStore } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '../../hooks/useToast';
 import { getDateKey } from '../../utils/dateHelper';
 import { generateId } from '../../utils/idGenerator';
-import { safeClone } from '../../utils/safeClone';
 import { isSubjectMatch, normalize } from '../../utils/normalization';
 import SimuladoSetup from './SimuladoSetup';
 import SimuladoPlayer from './SimuladoPlayer';
 import SimuladoResults from './SimuladoResults';
 import ConfirmModal from '../ConfirmModal';
-import { applyAIResultsToDraft } from '../../utils/aiSaveHelper';
-import { safeGetJSON, markStorageDirty } from '../../utils/storageSafe';
+import { saveAISession } from '../../utils/saveAISession';
+import { safeGetJSON } from '../../utils/storageSafe';
 import { computeEffectiveScoreRatio, safeDomain } from '../../utils/measurement';
-import { DEFAULT_SIMULADO_HISTORY_CAP } from '../../utils/simuladoReconciler';
 import { clearUrgencyCache, clearTopicsCache } from '../../utils/coachCaches';
 import { clearMcCache } from '../../utils/coachAdaptive';
 import { syncAdaptiveFeatureFlags } from '../../engine/adaptive/adaptiveMaturityEngine';
@@ -78,15 +75,15 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
   const isGenericMateria = !rawMateria || /^simulado personalizado$/i.test(rawMateria);
   const isMultilineAssunto = /-\s*Mat[eé]ria:/i.test(rawAssunto);
 
-  const matchedCat = !isGenericMateria
+  const matchedCat = (q?.realCategoryId && catsArray.find(c => c?.id === q.realCategoryId)) || (!isGenericMateria
     ? catsArray.find(c => c && isSubjectMatch(c.name, rawMateria))
-    : null;
+    : null);
 
   if (matchedCat) {
     const safeCatTasks = Array.isArray(matchedCat.tasks) ? matchedCat.tasks : Object.values(matchedCat.tasks || {});
-    const matchedTask = !isMultilineAssunto
+    const matchedTask = (q?.realTaskId && safeCatTasks.find(t => t?.id === q.realTaskId)) || (!isMultilineAssunto
       ? safeCatTasks.find(t => t && normalize(t.title || t.text || '') === normalize(rawAssunto))
-      : null;
+      : null);
     const fallbackTarget = safeTargets.find(t => t.catId === matchedCat.id || isSubjectMatch(t.materia, matchedCat.name));
     const resolvedAssunto = matchedTask
       ? (matchedTask.title || matchedTask.text || rawAssunto)
@@ -1040,24 +1037,6 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     }
   }, [questions.length]);
 
-  const saveAIResultsToSystem = useCallback(async (formData, correct, total, _answeredQs, timeSpentSecs = 0, preventGlobalEvent = false, batchId = null, explicitContestId = null) => {
-    // FIX: Evitar mutar proxies de draft do Immer enquanto retorna novo estado (causava crash no 2º simulado do dia).
-    useAppStore.setState(
-      (state) => {
-        const activeContestId = explicitContestId || sessionContestIdRef.current || state.appState?.activeId;
-        const currentDraft = state.appState?.contests?.[activeContestId];
-        if (!currentDraft) return;
-        const plainContest = safeClone(isDraft(currentDraft) ? current(currentDraft) : currentDraft);
-        applyAIResultsToDraft(plainContest, formData, correct, total, timeSpentSecs, preventGlobalEvent, batchId);
-        state.appState.contests[activeContestId] = plainContest;
-        state.appState.version = (state.appState.version || 0) + 1;
-        state.appState.lastUpdated = new Date().toISOString();
-      },
-      false,
-      preventGlobalEvent ? "AI_BACKGROUND_SAVE" : "AI_SIMULADO_SAVE"
-    );
-    markStorageDirty();
-  }, []);
 
   const handleFinish = useCallback(async () => {
     const qList = latestQuestionsRef.current.length > 0 ? latestQuestionsRef.current : questions;
@@ -1138,7 +1117,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           const resolved = resolveMixedQuestionMeta(q, idx, f.targets, cats);
           const effMateria = resolved.materia;
           const effAssunto = resolved.assunto;
-          const key = `${effMateria}\u0000${effAssunto}`;
+          const key = JSON.stringify([resolved.realCategoryId, effMateria, resolved.realTaskId, effAssunto]);
           if (!groups[key]) {
             groups[key] = {
               materia: effMateria,
@@ -1160,41 +1139,32 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
         const totalQuestionsInMixed = Object.values(groups).reduce((acc, g) => acc + g.total, 0);
         const totalCorrectInMixed = Object.values(groups).reduce((acc, g) => acc + g.correct, 0);
 
-        const failedGroups = [];
-        const promises = Object.entries(groups).map(async ([groupKey, g]) => {
-          try {
-            const [materia, assunto] = groupKey.split('\u0000');
-            const cleanAssunto = String(assunto || '').replace(/\s*\(Nível:.*?\)\s*$/i, '').trim();
+        let allocated = 0;
+        let counted = 0;
+        const rows = Object.values(groups).map((g) => {
+          const { materia, assunto } = g;
+          const cleanAssunto = String(assunto || '').replace(/\s*\(Nível:.*?\)\s*$/i, '').trim();
 
-            const cat = (g.categoryId && cats.find(c => c && c.id === g.categoryId)) ||
-              cats.find(c => isSubjectMatch(c?.name, materia));
+          const cat = (g.categoryId && cats.find(c => c && c.id === g.categoryId)) ||
+            cats.find(c => isSubjectMatch(c?.name, materia));
 
-            const catTasks = cat?.tasks ? (Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks)) : [];
-            const tsk = (g.taskId && catTasks.find(t => t && t.id === g.taskId)) ||
-              catTasks.find(t => normalize(t?.title || t?.text || '') === normalize(cleanAssunto));
+          const catTasks = cat?.tasks ? (Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks)) : [];
+          const tsk = (g.taskId && catTasks.find(t => t && t.id === g.taskId)) ||
+            catTasks.find(t => normalize(t?.title || t?.text || '') === normalize(cleanAssunto));
 
-            const subForm = {
-              ...f,
-              materia: cat?.name || g.materia,
-              assunto: tsk ? (tsk.title || tsk.text || cleanAssunto) : cleanAssunto,
-              categoryId: cat ? cat.id : null, taskId: tsk ? tsk.id : null,
-              questionTelemetry: buildTelemetry(g.qs),
-            };
-            const topicTime =
-              g.timeSpent > 0
-                ? g.timeSpent
-                : Math.round(fallbackTimeSpent * (g.total / Math.max(1, totalQuestionsInMixed)));
-            await saveAIResultsToSystem(subForm, g.correct, g.total, g.qs, topicTime, true, sessionBatchId, lockedContestId);
-          } catch (err) {
-            console.error(`[AI Sim] Falha ao salvar grupo ${groupKey}:`, err);
-            failedGroups.push(groupKey);
-          }
+          const subForm = {
+            ...f,
+            materia: cat?.name || g.materia,
+            assunto: tsk ? (tsk.title || tsk.text || cleanAssunto) : cleanAssunto,
+            categoryId: cat ? cat.id : null, taskId: tsk ? tsk.id : null,
+            questionTelemetry: buildTelemetry(g.qs),
+          };
+          counted += g.total;
+          const cumulativeTime = Math.round(finalTimeSpent * counted / totalQuestionsInMixed);
+          const seconds = exactTotalTime > 0 ? g.timeSpent : cumulativeTime - allocated;
+          allocated = cumulativeTime;
+          return { form: subForm, correct: g.correct, total: g.total, seconds };
         });
-        await Promise.allSettled(promises);
-
-        if (failedGroups.length > 0) {
-          showToast(`⚠️ ${failedGroups.length} grupo(s) não salvos: ${failedGroups.join(', ')}`, 'warning');
-        }
 
         const nowIso = new Date().toISOString();
         const todayKey = getDateKey(new Date()) || new Date().toISOString().slice(0, 10);
@@ -1222,9 +1192,16 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           score: mixedScorePoints,
           total: totalQuestionsInMixed,
           correct: totalCorrectInMixed,
-          ...(mixedEff.blanks > 0 ? { blanks: mixedEff.blanks } : {}),
-          ...(mixedEff.penaltyApplied ? { netPoints: mixedEff.netPoints, penaltyPerWrong: mixedPenalty } : {}),
+          blanks: mixedEff.blanks,
+          wrong: Math.max(0, totalQuestionsInMixed - totalCorrectInMixed - mixedEff.blanks),
+          netPoints: mixedEff.netPoints,
+          penaltyPerWrong: mixedPenalty,
+          minScore: mixedDomain.min,
+          maxScore: mixedDomain.max,
+          timeSpent: finalTimeSpent,
+          timedQuestoes: finalTimeSpent > 0 ? totalQuestionsInMixed : 0,
           type: 'ai-simulado',
+          source: 'ai-generated',
           subject: 'Simulado Misto (IA)',
           categoryId: 'mixed',
           taskId: null,
@@ -1232,41 +1209,12 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           scoreUnit: 'points',
           isPercentage: false,
         };
-        useAppStore.setState(
-          (state) => {
-            const targetId = lockedContestId || state.appState.activeId;
-            const nextContests = { ...state.appState.contests };
-            const currentDraft = nextContests[targetId];
-            if (!currentDraft) return state;
-            const existingSims = Array.isArray(currentDraft.simulados) ? currentDraft.simulados : Object.values(currentDraft.simulados || {});
-            nextContests[targetId] = {
-              ...currentDraft,
-              simulados: [...existingSims, globalMixedEvent].slice(-DEFAULT_SIMULADO_HISTORY_CAP),
-              lastUpdated: new Date().toISOString()
-            };
-            return {
-              appState: {
-                ...state.appState,
-                version: (state.appState.version || 0) + 1,
-                contests: nextContests,
-                lastUpdated: new Date().toISOString()
-              }
-            };
-          },
-          false,
-          "AI_MIXED_SIMULADO_SAVE"
-        );
-        markStorageDirty();
+        saveAISession(useAppStore, lockedContestId, sessionBatchId, rows, globalMixedEvent);
       } else {
-        await saveAIResultsToSystem(
-          { ...f, questionTelemetry: buildTelemetry(answeredQuestions) },
-          correctCount,
-          total,
-          answeredQuestions,
-          finalTimeSpent,
-          false,
-          sessionBatchId
-        );
+        saveAISession(useAppStore, lockedContestId, sessionBatchId, [{
+          form: { ...f, questionTelemetry: buildTelemetry(answeredQuestions) },
+          correct: correctCount, total, seconds: finalTimeSpent,
+        }]);
       }
 
       clearUrgencyCache();
@@ -1309,7 +1257,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       isFinishingRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saveAIResultsToSystem, showToast, setData, isAdmin]);
+  }, [showToast, isAdmin, errorTypes]);
 
   const finishMutexRef = useRef(false);
 

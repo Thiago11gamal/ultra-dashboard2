@@ -65,6 +65,7 @@ describe('Evolution Menu Deep Bug Hunt (2026) — Regression Suite', () => {
       simuladoStats: {
         history: [
           { date: '2026-09-19', total: 10, correct: 8, score: 80, createdAt: '2026-09-19T10:00:00Z' },
+          { date: '2026-09-20', total: 100, correct: 12, score: 12, createdAt: '2026-09-20T15:00:00Z', source: 'manual-error-notebook' },
         ],
       },
     };
