@@ -1,5 +1,5 @@
 import { PageErrorBoundary } from '../components/ErrorBoundary';
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PersonalRanking from '../components/PersonalRanking';
 import VolumeRanking from '../components/VolumeRanking';
@@ -10,14 +10,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { RotateCcw, CheckSquare, Target, Hash, Wallet, PlusCircle, Trophy, BarChart3 } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import ConfirmModal from '../components/ConfirmModal';
-import { normalizePriority } from '../utils/colorHelper';
 import {
   toSafeArray,
   resolveContestScoreDomain,
   computeCategoryPerformanceStats
 } from '../utils/tasksStatsHelper';
 import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
-import { isSubjectAlreadyActiveInPomodoro } from '../utils/pomodoroHelpers';
 
 const EMPTY_ARRAY = Object.freeze([]);
 
@@ -43,22 +41,6 @@ export default function Tasks() {
   }, [activePanel]);
 
   const resetSimuladoStats = useAppStore(state => state.resetSimuladoStats);
-  const storeActions = useAppStore(useShallow(state => ({
-    toggleTask: state.toggleTask,
-    updateTask: state.updateTask,
-    deleteTask: state.deleteTask,
-    addCategory: state.addCategory,
-    deleteCategory: state.deleteCategory,
-    addTask: state.addTask,
-    togglePriority: state.togglePriority,
-    startPomodoroSession: state.startPomodoroSession,
-    setDashboardFilter: state.setDashboardFilter,
-    importCategory: state.importCategory,
-    dashboardFilter: state.appState?.dashboardFilter || 'all',
-    activeId: state.appState?.activeId || 'default',
-    contests: state.appState?.contests || {}
-  })));
-
   const { rawCategories, rawSimuladoRows, contestMaxScore, contestMinScore, contestPenalty, hasContestSimulados } = useAppStore(useShallow(state => {
     const currentActiveId = state.appState?.activeId || 'default';
     const activeContest = state.appState?.contests?.[currentActiveId];
@@ -99,31 +81,6 @@ export default function Tasks() {
       penaltyPerWrong: Number(contestPenalty) || 0
     });
   }, [baseCategories, rawSimuladoRows, maxScore, minScore, contestPenalty]);
-
-  const handleStartStudyingFromTasks = useCallback((categoryId, taskId) => {
-    const cat = categories.find(c => c && (c.id === categoryId || c.name === categoryId));
-    const tsk = toSafeArray(cat?.tasks).find(t => t && (t.id === taskId || t.text === taskId || t.title === taskId));
-    if (!cat || !tsk || typeof storeActions.startPomodoroSession !== 'function') return;
-
-    const nextSubject = {
-      categoryId: cat.id || cat.name,
-      taskId: tsk.id || taskId,
-      category: cat.name,
-      task: tsk.title || tsk.text || 'Estudo',
-      priority: normalizePriority(tsk.priority),
-      source: 'tasks'
-    };
-
-    const currentPomodoro = useAppStore.getState().appState?.pomodoro;
-    if (isSubjectAlreadyActiveInPomodoro(currentPomodoro, nextSubject, cat, tsk)) {
-      navigate('/pomodoro');
-      return;
-    }
-
-    storeActions.startPomodoroSession(nextSubject);
-    showToast(`Iniciando estudos: ${cat.name} - ${tsk.title || tsk.text || 'Estudo'}`, 'success');
-    navigate('/pomodoro');
-  }, [categories, storeActions, showToast, navigate]);
 
   const overviewStats = useMemo(() => {
     let totalQuestions = 0;
