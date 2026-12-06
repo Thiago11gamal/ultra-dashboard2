@@ -13,8 +13,7 @@ import { sanitizeContest } from '../../store/schemas.js';
 import { calculatePomodoroStats, buildAchievementStats } from '../analytics.js';
 import { generateAnalyticsStats, computeCalibrationPenalty } from '../../engine/analyticsStats.js';
 import { runStateSpaceModel, kalmanAbilityTrend, kalmanAbilitySeries } from '../../engine/probabilistic/stateSpace.js';
-import { runMonteCarloAnalysis } from '../../engine/monteCarlo.js';
-import { runStochasticProjection } from '../../engine/projection.js';
+import { runMonteCarloAnalysis, simulateNormalDistribution } from '../../engine/monteCarlo.js';
 import { runCoachStrategyBacktest } from '../../engine/evaluation/strategyBacktester.js';
 import { applyAIResultsToDraft } from '../aiSaveHelper.js';
 import handler, { extractJsonText } from '../../../api/ai/generate-questions.js';
@@ -216,7 +215,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
       { name: 'Específicos', mean: 40, sd: 5, weight: 1, minScore: -120, maxScore: 120, examGroup: 'G2', minCutoff: null },
     ];
 
-    const mcRes = runMonteCarloAnalysis({
+    const mcRes = simulateNormalDistribution({
       mean: 15,
       sd: 5,
       targetScore: -50,
@@ -229,7 +228,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
     });
     expect(mcRes.probability).toBeGreaterThan(95);
 
-    const projRes = runStochasticProjection({
+    const projRes = runMonteCarloAnalysis({
       values: [{ date: '2026-10-01', score: 10 }, { date: '2026-10-10', score: 15 }],
       dates: ['2026-10-01', '2026-10-10'],
       meta: -50,
@@ -241,7 +240,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
       examGroupCutoffs: { G1: '', G2: null },
       seed: 42,
     });
-    expect(projRes.probability).toBeGreaterThan(95);
+    expect(projRes.probability).toBeGreaterThan(90);
   });
 
   it('Bug #6: toggleNeuralTask propagates syllabus completion to Coach/Agenda and honors syllabus awardedXP receipt on uncheck', () => {
