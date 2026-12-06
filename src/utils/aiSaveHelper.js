@@ -120,30 +120,23 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
       if (!draft.simulados || !Array.isArray(draft.simulados)) {
         draft.simulados = safeArray(draft.simulados);
       }
-      const globalEventEff = computeEffectiveScoreRatio(correct, total, {
-        blanks: effectiveScore.blanks,
-        penaltyPerWrong,
-        minScore: domain.min,
-        maxScore: domain.max,
-      });
-      const globalEventPoints = domain.min + globalEventEff.ratio * domain.range;
       const newSimEvent = {
         id: generateId('ai-sim'),
         batchId: assignedBatchId,
         date: todayKey,
         createdAt: newRow.createdAt,
         lastUpdated: newRow.createdAt,
-        minScore: domain.min,
-        maxScore: domain.max,
-        scorePoints: globalEventPoints,
-        scorePct: globalEventEff.ratio * 100,
-        score: globalEventPoints,
+        minScore: rowDomain.min,
+        maxScore: rowDomain.max,
+        scorePoints: rowDomain.min + ratio * rowDomain.range,
+        scorePct: ratio * 100,
+        score: rowDomain.min + ratio * rowDomain.range,
         total,
         correct,
-        blanks: globalEventEff.blanks,
-        wrong: globalEventEff.wrong,
+        blanks: effectiveScore.blanks,
+        wrong: effectiveScore.wrong,
         penaltyPerWrong,
-        netPoints: globalEventEff.netPoints,
+        netPoints: effectiveScore.netPoints,
         timeSpent: timeSpentSecs,
         timedQuestoes: timeSpentSecs > 0 ? total : 0,
         source: 'ai-generated',

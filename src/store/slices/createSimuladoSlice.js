@@ -35,7 +35,7 @@ export const createSimuladoSlice = (set) => ({
         const { minScore: catMin } = resolveCategoryScoreDomain(c, activeData.maxScore, activeData.minScore);
         c.simuladoStats = {
           history: [],
-          average: catMin,
+          average: 0,
           lastAttempt: catMin,
           trend: 'stable',
           level: 'BAIXO'

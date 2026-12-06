@@ -537,10 +537,13 @@ export const createTrashSlice = (set, get) => ({
             typeof get === 'function' &&
             typeof get()?.awardExperience === 'function'
         ) {
-            get().awardExperience(restoredCompletedTaskXp, {
-                skipVersionBump: true,
-                contestId: restoredTaskContestId,
-            });
+            const isSameActiveContest = get()?.appState?.activeId === restoredTaskContestId;
+            get().awardExperience(
+                restoredCompletedTaskXp,
+                isSameActiveContest
+                    ? { skipVersionBump: true }
+                    : { skipVersionBump: true, contestId: restoredTaskContestId }
+            );
         }
     },
 

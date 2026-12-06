@@ -16,6 +16,7 @@ import { runStateSpaceModel, kalmanAbilityTrend, kalmanAbilitySeries } from '../
 import { runMonteCarloAnalysis, simulateNormalDistribution } from '../../engine/monteCarlo.js';
 import { runCoachStrategyBacktest } from '../../engine/evaluation/strategyBacktester.js';
 import { applyAIResultsToDraft } from '../aiSaveHelper.js';
+import { getSafeScore, normalizeScoreValue } from '../measurement.js';
 import handler, { extractJsonText } from '../../../api/ai/generate-questions.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import Simulados from '../../pages/Simulados.jsx';
@@ -312,14 +313,15 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
       'batch-enem'
     );
 
-    // Category row & history stay in [0, 20] -> 75% of 20 = 15
+    // Category row & event store native subject scale [0, 20] -> 75% of 20 = 15
     expect(draft.simuladoRows[0].scorePoints).toBeCloseTo(15, 2);
     expect(draft.categories[0].simuladoStats.history[0].score).toBeCloseTo(15, 2);
-    // Global event in draft.simulados uses contest scale [400, 1000] -> 400 + 0.75 * 600 = 850
-    expect(draft.simulados[0].minScore).toBe(400);
-    expect(draft.simulados[0].maxScore).toBe(1000);
-    expect(draft.simulados[0].scorePoints).toBeCloseTo(850, 2);
-    expect(draft.simulados[0].score).toBeCloseTo(850, 2);
+    expect(draft.simulados[0].minScore).toBe(0);
+    expect(draft.simulados[0].maxScore).toBe(20);
+    expect(draft.simulados[0].scorePoints).toBeCloseTo(15, 2);
+    // Global consumers reading draft.simulados[0] on contest scale [400, 1000] accurately rescale 15/20 -> 850 (not 400!)
+    expect(getSafeScore(draft.simulados[0], 1000, 400)).toBeCloseTo(850, 2);
+    expect(normalizeScoreValue(draft.simulados[0], 1000, 400).points).toBeCloseTo(850, 2);
   });
 
   it('Bug #8: Simulados.jsx keeps today exam as Último Simulado after retroactive entry and preserves object-map flashcardDecks', () => {
@@ -438,7 +440,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
     };
     const simSlice = createSimuladoSlice((fn) => fn(simState));
     simSlice.resetSimuladoStats();
-    expect(simState.appState.contests.enem.categories[0].simuladoStats.average).toBe(400);
+    expect(simState.appState.contests.enem.categories[0].simuladoStats.average).toBe(0);
     expect(simState.appState.contests.enem.categories[0].simuladoStats.lastAttempt).toBe(400);
   });
 

@@ -285,10 +285,27 @@ export function normalizeScoreValue(row, maxScore, minScore = 0) {
     return res;
   };
 
+  const resolveExplicitRowSourceDomain = () => {
+    const rawSrcMin = isStrictNumericInput(r.sourceMinScore)
+      ? Number(r.sourceMinScore)
+      : (isStrictNumericInput(r.minScore) ? Number(r.minScore) : NaN);
+    const rawSrcMax = isStrictNumericInput(r.sourceMaxScore)
+      ? Number(r.sourceMaxScore)
+      : (isStrictNumericInput(r.maxScore) ? Number(r.maxScore) : NaN);
+    if (Number.isFinite(rawSrcMin) && Number.isFinite(rawSrcMax) && rawSrcMax > rawSrcMin) {
+      return { min: rawSrcMin, max: rawSrcMax, range: rawSrcMax - rawSrcMin };
+    }
+    return null;
+  };
+  const explicitRowDomain = resolveExplicitRowSourceDomain();
+
   // ── 2) scorePoints explícito ──────────────────────────────
   const scorePointsRaw = isStrictNumericInput(r.scorePoints) ? Number(r.scorePoints) : NaN;
   if (Number.isFinite(scorePointsRaw)) {
-    const points = clampFinite(scorePointsRaw, domain.min, domain.max, domain.min);
+    const rescaledPts = explicitRowDomain && (explicitRowDomain.min !== domain.min || explicitRowDomain.max !== domain.max)
+      ? domain.min + clampFinite((scorePointsRaw - explicitRowDomain.min) / explicitRowDomain.range, 0, 1, 0) * domain.range
+      : scorePointsRaw;
+    const points = clampFinite(rescaledPts, domain.min, domain.max, domain.min);
     const pct = pointsToPct(points, domain);
     return withDerivedCorrect({
       points, pct,
@@ -474,10 +491,27 @@ export function getSafeScore(row, maxScore, minScore = 0) {
     return typeof val === "boolean" ? NaN : Number(val);
   };
 
+  const rescaleFromRecordDomain = (rawPts, rec) => {
+    if (!Number.isFinite(rawPts) || !rec || typeof rec !== "object") return rawPts;
+    const rawSrcMin = isStrictNumericInput(rec.sourceMinScore)
+      ? Number(rec.sourceMinScore)
+      : (isStrictNumericInput(rec.minScore) ? Number(rec.minScore) : NaN);
+    const rawSrcMax = isStrictNumericInput(rec.sourceMaxScore)
+      ? Number(rec.sourceMaxScore)
+      : (isStrictNumericInput(rec.maxScore) ? Number(rec.maxScore) : NaN);
+    if (Number.isFinite(rawSrcMin) && Number.isFinite(rawSrcMax) && rawSrcMax > rawSrcMin) {
+      if (rawSrcMin !== safeMin || rawSrcMax !== safeMax) {
+        const clampedProp = Math.max(0, Math.min(1, (rawPts - rawSrcMin) / (rawSrcMax - rawSrcMin)));
+        return safeMin + clampedProp * range;
+      }
+    }
+    return rawPts;
+  };
+
   if (typeof row === "number") {
     score = row;
   } else if (isStrictNumericInput(row.scorePoints)) {
-    score = Number(row.scorePoints);
+    score = rescaleFromRecordDomain(Number(row.scorePoints), row);
   } else if (isStrictNumericInput(row.scorePct)) {
     score = safeMin + (Math.max(0, Math.min(100, Number(row.scorePct))) / 100) * range;
   } else if (row.score != null && typeof row.score !== "boolean" && String(row.score).trim() !== "") {
@@ -496,18 +530,8 @@ export function getSafeScore(row, maxScore, minScore = 0) {
     }
     if (isPct && Number.isFinite(score)) {
       score = safeMin + (Math.max(0, Math.min(100, score)) / 100) * range;
-    } else if (
-      Number.isFinite(score) &&
-      isStrictNumericInput(row.sourceMinScore) &&
-      isStrictNumericInput(row.sourceMaxScore) &&
-      Number(row.sourceMaxScore) > Number(row.sourceMinScore)
-    ) {
-      const srcMin = Number(row.sourceMinScore);
-      const srcMax = Number(row.sourceMaxScore);
-      if (srcMin !== safeMin || srcMax !== safeMax) {
-        const clampedProp = Math.max(0, Math.min(1, (score - srcMin) / (srcMax - srcMin)));
-        score = safeMin + clampedProp * range;
-      }
+    } else if (Number.isFinite(score)) {
+      score = rescaleFromRecordDomain(score, row);
     }
   } else if (row.value != null && row.value !== '') {
     score = parseNum(row.value);
