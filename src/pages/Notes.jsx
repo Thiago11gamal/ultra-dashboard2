@@ -22,6 +22,11 @@ export default function Notes() {
 }
 
 function NotesContent({ navigate }) {
+    const activeId = useAppStore(state => state.appState?.activeId || 'default');
+    return <NotesContentForContest key={activeId} navigate={navigate} />;
+}
+
+function NotesContentForContest({ navigate }) {
     const showToast = useToast();
     const activeId = useAppStore(state => state.appState?.activeId || 'default');
     const activeContest = useAppStore(state => state.appState?.contests?.[state.appState?.activeId] || null);
@@ -33,7 +38,7 @@ function NotesContent({ navigate }) {
     const [editingNoteId, setEditingNoteId] = useState(null);
     const [noteForm, setNoteForm] = useState({ title: '', subject: '', content: '' });
     const [showNoteForm, setShowNoteForm] = useState(false);
-    
+
     // FIX: Evitamos recriar o array `|| []` em cada renderização para não quebrar a memoização do useMemo
     const categoriesRaw = activeContest?.categories;
     const simuladoRowsRaw = activeContest?.simuladoRows;
@@ -166,19 +171,27 @@ function NotesContent({ navigate }) {
             showToast('Preencha o título ou conteúdo do resumo.', 'warning');
             return;
         }
+        if (editingNoteId && !studyNotes.some(note => note?.id === editingNoteId)) {
+            setEditingNoteId(null);
+            setShowNoteForm(false);
+            showToast('Este resumo não está mais disponível neste concurso.', 'warning');
+            return;
+        }
         const nowIso = new Date().toISOString();
         const chosenSubj = noteForm.subject || enhancedCategories[0]?.name || 'Geral';
         const matchedCat = enhancedCategories.find(c => c && c.name === chosenSubj);
         setData(contest => {
             if (!contest) return contest;
-            const prevNotes = Array.isArray(contest.studyNotes) ? [...contest.studyNotes] : [];
+            const prevNotes = (Array.isArray(contest.studyNotes)
+                ? contest.studyNotes
+                : Object.values(contest.studyNotes || {})).filter(Boolean);
             let nextNotes;
             if (editingNoteId) {
                 nextNotes = prevNotes.map(n => n && n.id === editingNoteId ? {
                     ...n,
                     title: noteForm.title.trim() || 'Resumo sem título',
                     subject: chosenSubj,
-                    ...(matchedCat?.id ? { categoryId: matchedCat.id } : {}),
+                    categoryId: matchedCat?.id || null,
                     content: noteForm.content.trim(),
                     updatedAt: nowIso
                 } : n);
@@ -188,7 +201,7 @@ function NotesContent({ navigate }) {
                         id: generateId('note'),
                         title: noteForm.title.trim() || 'Resumo sem título',
                         subject: chosenSubj,
-                        ...(matchedCat?.id ? { categoryId: matchedCat.id } : {}),
+                        categoryId: matchedCat?.id || null,
                         content: noteForm.content.trim(),
                         createdAt: nowIso,
                         updatedAt: nowIso
@@ -214,7 +227,9 @@ function NotesContent({ navigate }) {
         });
         setData(contest => {
             if (!contest) return contest;
-            const prevNotes = Array.isArray(contest.studyNotes) ? contest.studyNotes : [];
+            const prevNotes = (Array.isArray(contest.studyNotes)
+                ? contest.studyNotes
+                : Object.values(contest.studyNotes || {})).filter(Boolean);
             const prevDeleted = Array.isArray(contest.deletedStudyNoteIds) ? contest.deletedStudyNoteIds : [];
             return {
                 ...contest,

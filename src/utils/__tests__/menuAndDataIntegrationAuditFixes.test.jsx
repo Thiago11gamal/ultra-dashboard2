@@ -6,6 +6,7 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import {
   mergeContestPayloadPure,
   mergeStudyNotesPure,
+  reconcileUndoState,
   safeguardContest,
   stateStringForSync,
 } from '../cloudSyncMerge';
@@ -15,6 +16,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { createTrashSlice } from '../../store/slices/createTrashSlice';
 import { _urgencyCache, cacheSet } from '../coachCaches';
 import CommandPaletteModal from '../../components/CommandPaletteModal';
+import Notes from '../../pages/Notes';
 import { resolveReturnPath } from '../pomodoroHelpers';
 
 function LocationProbe() {
@@ -218,6 +220,54 @@ describe('Menu & Data Integration Audit Fixes', () => {
       expect(safe.studyNotes).toHaveLength(300);
       expect(safe.studyNotes[0].id).toBe('n-309');
     });
+
+    it('caps real simulations and error-notebook rows independently before cloud sync', () => {
+      const rows = [
+        ...Array.from({ length: 350 }, (_, idx) => ({ id: `real-${idx}` })),
+        ...Array.from({ length: 250 }, (_, idx) => ({
+          id: `error-${idx}`,
+          source: 'manual-error-notebook',
+        })),
+      ];
+
+      const safeRows = safeguardContest({ categories: [], simuladoRows: rows }).simuladoRows;
+
+      expect(safeRows.filter(row => row.source !== 'manual-error-notebook')).toHaveLength(300);
+      expect(safeRows.filter(row => row.source === 'manual-error-notebook')).toHaveLength(200);
+      expect(safeRows.some(row => row.id === 'real-349')).toBe(true);
+      expect(safeRows.some(row => row.id === 'error-249')).toBe(true);
+    });
+
+    it('keeps restored contests and items newer than already-synced tombstones after undo', () => {
+      const preUndo = {
+        activeId: 'c1',
+        version: 3,
+        deletedContestIds: [{ contestId: 'c2', deletedAt: '2026-11-28T12:00:00.000Z' }],
+        contests: {
+          c1: {
+            studyNotes: [],
+            deletedStudyNoteIds: [{ id: 'n1', deletedAt: '2026-11-28T12:00:00.000Z' }],
+          },
+        },
+      };
+      const postUndo = {
+        ...preUndo,
+        contests: {
+          c1: {
+            ...preUndo.contests.c1,
+            studyNotes: [{ id: 'n1', title: 'Restaurada', createdAt: '2026-11-20T12:00:00.000Z' }],
+          },
+          c2: { contestName: 'Restaurado', lastUpdated: '2026-11-20T12:00:00.000Z', categories: [] },
+        },
+      };
+
+      const reconciled = reconcileUndoState(preUndo, postUndo, '2026-11-29T12:00:00.000Z');
+
+      expect(reconciled.deletedContestIds).toEqual([]);
+      expect(Date.parse(reconciled.contests.c2.lastUpdated)).toBeGreaterThan(Date.parse('2026-11-28T12:00:00.000Z'));
+      expect(reconciled.contests.c1.deletedStudyNoteIds).toEqual([]);
+      expect(Date.parse(reconciled.contests.c1.studyNotes[0].updatedAt)).toBeGreaterThan(Date.parse('2026-11-28T12:00:00.000Z'));
+    });
   });
 
   describe('2. Category Slice: safelyMergeDuplicates migrates all cross-menu entities', () => {
@@ -285,7 +335,49 @@ describe('Menu & Data Integration Audit Fixes', () => {
     });
   });
 
-  describe('3. CommandPaletteModal -> Pomodoro return path preservation', () => {
+  describe('3. Notes page keeps mapped study notes intact', () => {
+    it('preserves sibling notes and clears categoryId when a note is moved to Geral', () => {
+      const prevState = useAppStore.getState();
+      useAppStore.setState({
+        ...prevState,
+        appState: {
+          ...(prevState.appState || {}),
+          activeId: 'c-notes-map',
+          contests: {
+            'c-notes-map': {
+              contestName: 'Notas',
+              categories: [{ id: 'cat-port', name: 'Português', tasks: [] }],
+              studyNotes: {
+                0: { id: 'n1', title: 'Resumo A', subject: 'Português', categoryId: 'cat-port', content: 'Texto A' },
+                1: { id: 'n2', title: 'Resumo B', subject: 'Português', categoryId: 'cat-port', content: 'Texto B' },
+              },
+            },
+          },
+        },
+      });
+
+      const { getByText, getAllByTitle, getByDisplayValue, unmount } = render(
+        <MemoryRouter>
+          <Notes />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(getByText(/Caderno de Resumos/));
+      fireEvent.click(getAllByTitle('Editar resumo')[0]);
+      fireEvent.change(getByDisplayValue('Português'), { target: { value: 'Geral' } });
+      fireEvent.click(getByText('Salvar Resumo'));
+
+      const notes = useAppStore.getState().appState.contests['c-notes-map'].studyNotes;
+      expect(notes).toHaveLength(2);
+      expect(notes.find(note => note.id === 'n1').categoryId).toBeNull();
+      expect(notes.find(note => note.id === 'n2').title).toBe('Resumo B');
+
+      unmount();
+      useAppStore.setState(prevState);
+    });
+  });
+
+  describe('4. CommandPaletteModal -> Pomodoro return path preservation', () => {
     it('passes origin route in returnTo and navigation state when launching task from Ctrl+K', () => {
       const startSpy = vi.fn();
       const prevState = useAppStore.getState();
@@ -343,11 +435,44 @@ describe('Menu & Data Integration Audit Fixes', () => {
 
       useAppStore.setState(prevState);
     });
+
+    it('shows a recently used task even when it appears after the initial task collection limit', () => {
+      const prevState = useAppStore.getState();
+      const tasks = Array.from({ length: 50 }, (_, index) => ({
+        id: `task-${index}`,
+        title: `Tópico ${index}`,
+        completed: false,
+      }));
+      useAppStore.setState({
+        ...prevState,
+        appState: {
+          ...(prevState.appState || {}),
+          activeId: 'c-recent',
+          contests: {
+            'c-recent': {
+              categories: [{ id: 'cat-recent', name: 'Direito', tasks }],
+            },
+          },
+        },
+      });
+      localStorage.setItem('ultra-command-palette-recent-v1', JSON.stringify(['t-cat-recent-task-49']));
+
+      const { getByText, unmount } = render(
+        <MemoryRouter>
+          <CommandPaletteModal isOpen={true} onClose={vi.fn()} />
+        </MemoryRouter>
+      );
+
+      expect(getByText('Direito: Tópico 49')).toBeTruthy();
+      unmount();
+      useAppStore.setState(prevState);
+    });
   });
 
-  describe('4. Unified Session Cleanup on Logout', () => {
+  describe('5. Unified Session Cleanup on Logout', () => {
     it('clears pomodoro_study_mode_v1, evolution_ui_prefs_v1:* and route restoration keys', async () => {
       localStorage.setItem('pomodoro_study_mode_v1', 'questoes');
+      localStorage.setItem('ultra-command-palette-recent-v1', '["task-1"]');
       localStorage.setItem('ai_simulado_draft:c1', '{}');
       localStorage.setItem('lastRoute_u1', '/notes');
       localStorage.setItem('quarantine:bad:123', 'corrupt');
@@ -358,6 +483,7 @@ describe('Menu & Data Integration Audit Fixes', () => {
       clearClientSessionKeys();
 
       expect(localStorage.getItem('pomodoro_study_mode_v1')).toBeNull();
+      expect(localStorage.getItem('ultra-command-palette-recent-v1')).toBeNull();
       expect(localStorage.getItem('ai_simulado_draft:c1')).toBeNull();
       expect(localStorage.getItem('lastRoute_u1')).toBeNull();
       expect(localStorage.getItem('quarantine:bad:123')).toBeNull();

@@ -102,6 +102,7 @@ const SESSION_CLEANUP_EXACT_KEYS = [
   'coach_active_flags_v1',
   'coach_features_v1',
   'coach_manual_flag_overrides_v1',
+  'ultra-command-palette-recent-v1',
 ];
 
 const LOCAL_CLEANUP_PREFIXES = [

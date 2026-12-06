@@ -235,7 +235,9 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const rawWeight = resolvedWeightInfo.rawWeight;
     const boundedWeight = resolvedWeightInfo.boundedWeight;
     const weight = boundedWeight * 20;
-    const weightLabel = boundedWeight <= 3 ? '1 — Baixa' : boundedWeight <= 7 ? '2 — Média' : '3 — Alta';
+    const weightLabel = rawWeight === 0
+        ? '0 — Ignorada (P0)'
+        : (boundedWeight <= 3 ? '1 — Baixa' : boundedWeight <= 7 ? '2 — Média' : '3 — Alta');
 
     let daysToExam = null;
     // ✅ FIX: Verificar se safeOptions.user existe antes de acessar goalDate
@@ -1115,7 +1117,15 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         ? mssdVolatility
         : 0;
     const volatilityRiskPct = clamp((safeMssdVolatility / domain) * 100, 0, 35);
-    const weightMultiplier = 1 + ((boundedWeight - 5) / 5) * 0.40;
+    const hasExplicitMinCutoff =
+        safeCategory?.minCutoff !== undefined &&
+        safeCategory?.minCutoff !== null &&
+        typeof safeCategory.minCutoff !== 'boolean' &&
+        String(safeCategory.minCutoff).trim() !== '' &&
+        Number.isFinite(Number(safeCategory.minCutoff));
+    const weightMultiplier = Number(metrics.rawWeight) === 0
+        ? (hasExplicitMinCutoff ? 0.68 : 0.20)
+        : (1 + ((boundedWeight - 5) / 5) * 0.40);
     const crunchMultiplier = getCrunchMultiplier(
         daysToExam,
         rootActivityDate,
@@ -1309,15 +1319,18 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
     // Usa pesos brutos positivos reais para idealShare (evita clamp [1..10] que distorcia editais com pesos 10..50)
     const totalSyllabusWeight = allCategoriesSafe.reduce((sum, category) =>
         category ? sum + resolveCoachEffectiveWeight(category, allCategoriesSafe, options).rawWeight : sum, 0);
-    const rawCatWeight = Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) > 0
-        ? Number(metrics.rawWeight)
-        : (Number.isFinite(Number(metrics.boundedWeight)) && Number(metrics.boundedWeight) > 0
-            ? Number(metrics.boundedWeight)
-            : (Number.isFinite(Number(metrics.weight)) && Number(metrics.weight) > 0 ? Number(metrics.weight) : 5));
-    const safeRawWeight = Math.max(1e-6, rawCatWeight);
-    const idealShare = totalSyllabusWeight > 0
-        ? safeRawWeight / totalSyllabusWeight
-        : (1 / activeCount);
+    const isExplicitZeroWeight = Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) === 0;
+    const rawCatWeight = isExplicitZeroWeight
+        ? 0
+        : (Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) > 0
+            ? Number(metrics.rawWeight)
+            : (Number.isFinite(Number(metrics.boundedWeight)) && Number(metrics.boundedWeight) > 0
+                ? Number(metrics.boundedWeight)
+                : (Number.isFinite(Number(metrics.weight)) && Number(metrics.weight) > 0 ? Number(metrics.weight) : 5)));
+    const safeRawWeight = isExplicitZeroWeight ? 0 : Math.max(1e-6, rawCatWeight);
+    const idealShare = isExplicitZeroWeight
+        ? 0
+        : (totalSyllabusWeight > 0 ? safeRawWeight / totalSyllabusWeight : (1 / activeCount));
     // FIX-C04: tolerance relativa (30% do ideal ou 5%, o que for menor).
     // Antes, tolerance=0.05 fixo impedia boost para idealShare < 0.05
     // (ex: 15 matérias com pesos iguais → idealShare ≈ 0.067).

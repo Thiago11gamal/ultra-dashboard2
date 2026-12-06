@@ -8,7 +8,9 @@ import {
 import { useToast } from '../hooks/useToast';
 import { normalizeDate, getDateKey, formatDuration as globalFormatDuration } from '../utils/dateHelper';
 import ConfirmModal from './ConfirmModal';
-import { getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { combinedPenaltyPerWrong, getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { computeEffectiveScoreRatio } from '../utils/scoreHelper';
+import { useAppStore } from '../store/useAppStore';
 
 const formatDuration = (minutes) => {
     return globalFormatDuration((minutes || 0) / 60);
@@ -26,8 +28,16 @@ const StudyHistory = React.memo(function StudyHistory({
     simuladoRows: rawSimuladoRows = [],
     onDeleteSession,
     onDeleteSimulado,
+    penaltyPerWrong: propPenalty,
     mode = 'full' // 'full', 'sessions', 'performance'
 }) {
+    const storePenalty = useAppStore((state) => {
+        const id = state.appState?.activeId;
+        return Math.max(0, Number(state.appState?.contests?.[id]?.penaltyPerWrong) || 0);
+    });
+    const effectiveContestPenalty = propPenalty !== undefined
+        ? Math.max(0, Number(propPenalty) || 0)
+        : storePenalty;
     const studySessions = useMemo(
         () => (Array.isArray(rawStudySessions) ? rawStudySessions : Object.values(rawStudySessions || {})).filter(Boolean),
         [rawStudySessions]
@@ -42,12 +52,18 @@ const StudyHistory = React.memo(function StudyHistory({
     const simuladoRows = useMemo(
         () => Object.values(rawSimuladoRows || {})
             .filter(isRealSimuladoRow)
-            .map(row => ({
-                ...row,
-                subject: row.subject || row.categoryName || row.materia || row.disciplina,
-                total: getSimuladoRowTotal(row),
-                correct: getSimuladoRowCorrect(row),
-            }))
+            .map(row => {
+                const tot = getSimuladoRowTotal(row);
+                const cor = getSimuladoRowCorrect(row);
+                const blanks = tot > 0 ? Math.min(Math.max(0, tot - cor), Math.max(0, Number(row.blanks) || 0)) : 0;
+                return {
+                    ...row,
+                    subject: row.subject || row.categoryName || row.materia || row.disciplina,
+                    total: tot,
+                    correct: cor,
+                    blanks,
+                };
+            })
             .filter(row => row.total > 0 && row.subject),
         [rawSimuladoRows]
     );
@@ -463,37 +479,60 @@ const StudyHistory = React.memo(function StudyHistory({
                                 );
                             }
 
+                            const computeRowsEffectivePct = (rowsList, correctSum, totalSum, blanksSum = 0) => {
+                                if (!(totalSum > 0) || !Number.isFinite(correctSum) || !Number.isFinite(totalSum)) return 0;
+                                const safeC = Math.max(0, Math.min(totalSum, correctSum));
+                                const safeB = Math.max(0, Math.min(totalSum - safeC, Number(blanksSum) || 0));
+                                const penalty = combinedPenaltyPerWrong(rowsList, effectiveContestPenalty);
+                                const eff = computeEffectiveScoreRatio(safeC, totalSum, {
+                                    blanks: safeB,
+                                    penaltyPerWrong: penalty,
+                                    minScore: 0,
+                                    maxScore: 100,
+                                });
+                                return Math.max(0, Math.min(100, Math.round(eff.ratio * 100)));
+                            };
+
                             // Estatísticas Globais Acumuladas
                             let totalGlobalQuestions = 0;
                             let totalGlobalCorrect = 0;
+                            let totalGlobalBlanks = 0;
+                            const allGroupedRows = [];
                             const uniqueTopicStats = new Map();
 
                             groupedSimulados.forEach(group => {
                                 group.rows.forEach(r => {
                                     totalGlobalQuestions += r.total;
                                     totalGlobalCorrect += r.correct;
+                                    totalGlobalBlanks += (Number(r.blanks) || 0);
+                                    allGroupedRows.push(r);
 
                                     const topicLabel = String(r.topic || '').trim() || 'Geral';
                                     const tKey = `${r.subject}__${topicLabel}`;
                                     if (!uniqueTopicStats.has(tKey)) {
-                                        uniqueTopicStats.set(tKey, { correct: 0, total: 0 });
+                                        uniqueTopicStats.set(tKey, { correct: 0, total: 0, blanks: 0, rows: [] });
                                     }
                                     const current = uniqueTopicStats.get(tKey);
                                     current.correct += r.correct;
                                     current.total += r.total;
+                                    current.blanks += (Number(r.blanks) || 0);
+                                    current.rows.push(r);
                                 });
                             });
 
-                            const globalAllTimePct = totalGlobalQuestions > 0
-                                ? Math.max(0, Math.min(100, Math.round((totalGlobalCorrect / totalGlobalQuestions) * 100)))
-                                : 0;
+                            const globalAllTimePct = computeRowsEffectivePct(
+                                allGroupedRows,
+                                totalGlobalCorrect,
+                                totalGlobalQuestions,
+                                totalGlobalBlanks
+                            );
 
                             let dominatedCount = 0;
                             let attentionCount = 0;
                             let criticalCount = 0;
 
-                            uniqueTopicStats.forEach(({ correct, total }) => {
-                                const pct = (total > 0 && Number.isFinite(correct) && Number.isFinite(total)) ? Math.round((correct / total) * 100) : 0;
+                            uniqueTopicStats.forEach(({ correct, total, blanks, rows: tRows }) => {
+                                const pct = computeRowsEffectivePct(tRows, correct, total, blanks);
                                 if (pct >= 70) dominatedCount++;
                                 else if (pct >= 50) attentionCount++;
                                 else criticalCount++;
@@ -581,31 +620,37 @@ const StudyHistory = React.memo(function StudyHistory({
                             const processSimulado = (validRows) => {
                                 const totalQuestions = validRows.reduce((acc, r) => acc + r.total, 0);
                                 const totalCorrect = validRows.reduce((acc, r) => acc + r.correct, 0);
-                                const globalPct = totalQuestions > 0 ? Math.max(0, Math.min(100, Math.round((totalCorrect / totalQuestions) * 100))) : 0;
+                                const totalBlanks = validRows.reduce((acc, r) => acc + (Number(r.blanks) || 0), 0);
+                                const globalPct = computeRowsEffectivePct(validRows, totalCorrect, totalQuestions, totalBlanks);
 
                                 const subjectMap = {};
                                 validRows.forEach(row => {
                                     const subj = String(row.subject || '').trim();
                                     const top = String(row.topic || '').trim() || 'Geral';
                                     if (!subjectMap[subj]) {
-                                        subjectMap[subj] = { name: subj, correct: 0, total: 0, topicMap: {} };
+                                        subjectMap[subj] = { name: subj, correct: 0, total: 0, blanks: 0, rows: [], topicMap: {} };
                                     }
                                     const tot = row.total;
                                     const cor = row.correct;
+                                    const blk = Number(row.blanks) || 0;
                                     subjectMap[subj].correct += cor;
                                     subjectMap[subj].total += tot;
+                                    subjectMap[subj].blanks += blk;
+                                    subjectMap[subj].rows.push(row);
 
                                     if (!subjectMap[subj].topicMap[top]) {
-                                        subjectMap[subj].topicMap[top] = { name: top, correct: 0, total: 0 };
+                                        subjectMap[subj].topicMap[top] = { name: top, correct: 0, total: 0, blanks: 0, rows: [] };
                                     }
                                     subjectMap[subj].topicMap[top].correct += cor;
                                     subjectMap[subj].topicMap[top].total += tot;
+                                    subjectMap[subj].topicMap[top].blanks += blk;
+                                    subjectMap[subj].topicMap[top].rows.push(row);
                                 });
 
                                 let subjects = Object.values(subjectMap).map(subj => {
                                     let topics = Object.values(subj.topicMap).map(t => {
                                         const safeC = Math.min(t.correct, t.total);
-                                        const pct = t.total > 0 ? Math.round((safeC / t.total) * 100) : 0;
+                                        const pct = computeRowsEffectivePct(t.rows, safeC, t.total, t.blanks);
                                         return {
                                             ...t,
                                             correct: safeC,
@@ -632,7 +677,7 @@ const StudyHistory = React.memo(function StudyHistory({
                                     });
 
                                     const safeSubjC = Math.min(subj.correct, subj.total);
-                                    const subjPct = subj.total > 0 ? Math.round((safeSubjC / subj.total) * 100) : 0;
+                                    const subjPct = computeRowsEffectivePct(subj.rows, safeSubjC, subj.total, subj.blanks);
 
                                     return {
                                         ...subj,

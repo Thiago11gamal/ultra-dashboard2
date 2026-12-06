@@ -192,10 +192,19 @@ const PerformanceTable = ({ categories = [], maxScore = 100, minScore = 0 }) => 
                             {sortedCategories.map((category, index) => {
                                 const totalQuestions = category.totalVolume;
                                 const totalCorrect = Math.max(0, Math.round(category.correct));
-                                const totalWrong = Math.max(0, totalQuestions - totalCorrect);
+                                const totalWrong = Number.isFinite(Number(category.wrong))
+                                    ? Math.max(0, Math.min(totalQuestions - totalCorrect, Math.round(Number(category.wrong))))
+                                    : Math.max(0, totalQuestions - totalCorrect);
+                                const totalBlanks = Math.max(0, totalQuestions - totalCorrect - totalWrong);
                                 const netBalance = category.balance;
                                 const percentCorrect = category.percentCorrect;
-                                const pctBar = Math.max(0, Math.min(100, percentCorrect));
+                                const pctBar = totalQuestions > 0
+                                    ? Math.max(0, Math.min(100, (totalCorrect / totalQuestions) * 100))
+                                    : Math.max(0, Math.min(100, percentCorrect));
+                                const pctWrongBar = totalQuestions > 0
+                                    ? Math.max(0, Math.min(100 - pctBar, (totalWrong / totalQuestions) * 100))
+                                    : (100 - pctBar);
+                                const pctBlankBar = Math.max(0, 100 - pctBar - pctWrongBar);
                                 const categoryAvgMax = hasValidFiniteNumber(category.maxScore)
                                     ? Number(category.maxScore)
                                     : maxScore;
@@ -278,10 +287,16 @@ const PerformanceTable = ({ categories = [], maxScore = 100, minScore = 0 }) => 
                                                                 style={{ width: `${pctBar}%` }}
                                                             />
                                                         )}
-                                                        {pctBar < 100 && (
+                                                        {pctBlankBar > 0 && (
+                                                            <div
+                                                                className="h-full bg-slate-600/60"
+                                                                style={{ width: `${pctBlankBar}%` }}
+                                                            />
+                                                        )}
+                                                        {pctWrongBar > 0 && (
                                                             <div
                                                                 className="h-full bg-gradient-to-r from-rose-600 to-rose-400 opacity-80"
-                                                                style={{ width: `${100 - pctBar}%` }}
+                                                                style={{ width: `${pctWrongBar}%` }}
                                                             />
                                                         )}
                                                     </div>
@@ -290,6 +305,9 @@ const PerformanceTable = ({ categories = [], maxScore = 100, minScore = 0 }) => 
                                                 )}
                                                 <div className="flex justify-between text-[8px] font-black uppercase tracking-tighter opacity-80">
                                                     <span className="text-emerald-400 font-bold">{totalCorrect.toLocaleString('pt-BR')} AC</span>
+                                                    {totalBlanks > 0 && (
+                                                        <span className="text-slate-400 font-bold">{totalBlanks.toLocaleString('pt-BR')} BR</span>
+                                                    )}
                                                     <span className="text-rose-400 font-bold">{Math.round(totalWrong).toLocaleString('pt-BR')} ER</span>
                                                 </div>
                                             </div>

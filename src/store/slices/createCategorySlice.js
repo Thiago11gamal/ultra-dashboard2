@@ -426,21 +426,31 @@ export const createCategorySlice = (set, get) => ({
                     sanitizedFields.name = trimmed;
                 }
             }
-            Object.assign(category, sanitizedFields);
+            let validParsedWeight = null;
             if (sanitizedFields.weight !== undefined) {
-                const parsedWeight = Number(sanitizedFields.weight);
-                if (Number.isFinite(parsedWeight) && parsedWeight > 0) {
-                    category.weight = parsedWeight;
-                    const isEqualMode = typeof activeData.mcEqualWeights === 'boolean'
-                        ? activeData.mcEqualWeights
-                        : Boolean(state.appState?.mcEqualWeights);
-                    if (!isEqualMode && activeData.mcWeights && typeof activeData.mcWeights === 'object') {
-                        if (targetId && activeData.mcWeights[targetId] !== undefined) {
-                            activeData.mcWeights[targetId] = parsedWeight;
-                        }
-                        if (category.name && activeData.mcWeights[category.name] !== undefined) {
-                            activeData.mcWeights[category.name] = parsedWeight;
-                        }
+                const hasWeightVal =
+                    sanitizedFields.weight !== null &&
+                    typeof sanitizedFields.weight !== 'boolean' &&
+                    String(sanitizedFields.weight).trim() !== '';
+                const parsedWeight = hasWeightVal ? Number(sanitizedFields.weight) : NaN;
+                if (Number.isFinite(parsedWeight) && parsedWeight >= 0) {
+                    sanitizedFields.weight = parsedWeight;
+                    validParsedWeight = parsedWeight;
+                } else {
+                    delete sanitizedFields.weight;
+                }
+            }
+            Object.assign(category, sanitizedFields);
+            if (validParsedWeight !== null) {
+                const isEqualMode = typeof activeData.mcEqualWeights === 'boolean'
+                    ? activeData.mcEqualWeights
+                    : Boolean(state.appState?.mcEqualWeights);
+                if (!isEqualMode && activeData.mcWeights && typeof activeData.mcWeights === 'object') {
+                    if (targetId && activeData.mcWeights[targetId] !== undefined) {
+                        activeData.mcWeights[targetId] = validParsedWeight;
+                    }
+                    if (category.name && activeData.mcWeights[category.name] !== undefined) {
+                        activeData.mcWeights[category.name] = validParsedWeight;
                     }
                 }
             }

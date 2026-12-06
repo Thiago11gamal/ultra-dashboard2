@@ -160,6 +160,38 @@ describe("measurement", () => {
     expect(norm.total).toBe(50);
   });
 
+  it("normaliza score em pontos usando o domínio declarado pela própria linha", () => {
+    const norm = normalizeScoreValue(
+      { score: 40, isPercentage: false, minScore: 0, maxScore: 50 },
+      100,
+      0
+    );
+
+    expect(norm.points).toBe(80);
+    expect(norm.pct).toBe(80);
+  });
+
+  it("sanitiza uma linha de score uma única vez ao converter seu domínio", () => {
+    const first = sanitizeSimuladoRow(
+      { scorePoints: 160, minScore: 0, maxScore: 200, date: '2026-01-01' },
+      100,
+      0
+    );
+    const second = normalizeScoreValue(first, 100, 0);
+
+    expect(first).toMatchObject({ minScore: 0, maxScore: 100, scorePoints: 80 });
+    expect(second.points).toBe(80);
+  });
+
+  it("deduplica timestamp ISO noturno com a data local de Manaus", () => {
+    const rows = [
+      { subject: 'Português', date: '2026-12-07T02:15:00.000Z', score: 80, isPercentage: true },
+      { subject: 'Português', date: '2026-12-06', score: 80, isPercentage: true },
+    ];
+
+    expect(deduplicateSimulados(rows, { maxScore: 100, minScore: 0 })).toHaveLength(1);
+  });
+
   it("latestByDate retorna o mais recente por data real", () => {
     const rows = [
       { date: "2026-01-01", id: "a" },

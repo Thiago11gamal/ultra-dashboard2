@@ -3,7 +3,7 @@ import { logger } from './logger';
 import { isSubjectMatch, normalize } from './normalization';
 import { getSafeScore } from './scoreHelper.js';
 import { toArray } from './normalize.js';
-import { isCategoryTombstoned, simuladoRecordKey } from './tombstones.js';
+import { isCategoryTombstoned, removeCategoryTombstone, simuladoRecordKey } from './tombstones.js';
 import { computeCategorySimuladoStats, isRealSimuladoRow, reconcileContestCategoriesHistory } from './simuladoReconciler.js';
 import { getDateKey, toDateMs as parseDateMs } from './dateHelper.js';
 import { reconcileContestCalibration } from './simuladoCalibration.js';
@@ -98,7 +98,14 @@ export const safeguardContest = (contest) => {
     historicalCutoffs: toArray(contest.historicalCutoffs).slice(-150),
     studyLogs: toArray(contest.studyLogs).slice(-SYNC_LOG_CAP),
     studySessions: toArray(contest.studySessions).slice(-SYNC_LOG_CAP),
-    simuladoRows: toArray(contest.simuladoRows).slice(-300),
+    simuladoRows: (() => {
+      const allRows = toArray(contest.simuladoRows).filter(Boolean);
+      const realRows = allRows.filter((r) => r?.source !== 'manual-error-notebook').slice(-300);
+      const errNotebookRows = allRows.filter((r) => r?.source === 'manual-error-notebook').slice(-200);
+      if (realRows.length + errNotebookRows.length === allRows.length) return allRows;
+      const kept = new Set([...realRows, ...errNotebookRows]);
+      return allRows.filter((r) => kept.has(r));
+    })(),
     calibrationAuditLog: toArray(contest.calibrationAuditLog).slice(-150),
     calibrationEvents: toArray(contest.calibrationEvents).slice(-150),
     coachPlan: toArray(contest.coachPlan).slice(-100),
@@ -1309,5 +1316,236 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
     activeId: activeId || local.activeId || cloud.activeId,
     version: nextVersion,
     lastUpdated: nextLastUpdated
+  };
+};
+
+/**
+ * Reconcilia estado após Desfazer (Zundo Undo) para impedir que tombstones já sincronizados
+ * na nuvem apaguem novamente concursos, categorias ou itens restaurados.
+ */
+export const reconcileUndoState = (preUndoState, postUndoState, nowIso = new Date().toISOString()) => {
+  if (!postUndoState || typeof postUndoState !== 'object') return postUndoState;
+
+  const preContests = (preUndoState?.contests && typeof preUndoState.contests === 'object')
+    ? preUndoState.contests
+    : {};
+  const rawPostContests = (postUndoState.contests && typeof postUndoState.contests === 'object')
+    ? postUndoState.contests
+    : null;
+
+  let maxTombMs = toSafeMs(nowIso);
+  const bumpMaxMs = (list) => {
+    toArray(list).forEach((entry) => {
+      if (!entry) return;
+      const ms = typeof entry === 'object' ? toSafeMs(entry.deletedAt || entry.updatedAt || entry.lastUpdated) : 0;
+      if (ms > maxTombMs) maxTombMs = ms;
+    });
+  };
+  bumpMaxMs(preUndoState?.deletedContestIds);
+  bumpMaxMs(preUndoState?.trash);
+  Object.values(preContests).forEach((c) => {
+    if (!c || typeof c !== 'object') return;
+    bumpMaxMs(c.deletedStudyNoteIds);
+    bumpMaxMs(c.deletedFlashcardDeckIds);
+    bumpMaxMs(c.deletedFlashcardCardIds);
+    bumpMaxMs(c.deletedAgendaIds);
+    bumpMaxMs(c.deletedStudySessionIds);
+    bumpMaxMs(c.deletedStudyLogIds);
+    bumpMaxMs(c.deletedSimuladoRowIds);
+    bumpMaxMs(c.deletedSimuladoIds);
+    toArray(c.categories).forEach((cat) => bumpMaxMs(cat?.deletedTaskIds));
+  });
+
+  const stampIso = new Date(Math.max(Date.now(), toSafeMs(nowIso), maxTombMs + 1)).toISOString();
+  const preVersion = Number(preUndoState?.version) || 0;
+  const postVersion = Number(postUndoState.version) || 0;
+  const preActiveId = preUndoState?.activeId;
+  const postActiveId = postUndoState.activeId;
+
+  if (!rawPostContests) {
+    return {
+      ...postUndoState,
+      version: Math.max(preVersion, postVersion) + 1,
+      lastUpdated: stampIso,
+    };
+  }
+
+  const stampIfRestoredOrChanged = (postList, preList, getKey) => {
+    const safePost = toArray(postList);
+    const safePre = toArray(preList);
+    const preByKey = new Map();
+    safePre.forEach((item) => {
+      if (!item || typeof item !== 'object') return;
+      const k = getKey(item);
+      if (k) preByKey.set(k, item);
+    });
+    let changed = !Array.isArray(postList);
+    const nextList = safePost.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const k = getKey(item);
+      const preItem = k ? preByKey.get(k) : null;
+      if (!preItem || preItem !== item) {
+        changed = true;
+        return { ...item, updatedAt: stampIso, lastUpdated: stampIso };
+      }
+      return item;
+    });
+    return { list: changed ? nextList : postList, liveKeys: new Set(safePost.map(getKey).filter(Boolean)) };
+  };
+
+  const filterTombstones = (tombList, liveKeys) => {
+    if (!Array.isArray(tombList) || tombList.length === 0 || liveKeys.size === 0) return tombList;
+    return tombList.filter((entry) => {
+      if (!entry) return false;
+      const id = typeof entry === 'object' ? String(entry.id ?? '') : String(entry);
+      return !id || !liveKeys.has(id);
+    });
+  };
+
+  const idKey = (it) => (it?.id != null ? String(it.id) : '');
+  const simKey = (it) => simuladoRecordKey(it) || (it?.id != null ? String(it.id) : '');
+
+  const nextContests = { ...rawPostContests };
+  Object.keys(nextContests).forEach((cid) => {
+    const postC = nextContests[cid];
+    if (!postC || typeof postC !== 'object') return;
+    const preC = preContests[cid];
+    const isTouched = !preC || preC !== postC || cid === postActiveId || cid === preActiveId;
+    if (!isTouched) return;
+
+    const updatedContest = { ...postC, lastUpdated: stampIso };
+
+    // Categorias e tarefas
+    const preCatsById = new Map();
+    toArray(preC?.categories).forEach((c) => {
+      if (c && c.id != null) preCatsById.set(String(c.id), c);
+    });
+    const postCats = toArray(postC.categories);
+    updatedContest.categories = postCats.map((cat) => {
+      if (!cat || typeof cat !== 'object') return cat;
+      removeCategoryTombstone(cat.id, cat.name, cid);
+      const preCat = cat.id != null ? preCatsById.get(String(cat.id)) : null;
+      const { list: nextTasks, liveKeys: liveTaskIds } = stampIfRestoredOrChanged(
+        cat.tasks,
+        preCat?.tasks,
+        (t) => (t?.id != null ? String(t.id) : normalize(t?.text || t?.title || ''))
+      );
+      const liveTaskNorms = new Set(
+        toArray(nextTasks).map((t) => normalize(t?.text || t?.title || '')).filter(Boolean)
+      );
+      const nextDeletedTaskIds = Array.isArray(cat.deletedTaskIds)
+        ? cat.deletedTaskIds.filter((e) => {
+            if (!e) return false;
+            const eId = e.id != null ? String(e.id) : '';
+            const eText = e.text ? normalize(e.text) : '';
+            if (eId && liveTaskIds.has(eId)) return false;
+            if (eText && liveTaskNorms.has(eText)) return false;
+            return true;
+          })
+        : cat.deletedTaskIds;
+      if (!preCat || preCat !== cat || nextTasks !== cat.tasks) {
+        return {
+          ...cat,
+          tasks: nextTasks,
+          ...(nextDeletedTaskIds !== undefined ? { deletedTaskIds: nextDeletedTaskIds } : {}),
+          updatedAt: stampIso,
+          lastUpdated: stampIso,
+        };
+      }
+      return cat;
+    });
+
+    if (postC.studyNotes !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.studyNotes, preC?.studyNotes, idKey);
+      updatedContest.studyNotes = list;
+      if (updatedContest.deletedStudyNoteIds) {
+        updatedContest.deletedStudyNoteIds = filterTombstones(updatedContest.deletedStudyNoteIds, liveKeys);
+      }
+    }
+
+    if (postC.flashcardDecks !== undefined) {
+      const preDecksById = new Map();
+      toArray(preC?.flashcardDecks).forEach((d) => {
+        if (d && d.id != null) preDecksById.set(String(d.id), d);
+      });
+      const liveDeckIds = new Set();
+      const liveCardIds = new Set();
+      updatedContest.flashcardDecks = toArray(postC.flashcardDecks).map((deck) => {
+        if (!deck || typeof deck !== 'object') return deck;
+        if (deck.id != null) liveDeckIds.add(String(deck.id));
+        const preDeck = deck.id != null ? preDecksById.get(String(deck.id)) : null;
+        const { list: nextCards, liveKeys: cardKeys } = stampIfRestoredOrChanged(deck.cards, preDeck?.cards, idKey);
+        cardKeys.forEach((k) => liveCardIds.add(k));
+        if (!preDeck || preDeck !== deck || nextCards !== deck.cards) {
+          return { ...deck, cards: nextCards, updatedAt: stampIso, lastUpdated: stampIso };
+        }
+        return deck;
+      });
+      if (updatedContest.deletedFlashcardDeckIds) {
+        updatedContest.deletedFlashcardDeckIds = filterTombstones(updatedContest.deletedFlashcardDeckIds, liveDeckIds);
+      }
+      if (updatedContest.deletedFlashcardCardIds) {
+        updatedContest.deletedFlashcardCardIds = filterTombstones(updatedContest.deletedFlashcardCardIds, liveCardIds);
+      }
+    }
+
+    if (postC.agenda !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.agenda, preC?.agenda, idKey);
+      updatedContest.agenda = list;
+      if (updatedContest.deletedAgendaIds) {
+        updatedContest.deletedAgendaIds = filterTombstones(updatedContest.deletedAgendaIds, liveKeys);
+      }
+    }
+
+    if (postC.studySessions !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.studySessions, preC?.studySessions, idKey);
+      updatedContest.studySessions = list;
+      if (updatedContest.deletedStudySessionIds) {
+        updatedContest.deletedStudySessionIds = filterTombstones(updatedContest.deletedStudySessionIds, liveKeys);
+      }
+    }
+
+    if (postC.studyLogs !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.studyLogs, preC?.studyLogs, idKey);
+      updatedContest.studyLogs = list;
+      if (updatedContest.deletedStudyLogIds) {
+        updatedContest.deletedStudyLogIds = filterTombstones(updatedContest.deletedStudyLogIds, liveKeys);
+      }
+    }
+
+    if (postC.simuladoRows !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.simuladoRows, preC?.simuladoRows, simKey);
+      updatedContest.simuladoRows = list;
+      if (updatedContest.deletedSimuladoRowIds) {
+        updatedContest.deletedSimuladoRowIds = filterTombstones(updatedContest.deletedSimuladoRowIds, liveKeys);
+      }
+    }
+
+    if (postC.simulados !== undefined) {
+      const { list, liveKeys } = stampIfRestoredOrChanged(postC.simulados, preC?.simulados, simKey);
+      updatedContest.simulados = list;
+      if (updatedContest.deletedSimuladoIds) {
+        updatedContest.deletedSimuladoIds = filterTombstones(updatedContest.deletedSimuladoIds, liveKeys);
+      }
+    }
+
+    nextContests[cid] = updatedContest;
+  });
+
+  const liveContestIds = new Set(Object.keys(nextContests));
+  const nextDeletedContestIds = Array.isArray(postUndoState.deletedContestIds)
+    ? postUndoState.deletedContestIds.filter((entry) => {
+        if (!entry) return false;
+        const cid = typeof entry === 'object' ? String(entry.contestId || entry.id || '') : String(entry);
+        return cid && !liveContestIds.has(cid);
+      })
+    : postUndoState.deletedContestIds;
+
+  return {
+    ...postUndoState,
+    contests: nextContests,
+    ...(nextDeletedContestIds !== undefined ? { deletedContestIds: nextDeletedContestIds } : {}),
+    version: Math.max(preVersion, postVersion) + 1,
+    lastUpdated: stampIso,
   };
 };

@@ -95,7 +95,6 @@ function CommandPaletteDialog({ onClose }) {
       tasks.forEach((tsk) => {
         const title = tsk.title || tsk.text || '';
         if (!title) return;
-        if (!q && list.length > 32) return;
         if (!q || normalize(`${cat.name} ${title}`).includes(q)) {
           list.push({
             id: `t-${cat.id}-${tsk.id || title}`,

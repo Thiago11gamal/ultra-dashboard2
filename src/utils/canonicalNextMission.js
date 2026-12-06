@@ -10,7 +10,7 @@ import { getCoachFeature } from './coachFeatures.js';
 import { isSystemAlertTask, parseCoachTask } from './coachText.js';
 import { normalize, isSubjectMatch } from './normalization.js';
 import { normalizePriority } from './colorHelper.js';
-import { getDateKey, normalizeDate } from './dateHelper.js';
+import { getDateKey, normalizeDate, parseNoonLocal } from './dateHelper.js';
 import { getFlashcardDueTodayCount } from './analytics.js';
 import { resolveUserTargetScorePoints } from './scoreHelper.js';
 
@@ -115,7 +115,8 @@ export function resolveCanonicalNextMission({
 
   const refDate = now ? (normalizeDate(now) || new Date()) : new Date();
   const todayKey = getDateKey(refDate);
-  const todayDayKey = DAY_KEYS_BY_JS_DAY[refDate.getDay()];
+  const manausNoon = (todayKey && parseNoonLocal(todayKey)) || refDate;
+  const todayDayKey = DAY_KEYS_BY_JS_DAY[manausNoon.getDay()];
 
   const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;
   const safeMin = Number.isFinite(Number(minScore)) ? Math.min(Number(minScore), safeMax - 1) : 0;

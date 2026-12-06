@@ -832,14 +832,17 @@ export default React.memo(function EvolutionChart({
         [simuladoRows]
     );
 
-    // RIGOR-09 FIX: Recuperar os pesos e penalidade do store antes da hidratação de linhas órfãs
-    const { activeContestId, mcWeights, historicalCutoffs, examDurationMinutes, examTotalQuestions, examBoard, penaltyPerWrong, examGroupCutoffs } = useAppStore(
+    // RIGOR-09 FIX: Recuperar os pesos, modo de pesos iguais e penalidade do store antes da hidratação de linhas órfãs
+    const { activeContestId, mcWeights, mcEqualWeights, historicalCutoffs, examDurationMinutes, examTotalQuestions, examBoard, penaltyPerWrong, examGroupCutoffs } = useAppStore(
         useShallow((state) => {
             const currentId = state.appState?.activeId || 'default';
             const contest = state.appState?.contests?.[currentId];
             return {
                 activeContestId: currentId,
                 mcWeights: contest?.mcWeights || EMPTY_OBJECT,
+                mcEqualWeights: typeof contest?.mcEqualWeights === 'boolean'
+                    ? contest.mcEqualWeights
+                    : (state.appState?.mcEqualWeights ?? true),
                 historicalCutoffs: contest?.historicalCutoffs || EMPTY_ARRAY,
                 examDurationMinutes: contest?.examDurationMinutes ?? null,
                 examTotalQuestions: contest?.examTotalQuestions ?? null,
@@ -872,9 +875,20 @@ export default React.memo(function EvolutionChart({
         []
     );
 
+    const effectiveMcWeights = useMemo(() => {
+        if (!mcEqualWeights) return mcWeights;
+        const equalMap = {};
+        categories.forEach((cat) => {
+            if (!cat) return;
+            if (cat.id != null) equalMap[cat.id] = 1;
+            if (cat.name != null) equalMap[cat.name] = 1;
+        });
+        return equalMap;
+    }, [mcEqualWeights, mcWeights, categories]);
+
     const [activeEngine, setActiveEngine] = useState(initialUiPrefs.activeEngine);
     const [selectedSubjectId, setFocusSubjectId] = useState(null);
-    const { timeline, heatmapData, globalMetrics, activeCategories } = useChartData(categories, mcWeights, maxScore, minScore);
+    const { timeline, heatmapData, globalMetrics, activeCategories } = useChartData(categories, effectiveMcWeights, maxScore, minScore);
 
     const isSameId = useCallback(
         (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b),
@@ -2559,7 +2573,7 @@ return (
                                 <React.Suspense fallback={LazyTabFallback}>
                                     <ExamPacingChart
                                         categories={categories}
-                                        mcWeights={mcWeights}
+                                        mcWeights={effectiveMcWeights}
                                         timeWindow={timeWindow}
                                         examDurationMinutes={examDurationMinutes}
                                         examTotalQuestions={examTotalQuestions}
@@ -2611,7 +2625,7 @@ return (
                                 <React.Suspense fallback={LazyTabFallback}>
                                     <TornadoWhatIfChart
                                         categories={categories}
-                                        mcWeights={mcWeights}
+                                        mcWeights={effectiveMcWeights}
                                         simuladoRows={simuladoRowsArray}
                                         targetScore={targetScore}
                                         minScore={minScore}

@@ -46,18 +46,23 @@ export function resolveCoachEffectiveWeight(category, allCategories = [], option
     if (useCustomMcWeights) {
       const stored = mcWeights[c.id] ?? mcWeights[c.name];
       if (isStrictNum(stored)) {
-        const sanitized = sanitizeWeightUnit(stored);
-        if (sanitized > 0) return sanitized;
+        return sanitizeWeightUnit(stored);
       }
+    }
+    if (isStrictNum(c.weight) && Number(c.weight) === 0) {
+      return 0;
     }
     return syllabusWeight(c.weight);
   };
 
   const rawWeight = pickRawFor(safeCat);
-  const mappedCategories = useCustomMcWeights && cats.length > 0
-    ? cats.map((c) => ({ ...c, weight: pickRawFor(c) }))
-    : cats;
-  const boundedWeight = relativeWeight(rawWeight, mappedCategories);
+  let boundedWeight = 0;
+  if (rawWeight > 0) {
+    const positiveCats = (cats.length > 0 ? cats : [safeCat])
+      .map((c) => ({ ...c, weight: pickRawFor(c) }))
+      .filter((c) => c.weight > 0);
+    boundedWeight = relativeWeight(rawWeight, positiveCats);
+  }
 
   return {
     rawWeight,
@@ -164,13 +169,14 @@ export function computeGroupCutoffSignal(
   let weightedSum = 0;
   let weightTotal = 0;
   const effectiveMembers = catsInGroup.length > 0 ? catsInGroup : [category];
+  const selfEffectiveWeight = resolveCoachEffectiveWeight(category, allCategories, options).rawWeight;
   effectiveMembers.forEach((c) => {
     const gScore = mapCatMeanToGlobal(c);
     if (!Number.isFinite(gScore)) return;
     const { rawWeight } = resolveCoachEffectiveWeight(c, allCategories, options);
-    const w = Math.max(1e-6, rawWeight);
-    weightedSum += gScore * w;
-    weightTotal += w;
+    if (rawWeight <= 0) return;
+    weightedSum += gScore * rawWeight;
+    weightTotal += rawWeight;
   });
 
   if (weightTotal <= 0) {
@@ -188,7 +194,8 @@ export function computeGroupCutoffSignal(
   const estimatedGroupScore = weightedSum / weightTotal;
   const deficit = Math.max(0, cutoffScore - estimatedGroupScore);
   const selfGlobalScore = mapCatMeanToGlobal(category);
-  const selfIsDraggingOrNear = !Number.isFinite(selfGlobalScore) || selfGlobalScore < cutoffScore + globalRange * 0.06;
+  const selfHasPositiveWeight = selfEffectiveWeight > 0;
+  const selfIsDraggingOrNear = selfHasPositiveWeight && (!Number.isFinite(selfGlobalScore) || selfGlobalScore < cutoffScore + globalRange * 0.06);
   const marginRatio = (estimatedGroupScore - cutoffScore) / globalRange;
 
   let groupCutoffRisk = 'safe';

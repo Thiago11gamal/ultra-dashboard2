@@ -3,7 +3,7 @@ import { Flame, AlertTriangle, Brain, ShieldAlert, X } from 'lucide-react';
 import { computeACWR } from '../../engine/adaptive/workloadACWR';
 import { computeWeeklyCategoryCorrelation } from '../../engine/diagnostics';
 import { estimateIRTAbility } from '../../engine/adaptive/irtEngine';
-import { normalizeDate } from '../../utils/dateHelper';
+import { getDateKey, normalizeDate } from '../../utils/dateHelper';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
 const ILLUSION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias
@@ -72,8 +72,9 @@ export const AdaptiveTacticalAlerts = React.memo(function AdaptiveTacticalAlerts
     const allEntries = [];
     rawEntries.forEach((entry, idx) => {
       if (!entry || entry.valid === false || entry.validated === false || entry.source === 'manual-error-notebook') return;
-      const d = normalizeDate(entry.date || entry.createdAt);
-      const dayKey = d && Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+      const rawDate = entry.date || entry.createdAt;
+      const d = normalizeDate(rawDate);
+      const dayKey = getDateKey(d || rawDate) || '';
       const subjKey = String(entry.categoryId || entry.subject || entry.categoryName || '').trim().toLowerCase();
       const scoreSig = entry.score != null ? Math.round(Number(entry.score) * 10) : `${entry.correct ?? ''}/${entry.total ?? ''}`;
       const dedupKey = entry.id && !String(entry.id).startsWith('legacy-')

@@ -674,10 +674,13 @@ export default function Simulados() {
         const rawContestMin = Number.isFinite(Number(prev.minScore)) ? Number(prev.minScore) : 0;
         const contestMin = Math.min(rawContestMin, rawContestMax);
         const contestMax = Math.max(rawContestMin, rawContestMax);
+        const resolvedEqualWeights = typeof prev.mcEqualWeights === 'boolean'
+          ? prev.mcEqualWeights
+          : (useAppStore.getState().appState?.mcEqualWeights ?? true);
         const contestContext = {
           ...prev,
           categories: newCategories,
-          mcEqualWeights: useAppStore.getState().appState?.mcEqualWeights ?? true,
+          mcEqualWeights: resolvedEqualWeights,
         };
         const {
           total: totalQ,
@@ -726,7 +729,7 @@ export default function Simulados() {
         if (removedDailyEvents.length > 0) {
           markSimuladoDeletions(next, [], removedDailyEvents, nowIso);
         }
-        reconcileContestCalibration(next, useAppStore.getState().appState?.mcEqualWeights ?? true);
+        reconcileContestCalibration(next, resolvedEqualWeights);
         return next;
       });
 

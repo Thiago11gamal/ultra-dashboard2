@@ -2,12 +2,25 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { calculateUrgency, getSuggestedFocus, clearUrgencyCache, clearMcCache, clearTopicsCache } from '../coachLogic.js';
 import { normalizeCoachExplanationInput, deterministicCoachExplanation } from '../../llm/explanationAgent.js';
 import { buildCoachExplanationPrompt } from '../../llm/llmPrompts.js';
+import { resolveCoachEffectiveWeight } from '../coach/coachEvolutionSignals.js';
 
 describe('Coach AI × Evolution Signals Integration', () => {
   beforeEach(() => {
     clearUrgencyCache();
     clearMcCache();
     clearTopicsCache();
+  });
+
+  it('preserves an explicit custom P0 weight instead of falling back to syllabus weight', () => {
+    const category = { id: 'cat-zero', name: 'Matemática', weight: 10 };
+    const result = resolveCoachEffectiveWeight(category, [category], {
+      mcEqualWeights: false,
+      mcWeights: { 'cat-zero': 0 },
+    });
+
+    expect(result.rawWeight).toBe(0);
+    expect(result.boundedWeight).toBe(0);
+    expect(result.usedCustomMcWeight).toBe(true);
   });
 
   it('1. honors custom mcWeights (mcEqualWeights=false), examGroupCutoffs, and historicalCutoffs with immediate cache invalidation', () => {

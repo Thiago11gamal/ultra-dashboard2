@@ -62,7 +62,7 @@ export default function ErrorNotebook({
       const dateStr = getDateKey(row.date || row.createdAt) || '';
 
       tel.forEach((q, idx) => {
-        if (!q || q.correct === true) return;
+        if (!q || q.wasAnswered === false || (q.correct ?? q.wasCorrect) === true) return;
         list.push({
           uid: `${row.id || row.batchId || 'row'}-${q.id || idx}`,
           rowId: row.id,

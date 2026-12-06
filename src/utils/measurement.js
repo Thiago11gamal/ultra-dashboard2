@@ -160,17 +160,38 @@ export function safeTime(value, fallback = NaN) {
   }
 }
 
+const MANAUS_DATE_FORMATTER = (() => {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Manaus",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  } catch {
+    return null;
+  }
+})();
+
 const defaultGetDateKey = (value) => {
   if (typeof value === "string") {
     const trimmed = value.trim();
-    const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (isoMatch) return isoMatch[1];
+    const isoDateOnly = trimmed.match(/^(\d{4}-\d{2}-\d{2})$/);
+    if (isoDateOnly) return isoDateOnly[1];
   }
 
   const t = safeTime(value, NaN);
   if (!Number.isFinite(t)) return null;
 
   const d = new Date(t);
+  if (MANAUS_DATE_FORMATTER) {
+    try {
+      const formatted = MANAUS_DATE_FORMATTER.format(d);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted;
+    } catch {
+      // fallback local below
+    }
+  }
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
@@ -351,8 +372,11 @@ export function normalizeScoreValue(row, maxScore, minScore = 0) {
       });
     }
     if (explicitPoints) {
-      // ✅ FIX: Clamp direto no domínio
-      const points = clampFinite(scoreRaw, domain.min, domain.max, domain.min);
+      // ✅ FIX: Reescalar se a linha declarar domínio nativo próprio diferente do domínio alvo
+      const rescaledPts = explicitRowDomain && (explicitRowDomain.min !== domain.min || explicitRowDomain.max !== domain.max)
+        ? domain.min + clampFinite((scoreRaw - explicitRowDomain.min) / explicitRowDomain.range, 0, 1, 0) * domain.range
+        : scoreRaw;
+      const points = clampFinite(rescaledPts, domain.min, domain.max, domain.min);
       const pct = pointsToPct(points, domain);
       const ratio = clampFinite((points - domain.min) / domain.range, 0, 1, 0);
       return withDerivedCorrect({
@@ -362,11 +386,14 @@ export function normalizeScoreValue(row, maxScore, minScore = 0) {
       });
     }
 
-    // ✅ FIX: SEM auto-detecção. Tratar como PONTOS.
-    const points = clampFinite(scoreRaw, domain.min, domain.max, domain.min);
+    // ✅ FIX: SEM auto-detecção. Tratar como PONTOS respeitando explicitRowDomain quando presente.
+    const rescaledPts = explicitRowDomain && (explicitRowDomain.min !== domain.min || explicitRowDomain.max !== domain.max)
+      ? domain.min + clampFinite((scoreRaw - explicitRowDomain.min) / explicitRowDomain.range, 0, 1, 0) * domain.range
+      : scoreRaw;
+    const points = clampFinite(rescaledPts, domain.min, domain.max, domain.min);
     const pct = pointsToPct(points, domain);
     const ratio = clampFinite((points - domain.min) / domain.range, 0, 1, 0);
-    const ambiguous = domain.max > 100 && scoreRaw >= 0 && scoreRaw <= 100 && r.isPercentage !== false;
+    const ambiguous = !explicitRowDomain && domain.max > 100 && scoreRaw >= 0 && scoreRaw <= 100 && r.isPercentage !== false;
     
     return withDerivedCorrect({
       points, pct, ratio,
@@ -700,13 +727,17 @@ export function sanitizeSimuladoRow(row, maxScore = 100, minScore = 0) {
     );
   }
 
+  const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, ...cleanRow } = r;
+
   return {
-    ...r,
+    ...cleanRow,
     date: hasValidDate ? rawDate : null,
     createdAt: hasValidDate ? (r.createdAt || rawDate) : null,
     valid: hasValidDate,
     total: norm.total,
     correct: norm.correct,
+    minScore: domain.min,
+    maxScore: domain.max,
     scorePoints: norm.points,
     scorePct: norm.pct,
     score: norm.points,          // motores internos usam pontos
@@ -888,10 +919,13 @@ export function deduplicateSimulados(simulados, options = {}) {
     ].join("|");
 
     if (!map.has(key)) {
+      const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, ...cleanSim } = s || {};
       map.set(key, {
-        ...s,
+        ...cleanSim,
         total: norm.total,
         correct: norm.correct,
+        minScore: norm.domain.min,
+        maxScore: norm.domain.max,
         scorePoints: norm.points,
         scorePct: norm.pct,
         score: norm.points,

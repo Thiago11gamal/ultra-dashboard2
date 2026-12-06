@@ -53,7 +53,7 @@ import { exportData } from './data/initialData';
 import useIdleLogout from './hooks/useIdleLogout';
 import { stopCleanup } from './hooks/useMonteCarloWorker';
 import { MAX_BACKUP_SIZE } from './config.js';
-import { removeCategoryTombstone } from './utils/tombstones';
+import { reconcileUndoState } from './utils/cloudSyncMerge';
 import { getConfiguredAdminEmails, normalizeAdminEmail, isAdminUser, syncAdminCoachFlags } from './utils/adminAccess';
 
 
@@ -328,42 +328,14 @@ function MainLayout() {
       return;
     }
     const preUndoState = useAppStore.getState()?.appState;
-    const preUndoVersion = Number(preUndoState?.version) || 0;
-    const preUndoActiveId = preUndoState?.activeId;
     undo();
     temporalApi?.pause?.();
     try {
+      const nowIso = new Date().toISOString();
       useAppStore.setState((state) => {
         if (!state?.appState) return state;
-        const postVersion = Number(state.appState.version) || 0;
-        const nowIso = new Date().toISOString();
-        const nextContests = state.appState.contests ? { ...state.appState.contests } : state.appState.contests;
-        const restoredActiveId = state.appState.activeId;
-        if (nextContests && restoredActiveId && nextContests[restoredActiveId]) {
-          nextContests[restoredActiveId] = {
-            ...nextContests[restoredActiveId],
-            lastUpdated: nowIso
-          };
-          const restoredCats = Array.isArray(nextContests[restoredActiveId].categories)
-            ? nextContests[restoredActiveId].categories
-            : Object.values(nextContests[restoredActiveId].categories || {});
-          restoredCats.filter(Boolean).forEach((cat) => {
-            removeCategoryTombstone(cat.id, cat.name, restoredActiveId);
-          });
-        }
-        if (nextContests && preUndoActiveId && preUndoActiveId !== restoredActiveId && nextContests[preUndoActiveId]) {
-          nextContests[preUndoActiveId] = {
-            ...nextContests[preUndoActiveId],
-            lastUpdated: nowIso
-          };
-        }
         return {
-          appState: {
-            ...state.appState,
-            contests: nextContests,
-            version: Math.max(preUndoVersion, postVersion) + 1,
-            lastUpdated: nowIso
-          }
+          appState: reconcileUndoState(preUndoState, state.appState, nowIso),
         };
       });
       try { localStorage.setItem('ultra-sync-dirty', 'true'); } catch { /* ignore */ }

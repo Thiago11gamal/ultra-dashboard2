@@ -148,25 +148,44 @@ export const createTrashSlice = (set, get) => ({
             removeCategoryTombstone(oldId, catData.name, targetContestId);
             removeCategoryTombstone(newId, catData.name, targetContestId);
 
-            // Atualizar categoryId nas tasks internas se o ID mudou
-            if (catData.id !== oldId && catData.tasks) {
-                if (Array.isArray(catData.tasks)) {
-                    catData.tasks = catData.tasks.map(task => (task ? {
+            const catTombMax = [
+                ...(contest.deletedSimuladoRowIds || []),
+                ...(contest.deletedSimuladoIds || []),
+                ...(contest.deletedStudySessionIds || []),
+                ...(contest.deletedStudyLogIds || []),
+                ...(contest.deletedStudyNoteIds || []),
+                ...(contest.deletedFlashcardDeckIds || []),
+                ...(contest.deletedFlashcardCardIds || []),
+                ...(contest.deletedAgendaIds || []),
+                ...(Array.isArray(catData.deletedTaskIds) ? catData.deletedTaskIds : []),
+            ].reduce((ms, m) => Math.max(ms, Date.parse(m?.deletedAt) || 0), Date.parse(item.deletedAt) || 0);
+            const catRestoreStamp = new Date(Math.max(Date.now(), catTombMax + 1)).toISOString();
+            const stampRestored = (entry) => (entry && typeof entry === 'object')
+                ? { ...entry, lastUpdated: catRestoreStamp, updatedAt: catRestoreStamp }
+                : entry;
+
+            // Normalizar tarefas, carimbar timestamps e atualizar categoryId se o ID mudou
+            if (catData.tasks) {
+                const rawCatTasks = Array.isArray(catData.tasks)
+                    ? catData.tasks
+                    : (typeof catData.tasks === 'object' ? Object.values(catData.tasks) : []);
+                catData.tasks = rawCatTasks.map(task => {
+                    if (!task || typeof task !== 'object') return task;
+                    return {
                         ...task,
-                        categoryId: newId
-                    } : task));
-                } else if (typeof catData.tasks === 'object') {
-                    Object.keys(catData.tasks).forEach(key => {
-                        if (catData.tasks[key]) {
-                            catData.tasks[key].categoryId = newId;
-                        }
-                    });
+                        ...(catData.id !== oldId ? { categoryId: newId } : {}),
+                        lastUpdated: catRestoreStamp,
+                        updatedAt: catRestoreStamp,
+                    };
+                });
+                if (Array.isArray(catData.deletedTaskIds) && catData.deletedTaskIds.length > 0) {
+                    const liveTaskIds = new Set(catData.tasks.map(t => t?.id != null ? String(t.id) : '').filter(Boolean));
+                    catData.deletedTaskIds = catData.deletedTaskIds.filter(e => e && (!e.id || !liveTaskIds.has(String(e.id))));
                 }
             }
 
-            const nowIso = new Date().toISOString();
-            catData.lastUpdated = nowIso;
-            catData.updatedAt = nowIso;
+            catData.lastUpdated = catRestoreStamp;
+            catData.updatedAt = catRestoreStamp;
             contest.categories.push(catData);
 
             const fixRef = (arr) => (arr || []).map(entry =>
@@ -174,16 +193,6 @@ export const createTrashSlice = (set, get) => ({
                     ? { ...entry, categoryId: newId }
                     : entry
             );
-            const catTombMax = [
-                ...(contest.deletedSimuladoRowIds || []),
-                ...(contest.deletedSimuladoIds || []),
-                ...(contest.deletedStudySessionIds || []),
-                ...(contest.deletedStudyLogIds || []),
-            ].reduce((ms, m) => Math.max(ms, Date.parse(m?.deletedAt) || 0), Date.parse(item.deletedAt) || 0);
-            const catRestoreStamp = new Date(Math.max(Date.now(), catTombMax + 1)).toISOString();
-            const stampRestored = (entry) => (entry && typeof entry === 'object')
-                ? { ...entry, lastUpdated: catRestoreStamp, updatedAt: catRestoreStamp }
-                : entry;
 
             if (item.data.studyLogs) {
                 const safeLogs = Array.isArray(contest.studyLogs) ? contest.studyLogs : Object.values(contest.studyLogs || {});
@@ -289,7 +298,7 @@ export const createTrashSlice = (set, get) => ({
             if (item.data.studyNotes?.length) {
                 const safeNotes = Array.isArray(contest.studyNotes) ? contest.studyNotes : Object.values(contest.studyNotes || {});
                 const noteIds = new Set(safeNotes.map(n => n?.id).filter(Boolean));
-                const restoredNotes = fixRef(item.data.studyNotes).filter(n => n && (!n.id || !noteIds.has(n.id)));
+                const restoredNotes = fixRef(item.data.studyNotes).filter(n => n && (!n.id || !noteIds.has(n.id))).map(stampRestored);
                 contest.studyNotes = [...restoredNotes, ...safeNotes];
                 if (Array.isArray(contest.deletedStudyNoteIds) && restoredNotes.length > 0) {
                     const restoredNoteIdSet = new Set(restoredNotes.map(n => String(n.id)));
@@ -301,11 +310,26 @@ export const createTrashSlice = (set, get) => ({
             if (item.data.flashcardDecks?.length) {
                 const safeDecks = Array.isArray(contest.flashcardDecks) ? contest.flashcardDecks : Object.values(contest.flashcardDecks || {});
                 const deckIds = new Set(safeDecks.map(d => d?.id).filter(Boolean));
-                const restoredDecks = fixRef(item.data.flashcardDecks).filter(d => d && (!d.id || !deckIds.has(d.id)));
+                const restoredCardIds = new Set();
+                const restoredDecks = fixRef(item.data.flashcardDecks)
+                    .filter(d => d && (!d.id || !deckIds.has(d.id)))
+                    .map(d => {
+                        const rawCards = Array.isArray(d.cards)
+                            ? d.cards
+                            : (d.cards && typeof d.cards === 'object' ? Object.values(d.cards) : []);
+                        const stampedCards = rawCards.map(c => {
+                            if (c?.id != null) restoredCardIds.add(String(c.id));
+                            return stampRestored(c);
+                        });
+                        return { ...stampRestored(d), cards: stampedCards };
+                    });
                 contest.flashcardDecks = [...safeDecks, ...restoredDecks];
                 if (Array.isArray(contest.deletedFlashcardDeckIds) && restoredDecks.length > 0) {
                     const restoredDeckIdSet = new Set(restoredDecks.map(d => String(d.id)));
                     contest.deletedFlashcardDeckIds = contest.deletedFlashcardDeckIds.filter(e => e && !restoredDeckIdSet.has(String(e.id)));
+                }
+                if (Array.isArray(contest.deletedFlashcardCardIds) && restoredCardIds.size > 0) {
+                    contest.deletedFlashcardCardIds = contest.deletedFlashcardCardIds.filter(e => e && !restoredCardIds.has(String(e.id)));
                 }
             } else if (Array.isArray(contest.flashcardDecks)) {
                 contest.flashcardDecks = fixRef(contest.flashcardDecks);
@@ -313,7 +337,7 @@ export const createTrashSlice = (set, get) => ({
             if (item.data.agenda?.length) {
                 const safeAgenda = Array.isArray(contest.agenda) ? contest.agenda : Object.values(contest.agenda || {});
                 const evIds = new Set(safeAgenda.map(e => e?.id).filter(Boolean));
-                const restoredEvents = fixRef(item.data.agenda).filter(e => e && (!e.id || !evIds.has(e.id)));
+                const restoredEvents = fixRef(item.data.agenda).filter(e => e && (!e.id || !evIds.has(e.id))).map(stampRestored);
                 contest.agenda = [...safeAgenda, ...restoredEvents];
                 if (Array.isArray(contest.deletedAgendaIds) && restoredEvents.length > 0) {
                     const restoredEvIdSet = new Set(restoredEvents.map(e => String(e.id)));
@@ -326,7 +350,7 @@ export const createTrashSlice = (set, get) => ({
                 restoredCompletedTaskXp = Number(item.data.deductedXP);
                 restoredTaskContestId = targetContestId;
             }
-            contest.lastUpdated = new Date().toISOString();
+            contest.lastUpdated = catRestoreStamp;
             reconcileContestCalibration(contest, state.appState.mcEqualWeights);
         } else if (item.type === 'contest') {
             const nowIso = new Date().toISOString();

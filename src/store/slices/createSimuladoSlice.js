@@ -51,7 +51,10 @@ export const createSimuladoSlice = (set) => ({
     activeData.calibrationOps = {};
     activeData.calibrationAuditLog = [];
     activeData.lastUpdated = nowIso;
-    reconcileContestCalibration(activeData, state.appState.mcEqualWeights);
+    const equalWeightsMode = typeof activeData.mcEqualWeights === 'boolean'
+      ? activeData.mcEqualWeights
+      : (state.appState.mcEqualWeights ?? true);
+    reconcileContestCalibration(activeData, equalWeightsMode);
 
     state.appState.version = (state.appState.version || 0) + 1;
     state.appState.lastUpdated = nowIso;
@@ -84,19 +87,23 @@ export const createSimuladoSlice = (set) => ({
       const normalizedRaw = String(raw).trim();
       if (normalizedRaw === normalizedInput) return true;
 
-      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-      const inputDatePart = normalizedInput.includes('T') ? normalizedInput.split('T')[0] : normalizedInput;
-      const rawDatePart = normalizedRaw.includes('T') ? normalizedRaw.split('T')[0] : normalizedRaw;
-      const normalizedItemDateKey = getDateKey(normalizeDate(raw));
+      const toManausDayKey = (val) => {
+        if (!val) return '';
+        const s = String(val).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        return getDateKey(normalizeDate(s) || s) || '';
+      };
+      const inputDayKey = toManausDayKey(normalizedInput);
+      const itemDayKey = toManausDayKey(raw);
 
-      if (dateRegex.test(inputDatePart) && (normalizedItemDateKey || rawDatePart) === inputDatePart) {
+      if (inputDayKey && itemDayKey && !normalizedInput.startsWith('ai-') && !normalizedInput.startsWith('manual-') && inputDayKey === itemDayKey) {
         return true;
       }
 
       if (normalizedInput.startsWith('ai-') || normalizedInput.startsWith('manual-')) {
         const prefixStripped = normalizedInput.replace(/^(ai|manual)-/, '');
-        const strippedDatePart = prefixStripped.includes('T') ? prefixStripped.split('T')[0] : prefixStripped;
-        if (dateRegex.test(strippedDatePart) && (normalizedItemDateKey || rawDatePart) === strippedDatePart) {
+        const strippedDayKey = toManausDayKey(prefixStripped);
+        if (strippedDayKey && itemDayKey === strippedDayKey) {
           const itemIsAi = isAISimuladoRow(item);
           if (normalizedInput.startsWith('ai-') && itemIsAi) return !hasUnbatchedGroup || !item.batchId;
           if (normalizedInput.startsWith('manual-') && !itemIsAi) return true;
@@ -431,7 +438,10 @@ return c;
 
 const nowIso = new Date().toISOString();
 activeData.lastUpdated = nowIso;
-reconcileContestCalibration(activeData, state.appState.mcEqualWeights);
+const equalWeightsMode = typeof activeData.mcEqualWeights === 'boolean'
+  ? activeData.mcEqualWeights
+  : (state.appState.mcEqualWeights ?? true);
+reconcileContestCalibration(activeData, equalWeightsMode);
 state.appState.version = (state.appState.version || 0) + 1;
 state.appState.lastUpdated = nowIso;
 markStorageDirty();

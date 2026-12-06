@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../hooks/useToast';
 import { Calendar, Plus, Trash2, Clock, Target, ChevronLeft, ChevronRight, Sparkles, RefreshCw, Play, CheckCircle2, BrainCircuit } from 'lucide-react';
-import { format, addMonths, subMonths, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, isToday, addDays } from 'date-fns';
+import { format, addMonths, subMonths, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { generateId } from '../utils/idGenerator';
 import { getDateKey, parseNoonLocal, normalizeDate } from '../utils/dateHelper';
@@ -434,6 +434,7 @@ export default function Agenda() {
       time: form.time,
       title: form.title.trim(),
       subject: form.subject,
+      categoryId: categories.find(category => category?.name === form.subject)?.id || null,
       duration: Math.max(1, Math.round(Number(form.duration) || 60)),
       notes: form.notes.trim(),
       createdAt: new Date().toISOString()
@@ -554,7 +555,7 @@ export default function Agenda() {
                 }
                 const eventCount = getEventsOnDay(day);
                 const isSel = isSameDay(day, selectedDate);
-                const isTod = isToday(day);
+                const isTod = getDateKey(day) === todayStr;
                 return (
                   <button
                     key={idx}

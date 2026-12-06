@@ -253,7 +253,9 @@ export default function Flashcards() {
       ease: 2.5,
       due: getFlashcardTodayKey(),   // consistent TZ key
       lastReviewed: null,
-      reviews: 0
+      reviews: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
     };
     persistDecks(currentDecks => currentDecks.map(deck => {
       if (deck.id !== targetDeckId) return deck;

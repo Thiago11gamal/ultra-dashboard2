@@ -53,11 +53,16 @@ const sanitizeCategory = (cat) => {
     const rawName = String(cat.name || "Sem Nome");
     const sanitizedName = sanitizePlainText(rawName) || "Sem Nome";
 
-    // ✅ Validar maxScore e weight antes do spread
+    // ✅ Validar maxScore e weight antes do spread (preservando P0 / weight === 0)
     const rawMaxScore = Number(cat.maxScore);
     const maxScore = Number.isFinite(rawMaxScore) && rawMaxScore > 0 ? rawMaxScore : 100;
-    const rawWeight = Number(cat.weight);
-    const weight = Number.isFinite(rawWeight) && rawWeight > 0 ? rawWeight : 10;
+    const hasExplicitWeight =
+        cat.weight !== undefined &&
+        cat.weight !== null &&
+        typeof cat.weight !== 'boolean' &&
+        String(cat.weight).trim() !== '';
+    const rawWeight = hasExplicitWeight ? Number(cat.weight) : NaN;
+    const weight = Number.isFinite(rawWeight) && rawWeight >= 0 ? rawWeight : 10;
     const hasExplicitMinCutoff =
         cat.minCutoff !== undefined &&
         cat.minCutoff !== null &&
@@ -90,7 +95,10 @@ const sanitizeCategory = (cat) => {
         simuladoStats: cat.simuladoStats && typeof cat.simuladoStats === 'object'
             ? cat.simuladoStats
             : { history: [], average: 0, lastAttempt: 0, trend: 'stable', level: 'BAIXO' },
-        tasks: Array.isArray(cat.tasks) ? cat.tasks.map(t => {
+        tasks: (Array.isArray(cat.tasks)
+            ? cat.tasks
+            : (cat.tasks && typeof cat.tasks === 'object' ? Object.values(cat.tasks) : [])
+        ).map(t => {
             if (!t || typeof t !== 'object') return null;
             const taskText = sanitizePlainText(t.text || "");
             const taskTitle = sanitizePlainText(t.title || t.text || "");
@@ -107,7 +115,7 @@ const sanitizeCategory = (cat) => {
                 lastStudiedAt: t.lastStudiedAt || null,
                 ...(taskAwardedXP !== undefined ? { awardedXP: taskAwardedXP } : { awardedXP: undefined })
             };
-        }).filter(Boolean) : []
+        }).filter(Boolean)
     };
 };
 
@@ -182,9 +190,17 @@ export const parseImportedData = (content, currentAppState, options = {}) => {
             const safeTrash = Array.isArray(importedRoot.trash)
                 ? importedRoot.trash.filter(Boolean).slice(-50)
                 : (Array.isArray(currentAppState?.trash) ? currentAppState.trash : []);
-            const safeDeletedContestIds = Array.isArray(importedRoot.deletedContestIds)
-                ? importedRoot.deletedContestIds.filter(Boolean).slice(-50)
+            const survivingContestIds = new Set(Object.keys(mergedContests || {}));
+            const rawDeletedContestIds = Array.isArray(importedRoot.deletedContestIds)
+                ? importedRoot.deletedContestIds
                 : (Array.isArray(currentAppState?.deletedContestIds) ? currentAppState.deletedContestIds : []);
+            const safeDeletedContestIds = rawDeletedContestIds
+                .filter((entry) => {
+                    if (!entry) return false;
+                    const cid = typeof entry === 'object' ? String(entry.contestId || entry.id || '') : String(entry);
+                    return cid && !survivingContestIds.has(cid);
+                })
+                .slice(-50);
             const safePomodoro = {
                 ...(currentAppState?.pomodoro && typeof currentAppState.pomodoro === 'object' ? currentAppState.pomodoro : {}),
                 isRunning: false,
