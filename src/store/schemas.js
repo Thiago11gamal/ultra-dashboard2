@@ -422,18 +422,26 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
     }
   });
 
-  if (hasRepaired) {
+  if (hasRepaired && (!data.lastUpdated || isNaN(new Date(data.lastUpdated).getTime()))) {
     data.lastUpdated = new Date().toISOString();
   }
 
   return data;
 };
 
+const toSafeObjArray = (val) => {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === 'object') return Object.values(val);
+  return [];
+};
 
 export const sanitizeContest = (data, contestId = '') => {
   if (!data || typeof data !== 'object') return safeClone(INITIAL_DATA);
 
-  let source = (data.simuladoRows && data.simuladoRows.length > 0)
+  const hasSimRows = Array.isArray(data.simuladoRows)
+    ? data.simuladoRows.length > 0
+    : Boolean(data.simuladoRows && typeof data.simuladoRows === 'object' && Object.keys(data.simuladoRows).length > 0);
+  let source = hasSimRows
     ? repairContestHistory(data)
     : data;
 
@@ -528,9 +536,9 @@ export const sanitizeContest = (data, contestId = '') => {
         )
       : {},
     calibrationOps: (source.calibrationOps && typeof source.calibrationOps === 'object' && !Array.isArray(source.calibrationOps)) ? source.calibrationOps : {},
-    calibrationAuditLog: Array.isArray(source.calibrationAuditLog)
-      ? source.calibrationAuditLog.filter(e => e && typeof e === 'object').slice(-150)
-      : [],
+    calibrationAuditLog: toSafeObjArray(source.calibrationAuditLog)
+      .filter(e => e && typeof e === 'object')
+      .slice(-150),
     coachScore: (source.coachScore !== null && source.coachScore !== undefined && (
       (typeof source.coachScore === 'object' && !Array.isArray(source.coachScore)) ||
       (typeof source.coachScore === 'number' && Number.isFinite(source.coachScore))
@@ -699,9 +707,15 @@ export const sanitizeContest = (data, contestId = '') => {
       })),
     notes: typeof source.notes === 'string' ? source.notes : "",
     // NEW TOOLS
-    flashcardDecks: Array.isArray(source.flashcardDecks) ? source.flashcardDecks : [],
-    agenda: Array.isArray(source.agenda) ? source.agenda : [],
-    studyNotes: Array.isArray(source.studyNotes) ? source.studyNotes : [],
+    flashcardDecks: toSafeObjArray(source.flashcardDecks).filter(d => d && typeof d === 'object'),
+    agenda: toSafeObjArray(source.agenda).filter(ev => ev && typeof ev === 'object'),
+    studyNotes: toSafeObjArray(source.studyNotes).filter(n => n && typeof n === 'object'),
+    ...(Array.isArray(source.deletedStudyLogIds) && source.deletedStudyLogIds.length > 0
+      ? { deletedStudyLogIds: source.deletedStudyLogIds.slice(-1000) }
+      : {}),
+    ...(Array.isArray(source.deletedStudySessionIds) && source.deletedStudySessionIds.length > 0
+      ? { deletedStudySessionIds: source.deletedStudySessionIds.slice(-1000) }
+      : {}),
     ...(Array.isArray(source.deletedFlashcardDeckIds) && source.deletedFlashcardDeckIds.length > 0
       ? { deletedFlashcardDeckIds: source.deletedFlashcardDeckIds.slice(-100) }
       : {}),
@@ -712,7 +726,7 @@ export const sanitizeContest = (data, contestId = '') => {
       ? { deletedStudyNoteIds: source.deletedStudyNoteIds.slice(-100) }
       : {}),
     // Math / Calibration history (lightweight for continuous calibration)
-    calibrationEvents: Array.isArray(source.calibrationEvents) ? source.calibrationEvents.slice(-200) : [], // keep last 200 for walk-forward
+    calibrationEvents: toSafeObjArray(source.calibrationEvents).filter(e => e && typeof e === 'object').slice(-200), // keep last 200 for walk-forward
     settings: {
       ...(source.settings && typeof source.settings === 'object' && !Array.isArray(source.settings) ? source.settings : {}),
       darkMode: source.settings?.darkMode ?? true,

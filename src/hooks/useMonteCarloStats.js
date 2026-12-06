@@ -182,6 +182,11 @@ export function useMonteCarloStats({
     return state.appState?.contests?.[currentActiveId]?.simuladoRows;
   });
 
+  const contestStudyLogs = useAppStore(state => {
+    const currentActiveId = state.appState?.activeId;
+    return state.appState?.contests?.[currentActiveId]?.studyLogs;
+  });
+
   const calibrationEvents = useAppStore(useShallow(state => {
     const currentActiveId = state.appState?.activeId;
     const evs = state.appState?.contests?.[currentActiveId]?.calibrationEvents;
@@ -504,32 +509,41 @@ export function useMonteCarloStats({
     let histTimeTotal = 0;
     let histTimedQTotal = 0;
     let topicEntriesCount = 0;
-    let logsMinutesTotal = 0;
+    let catMinutesTotal = 0;
     cats.forEach(cat => {
       if (!cat) return;
+      catMinutesTotal += Number(cat.totalMinutes) || 0;
       const hist = Array.isArray(cat.simuladoStats?.history)
         ? cat.simuladoStats.history
         : Object.values(cat.simuladoStats?.history || {});
       hist.forEach(h => {
         if (!h || h.valid === false) return;
-        histTimeTotal += Number(h.timeSpent) || 0;
-        histTimedQTotal += Number(h.timedQuestoes) || 0;
+        const hTime = Number(h.timeSpent) || 0;
+        const hTimedQ = Number(h.timedQuestoes) || 0;
         const topics = Array.isArray(h.topics) ? h.topics : Object.values(h.topics || {});
+        let topicsTime = 0;
+        let topicsTimedQ = 0;
         topics.forEach(t => {
           if (!t) return;
           topicEntriesCount++;
-          histTimeTotal += Number(t.timeSpent) || 0;
-          histTimedQTotal += Number(t.timedQuestoes) || 0;
+          topicsTime += Number(t.timeSpent) || 0;
+          topicsTimedQ += Number(t.timedQuestoes) || 0;
         });
-      });
-      const logs = Array.isArray(cat.studyLogs) ? cat.studyLogs : Object.values(cat.studyLogs || {});
-      logs.forEach(l => {
-        if (!l) return;
-        logsMinutesTotal += Number(l.minutes) || 0;
+        histTimeTotal += hTime > 0 ? hTime : topicsTime;
+        histTimedQTotal += hTimedQ > 0 ? hTimedQ : topicsTimedQ;
       });
     });
-    return `${Math.round(histTimeTotal)}:${Math.round(histTimedQTotal)}:${topicEntriesCount}:${Math.round(logsMinutesTotal)}`;
-  }, [safeCategories]);
+    const rootLogs = Array.isArray(contestStudyLogs)
+      ? contestStudyLogs
+      : Object.values(contestStudyLogs || {});
+    let logsMinutesTotal = 0;
+    rootLogs.forEach(l => {
+      if (!l) return;
+      logsMinutesTotal += Number(l.minutes ?? l.minutos) || 0;
+    });
+    const effectiveStudyMins = logsMinutesTotal > 0 ? logsMinutesTotal : catMinutesTotal;
+    return `${Math.round(histTimeTotal)}:${Math.round(histTimedQTotal)}:${topicEntriesCount}:${Math.round(effectiveStudyMins)}`;
+  }, [safeCategories, contestStudyLogs]);
 
   // ✅ PATCH-04: Hash deve incluir o timeIndex, target, estudo cronometrado e configurações de prova/cortes
   const pureStatsHash = `${pureStatsData?.statsHash || 'null'}-ti${timeIndex}-ms${minScore}-ms${maxScore}-tgt${debouncedTarget ?? 'na'}-pd${projectDays}-st${effectiveSimulateToday ? 1 : 0}-ed${examDurationMinutes}-eq${defaultExamTotalQuestions}-hc${cutoffsHashKey}-fd${flashcardDecksHashKey}-stf${studyTimeHashKey}-cp${Number(calibrationPenalty || 0).toFixed(4)}`;

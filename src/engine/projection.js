@@ -840,6 +840,7 @@ export function monteCarloSimulation(
         : null;
     const activeGroupEntries = examGroupCutoffs
         ? Object.entries(examGroupCutoffs).filter(([, v]) => {
+            if (v === null || v === undefined || typeof v === 'boolean' || String(v).trim() === '') return false;
             const n = Number(v);
             return Number.isFinite(n) && n > minScore;
         })

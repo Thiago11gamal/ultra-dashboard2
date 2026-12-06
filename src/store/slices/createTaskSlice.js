@@ -170,53 +170,20 @@ export const createTaskSlice = (set, get) => ({
             const activeData = state.appState.contests[state.appState.activeId];
             if (!activeData) return;
 
-            let found = false;
-            let xpAwarded = false;
             const nowIso = new Date().toISOString();
-
-            let targetCompleted = null;
-
-            const handleTask = (task) => {
-                if (task) {
-                    if (targetCompleted === null) {
-                        targetCompleted = !task.completed;
-                    }
-                    const completed = targetCompleted;
-                    const xpChange = getTaskXP(task, completed);
-                    task.completed = completed;
-                    task.completedAt = completed ? nowIso : null;
-                    task.updatedAt = nowIso;
-
-                    if (completed) {
-                        task.lastStudiedAt = nowIso;
-                        task.awardedXP = Math.abs(xpChange);
-                        if (task.status === 'studying') {
-                            task.status = null;
-                        }
-                    } else {
-                        delete task.awardedXP;
-                    }
-
-                    if (!xpAwarded) {
-                        pendingXpChange += xpChange;
-                        xpAwarded = true;
-                    }
-                    found = true;
-                }
-            };
-
             const stripDupSuffix = (idVal) => String(idVal || '').replace(/(?:__q\d+|-dup\d+-[a-zA-Z0-9_-]+)+$/, '');
             const cleanTaskId = stripDupSuffix(taskId);
-            const matchedCoachTasks = [];
 
             const matchesTask = (t) => {
                 if (!t) return false;
                 const tIdStr = t.id != null ? stripDupSuffix(t.id) : '';
+                const srcIdStr = t.sourceTaskId != null ? stripDupSuffix(t.sourceTaskId) : '';
                 const safeIdStr = typeof getSafeId === 'function' ? stripDupSuffix(getSafeId(t)) : '';
                 const ensuredIdStr = typeof ensureCoachTaskId === 'function' ? stripDupSuffix(ensureCoachTaskId(t)?.id) : '';
                 return (
                     t.id === taskId ||
                     (cleanTaskId && tIdStr === cleanTaskId) ||
+                    (cleanTaskId && srcIdStr === cleanTaskId) ||
                     t.text === taskId ||
                     t.title === taskId ||
                     (cleanTaskId && safeIdStr === cleanTaskId) ||
@@ -224,95 +191,160 @@ export const createTaskSlice = (set, get) => ({
                 );
             };
 
-            // Search in coachPlan (Backlog)
-            if (activeData.coachPlan) {
-                const planList = Array.isArray(activeData.coachPlan) ? activeData.coachPlan : Object.values(activeData.coachPlan || {});
-                planList.filter(matchesTask).forEach(task => {
-                    matchedCoachTasks.push(task);
-                    handleTask(task);
+            const matchedCoachSet = new Set();
+            const addCoachMatch = (ct) => {
+                if (ct && !matchedCoachSet.has(ct)) matchedCoachSet.add(ct);
+            };
+
+            const planList = activeData.coachPlan
+                ? (Array.isArray(activeData.coachPlan) ? activeData.coachPlan : Object.values(activeData.coachPlan || {}))
+                : [];
+            planList.filter(matchesTask).forEach(addCoachMatch);
+
+            const plannerDayLists = activeData.coachPlanner && typeof activeData.coachPlanner === 'object'
+                ? Object.values(activeData.coachPlanner).map(raw => Array.isArray(raw) ? raw : Object.values(raw || {}))
+                : [];
+            plannerDayLists.forEach(dayTasks => {
+                dayTasks.filter(matchesTask).forEach(addCoachMatch);
+            });
+
+            const initialCoachMatches = Array.from(matchedCoachSet);
+            const sourceTaskIds = new Set(initialCoachMatches.map(ct => ct?.sourceTaskId ? String(ct.sourceTaskId) : '').filter(Boolean));
+            const syllabusMirrors = initialCoachMatches
+                .filter(ct => ct && (ct.sourceTaskId || /^Avan[çc]o de Edital\s*[—-]/i.test(String(ct.topicName || ''))))
+                .map(ct => ({
+                    categoryId: ct.categoryId,
+                    categoryName: ct.category || ct.catName || ct.subjectName || '',
+                    normTopic: normalize(String(ct.topicName || '').replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '').trim())
+                }));
+
+            const matchedSyllabusEntries = [];
+            if (activeData.categories) {
+                (Array.isArray(activeData.categories) ? activeData.categories : Object.values(activeData.categories)).forEach(cat => {
+                    const catTasks = Array.isArray(cat?.tasks) ? cat.tasks : Object.values(cat?.tasks || {});
+                    const task = catTasks.find(t => {
+                        if (!t) return false;
+                        if (matchesTask(t)) return true;
+                        if (t.id && sourceTaskIds.has(String(t.id))) return true;
+                        const tNorm = normalize(String(t.topicName || t.topic || t.text || t.title || ''));
+                        if (!tNorm) return false;
+                        return syllabusMirrors.some(m =>
+                            m.normTopic === tNorm &&
+                            ((m.categoryId && cat?.id && String(cat.id) === String(m.categoryId)) ||
+                                (m.categoryName && cat?.name && isSubjectMatch(cat.name, m.categoryName)))
+                        );
+                    });
+                    if (task) {
+                        matchedSyllabusEntries.push({ cat, task });
+                    }
                 });
             }
 
-            // Search in coachPlanner (Days)
-            if (activeData.coachPlanner) {
-                    Object.values(activeData.coachPlanner).forEach(rawDayTasks => {
-                        const dayTasks = Array.isArray(rawDayTasks) ? rawDayTasks : Object.values(rawDayTasks || {});
-                        dayTasks.filter(matchesTask).forEach(task => {
-                            matchedCoachTasks.push(task);
-                            handleTask(task);
-                        });
-                    });
-                }
+            // Reverse propagation: if a syllabus task matched directly, also include all Coach mirror tasks
+            matchedSyllabusEntries.forEach(({ cat, task }) => {
+                const normSyllabusTitle = normalize(String(task.topicName || task.topic || task.text || task.title || ''));
+                const matchesCoachMirror = (ct) => {
+                    if (!ct) return false;
+                    if (task.id && ct.sourceTaskId && String(ct.sourceTaskId) === String(task.id)) return true;
+                    const sameCat = (cat?.id && ct.categoryId && String(ct.categoryId) === String(cat.id)) ||
+                        (cat?.name && (ct.category || ct.catName || ct.subjectName) && isSubjectMatch(cat.name, ct.category || ct.catName || ct.subjectName));
+                    if (!sameCat || !normSyllabusTitle) return false;
+                    const rawCoachTopic = String(ct.topicName || '').replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '').trim();
+                    return Boolean(rawCoachTopic && normalize(rawCoachTopic) === normSyllabusTitle);
+                };
+                planList.filter(matchesCoachMirror).forEach(addCoachMatch);
+                plannerDayLists.forEach(dayTasks => {
+                    dayTasks.filter(matchesCoachMirror).forEach(addCoachMatch);
+                });
+            });
 
-            // Search in categories (Priority tasks in Pomodoro Focus Panel / Neural Core + Syllabus mirror sync)
-            if (activeData.categories) {
-                    const sourceTaskIds = new Set(matchedCoachTasks.map(ct => ct?.sourceTaskId ? String(ct.sourceTaskId) : '').filter(Boolean));
-                    const syllabusMirrors = matchedCoachTasks
-                        .filter(ct => ct && (ct.sourceTaskId || /^Avan[çc]o de Edital\s*[—-]/i.test(String(ct.topicName || ''))))
-                        .map(ct => ({
-                            categoryId: ct.categoryId,
-                            categoryName: ct.category || ct.catName || ct.subjectName || '',
-                            normTopic: normalize(String(ct.topicName || '').replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '').trim())
-                        }));
-                    (Array.isArray(activeData.categories) ? activeData.categories : Object.values(activeData.categories)).forEach(cat => {
-                        const catTasks = Array.isArray(cat?.tasks) ? cat.tasks : Object.values(cat?.tasks || {});
-                        const task = catTasks.find(t => {
-                            if (!t) return false;
-                            if (matchesTask(t)) return true;
-                            if (t.id && sourceTaskIds.has(String(t.id))) return true;
-                            const tNorm = normalize(String(t.topicName || t.topic || t.text || t.title || ''));
-                            if (!tNorm) return false;
-                            return syllabusMirrors.some(m =>
-                                m.normTopic === tNorm &&
-                                ((m.categoryId && cat?.id && String(cat.id) === String(m.categoryId)) ||
-                                    (m.categoryName && cat?.name && isSubjectMatch(cat.name, m.categoryName)))
-                            );
-                        });
-                        if (task) {
-                            handleTask(task);
-                            const activeSubject = state.appState.pomodoro?.activeSubject;
-                            if (
-                                targetCompleted === true &&
-                                !state.appState.pomodoro?.neuralMode &&
-                                activeSubject &&
-                                matchesActiveSubjectTask(cat, task, activeSubject, taskId)
-                            ) {
-                                clearPomodoroSession(state);
-                            }
-                        }
-                    });
-                }
+            const matchedCoachTasks = Array.from(matchedCoachSet);
+            const canonicalTask = matchedSyllabusEntries[0]?.task || matchedCoachTasks[0] || null;
+            if (!canonicalTask) return;
 
-                if (found) {
-                    if (Array.isArray(state.appState.pomodoro?.neuralQueue) && state.appState.pomodoro.neuralQueue.length > 0) {
-                        state.appState.pomodoro.neuralQueue.forEach(qItem => {
-                            if (qItem && matchesTask(qItem)) {
-                                qItem.completed = targetCompleted ?? Boolean(qItem.completed);
-                            }
-                        });
+            const targetCompleted = !canonicalTask.completed;
+            pendingXpChange = getTaskXP(canonicalTask, targetCompleted);
+            const receiptXp = Math.abs(pendingXpChange);
+
+            const applyTaskMutation = (task) => {
+                if (!task) return;
+                task.completed = targetCompleted;
+                task.completedAt = targetCompleted ? nowIso : null;
+                task.updatedAt = nowIso;
+                if (targetCompleted) {
+                    task.lastStudiedAt = nowIso;
+                    task.awardedXP = receiptXp;
+                    if (task.status === 'studying') {
+                        task.status = null;
                     }
-                    if (activeData.agenda && matchedCoachTasks.length > 0) {
-                        const coachIds = new Set(matchedCoachTasks.map(ct => ct?.id ? String(ct.id) : '').filter(Boolean));
-                        const sourceIds = new Set(matchedCoachTasks.map(ct => ct?.sourceTaskId ? String(ct.sourceTaskId) : '').filter(Boolean));
-                        const agendaList = Array.isArray(activeData.agenda) ? activeData.agenda : Object.values(activeData.agenda || {});
-                        agendaList.forEach(ev => {
-                            if (!ev) return;
-                            const matchById = (ev.coachPlannerTaskId && coachIds.has(String(ev.coachPlannerTaskId))) ||
-                                (ev.taskId && (coachIds.has(String(ev.taskId)) || sourceIds.has(String(ev.taskId))));
-                            if (matchById && targetCompleted !== null) {
-                                ev.completed = targetCompleted;
-                                ev.completedAt = targetCompleted ? nowIso : null;
-                                if (!targetCompleted) ev.manuallyUnchecked = true;
-                                else delete ev.manuallyUnchecked;
-                            }
-                        });
-                    }
-                    activeData.lastUpdated = nowIso;
-                    state.appState.version = (state.appState.version || 0) + 1;
-                    state.appState.lastUpdated = nowIso;
-                    markStorageDirty();
+                } else {
+                    delete task.awardedXP;
+                }
+            };
+
+            matchedSyllabusEntries.forEach(({ cat, task }) => {
+                applyTaskMutation(task);
+                const activeSubject = state.appState.pomodoro?.activeSubject;
+                if (
+                    targetCompleted === true &&
+                    !state.appState.pomodoro?.neuralMode &&
+                    activeSubject &&
+                    matchesActiveSubjectTask(cat, task, activeSubject, taskId)
+                ) {
+                    clearPomodoroSession(state);
                 }
             });
+            matchedCoachTasks.forEach(applyTaskMutation);
+
+            if (Array.isArray(state.appState.pomodoro?.neuralQueue) && state.appState.pomodoro.neuralQueue.length > 0) {
+                state.appState.pomodoro.neuralQueue.forEach(qItem => {
+                    if (!qItem || typeof qItem !== 'object') return;
+                    const qSubj = {
+                        categoryId: qItem.categoryId || qItem.catId,
+                        category: qItem.catName || qItem.category,
+                        taskId: qItem.id || qItem.text || qItem.title,
+                        task: qItem.title || qItem.text,
+                    };
+                    const hitsSyllabus = matchedSyllabusEntries.some(({ cat, task }) => matchesActiveSubjectTask(cat, task, qSubj, task.id || taskId));
+                    if (matchesTask(qItem) || hitsSyllabus) {
+                        qItem.completed = targetCompleted;
+                    }
+                });
+            }
+
+            if (activeData.agenda && (matchedCoachTasks.length > 0 || matchedSyllabusEntries.length > 0)) {
+                const coachIds = new Set(matchedCoachTasks.map(ct => ct?.id ? String(ct.id) : '').filter(Boolean));
+                const sourceIds = new Set([
+                    ...matchedCoachTasks.map(ct => ct?.sourceTaskId ? String(ct.sourceTaskId) : '').filter(Boolean),
+                    ...matchedSyllabusEntries.map(({ task }) => task?.id ? String(task.id) : '').filter(Boolean),
+                ]);
+                const agendaList = Array.isArray(activeData.agenda) ? activeData.agenda : Object.values(activeData.agenda || {});
+                agendaList.forEach(ev => {
+                    if (!ev) return;
+                    const matchById = (ev.coachPlannerTaskId && coachIds.has(String(ev.coachPlannerTaskId))) ||
+                        (ev.taskId && (coachIds.has(String(ev.taskId)) || sourceIds.has(String(ev.taskId))));
+                    const matchBySyncedMirror = ev.coachSynced && matchedSyllabusEntries.some(({ cat, task }) => {
+                        const normTitle = normalize(String(task.topicName || task.topic || task.text || task.title || ''));
+                        const sameCat = (cat?.id && ev.categoryId && String(ev.categoryId) === String(cat.id)) ||
+                            (cat?.name && ev.subject && isSubjectMatch(cat.name, ev.subject));
+                        const rawEvTopic = String(ev.title || '').replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '').trim();
+                        return Boolean(sameCat && normTitle && rawEvTopic && normalize(rawEvTopic) === normTitle);
+                    });
+                    if (matchById || matchBySyncedMirror) {
+                        ev.completed = targetCompleted;
+                        ev.completedAt = targetCompleted ? nowIso : null;
+                        if (!targetCompleted) ev.manuallyUnchecked = true;
+                        else delete ev.manuallyUnchecked;
+                    }
+                });
+            }
+
+            activeData.lastUpdated = nowIso;
+            state.appState.version = (state.appState.version || 0) + 1;
+            state.appState.lastUpdated = nowIso;
+            clearCoachCaches();
+            markStorageDirty();
+        });
 
         if (pendingXpChange !== 0 && get().awardExperience) {
             get().awardExperience(pendingXpChange, { skipVersionBump: true });

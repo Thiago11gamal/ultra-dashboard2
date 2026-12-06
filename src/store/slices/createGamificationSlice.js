@@ -4,8 +4,9 @@ import { ACHIEVEMENTS } from '../../config/gamification.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
 import { sanitizePlainText } from '../../utils/sanitizeText.js';
 
-function applyGamificationInDraft(state, xpGained) {
-    const activeData = state.appState.contests[state.appState.activeId];
+function applyGamificationInDraft(state, xpGained, targetContestId = null) {
+    const resolvedContestId = targetContestId || state.appState.activeId;
+    const activeData = state.appState.contests?.[resolvedContestId];
     if (!activeData || !activeData.user) return null;
 
     const currentXP = Number.isFinite(Number(activeData.user.xp)) ? Number(activeData.user.xp) : 0;
@@ -73,18 +74,21 @@ export const createGamificationSlice = (set, get) => ({
 
     awardExperience: (xpAmount, options = {}) => {
         let detail = null;
+        let shouldDispatch = true;
         set((state) => {
-            detail = applyGamificationInDraft(state, xpAmount);
+            const targetContestId = options?.contestId || state.appState.activeId;
+            shouldDispatch = targetContestId === state.appState.activeId;
+            detail = applyGamificationInDraft(state, xpAmount, targetContestId);
             const nowIso = new Date().toISOString();
-            const activeData = state.appState.contests?.[state.appState.activeId];
-            if (activeData) activeData.lastUpdated = nowIso;
+            const targetData = state.appState.contests?.[targetContestId];
+            if (targetData) targetData.lastUpdated = nowIso;
             if (!options?.skipVersionBump) {
                 state.appState.version = (state.appState.version || 0) + 1;
                 state.appState.lastUpdated = nowIso;
             }
             markStorageDirty();
         });
-        if (detail) get().dispatchLevelUp(detail);
+        if (detail && shouldDispatch) get().dispatchLevelUp(detail);
     },
 
     updateUserName: (name) => set((state) => {

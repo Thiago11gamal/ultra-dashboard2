@@ -8,7 +8,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '../hooks/useToast';
 import { normalize, isSubjectMatch } from '../utils/normalization';
 import { combinedPenaltyPerWrong, computeCategorySimuladoStats, DEFAULT_SIMULADO_HISTORY_CAP, getSimuladoRowTotal, isAISimuladoRow as isAiSimuladoRow, isRealSimuladoRow, resolveCategoryScoreDomain } from '../utils/simuladoReconciler';
-import { markReplacedManualRows } from '../store/slices/simuladoLifecycle.js';
+import { computeDailySummaryMetrics, markReplacedManualRows, markSimuladoDeletions } from '../store/slices/simuladoLifecycle.js';
 import { reconcileContestCalibration } from '../utils/simuladoCalibration';
 import { computeEffectiveScoreRatio } from '../utils/aiSaveHelper';
 import { getDateKey, normalizeDate } from '../utils/dateHelper';
@@ -30,7 +30,17 @@ import ErrorNotebook from '../components/ai/ErrorNotebook';
    HELPER: Extrai timestamp seguro de uma row
    ───────────────────────────────────────────── */
 const getRowTimestamp = (r) => {
-  const raw = r?.lastUpdated || r?.createdAt || r?.date;
+  const rawDate = r?.date;
+  const rawTs = r?.lastUpdated || r?.createdAt;
+  const dateKey = rawDate ? getDateKey(normalizeDate(rawDate)) : null;
+  const tsKey = rawTs ? getDateKey(normalizeDate(rawTs)) : null;
+  if (dateKey && (!tsKey || dateKey !== tsKey)) {
+    const parsedDay = normalizeDate(dateKey);
+    const dayMs = parsedDay ? parsedDay.getTime() : 0;
+    const editTieBreaker = rawTs ? Math.min(43199999, Math.max(0, (Date.parse(rawTs) || 0) % 43200000)) : 0;
+    return (Number.isFinite(dayMs) ? dayMs : 0) + editTieBreaker;
+  }
+  const raw = rawTs || rawDate;
   if (!raw) return 0;
   const parsed = normalizeDate(raw);
   const t = parsed ? parsed.getTime() : new Date(raw).getTime();
@@ -169,7 +179,7 @@ const DailyCard = ({ label, icon: Icon, data, accent, accentText, comparison }) 
 /* ─────────────────────────────────────────────
    COMPONENTE: Cards de resumo Hoje / Ontem
    ───────────────────────────────────────────── */
-function DailySummaryCards({ simuladoRows }) {
+function DailySummaryCards({ simuladoRows, contestPenalty = 0 }) {
   const summary = useMemo(() => {
     const todayKey = getDateKey(normalizeDate(new Date()));
     const yesterdayDate = new Date();
@@ -185,28 +195,47 @@ function DailySummaryCards({ simuladoRows }) {
       });
       let totalQ = 0;
       let totalC = 0;
+      let totalB = 0;
       const subjectMap = {};
 
       rows.forEach(r => {
         const rowT = Math.max(0, parseInt(r.total, 10) || 0);
         const rowC = Math.max(0, Math.min(rowT, parseInt(r.correct, 10) || 0));
+        const rowB = rowT > 0 ? Math.min(Math.max(0, rowT - rowC), Math.max(0, parseInt(r.blanks, 10) || 0)) : 0;
         totalQ += rowT;
         totalC += rowC;
+        totalB += rowB;
 
         const name = r.subject || 'Geral';
-        if (!subjectMap[name]) subjectMap[name] = { c: 0, t: 0 };
+        if (!subjectMap[name]) subjectMap[name] = { c: 0, t: 0, b: 0, rows: [] };
         subjectMap[name].c += rowC;
         subjectMap[name].t += rowT;
+        subjectMap[name].b += rowB;
+        subjectMap[name].rows.push(r);
       });
 
       const safeC = Math.min(totalC, totalQ);
-      const pct = totalQ > 0 ? Math.max(0, Math.min(100, Math.round((safeC / totalQ) * 100))) : 0;
+      const dayPenalty = combinedPenaltyPerWrong(rows, contestPenalty);
+      const dayEff = computeEffectiveScoreRatio(safeC, totalQ, {
+        blanks: totalB,
+        penaltyPerWrong: dayPenalty,
+        minScore: 0,
+        maxScore: 100,
+      });
+      const pct = totalQ > 0 ? Math.max(0, Math.min(100, Math.round(dayEff.ratio * 100))) : 0;
       const subjects = new Set(rows.map((r) => r.subject).filter(Boolean)).size;
 
       const bySubject = Object.entries(subjectMap)
         .map(([name, d]) => {
           const safeSubjC = Math.min(d.c, d.t);
-          return { name, pct: d.t > 0 ? Math.round((safeSubjC / d.t) * 100) : 0, c: safeSubjC, t: d.t };
+          const subjPenalty = combinedPenaltyPerWrong(d.rows, contestPenalty);
+          const subjEff = computeEffectiveScoreRatio(safeSubjC, d.t, {
+            blanks: d.b,
+            penaltyPerWrong: subjPenalty,
+            minScore: 0,
+            maxScore: 100,
+          });
+          return { name, pct: d.t > 0 ? Math.round(subjEff.ratio * 100) : 0, c: safeSubjC, t: d.t };
         })
         .sort((a, b) => b.t - a.t);
 
@@ -217,7 +246,7 @@ function DailySummaryCards({ simuladoRows }) {
     const yesterday = calcDay(yesterdayKey);
 
     return { today, yesterday };
-  }, [simuladoRows]);
+  }, [simuladoRows, contestPenalty]);
 
   // Comparação: hoje vs ontem (em pontos percentuais)
   const comparison = (summary.today.totalQ > 0 && summary.yesterday.totalQ > 0)
@@ -255,12 +284,13 @@ export default function Simulados() {
   const location = useLocation();
   const auth = useAuth();
   const isAdmin = isAdminUser(auth?.currentUser);
-  const { categories, simuladoRows, studySessions } = useAppStore(useShallow(state => {
+  const { categories, simuladoRows, studySessions, contestPenalty } = useAppStore(useShallow(state => {
     const contest = state.appState?.contests?.[state.appState?.activeId] || {};
     return {
       categories: contest.categories,
       simuladoRows: contest.simuladoRows,
-      studySessions: contest.studySessions
+      studySessions: contest.studySessions,
+      contestPenalty: Math.max(0, Number(contest.penaltyPerWrong) || 0),
     };
   }));
   const setData = useAppStore(state => state.setData);
@@ -421,28 +451,36 @@ export default function Simulados() {
         const prevSimuladoRowsArray = Array.isArray(prev.simuladoRows)
           ? prev.simuladoRows : Object.values(prev.simuladoRows || {});
 
-        const actuallySubmittedRows = rawRows
-          .filter((r) => r && r.subject && Number.isFinite(Number(r.total)) && Number(r.total) > 0)
+        const normalizedFormRows = rawRows
+          .filter((r) => r && r.subject)
           .map((r) => ({ ...r, topic: String(r.topic || '').trim() || 'Geral' }));
-        const submittedIds = new Set(actuallySubmittedRows.map(r => r.id).filter(Boolean));
-        const submittedKeys = new Set();
-        actuallySubmittedRows.forEach(r => {
-          if (r.categoryId && r.topicId) submittedKeys.add(`${r.categoryId}-${r.topicId}`);
-          if (r.subject && r.topic) submittedKeys.add(`${normalize(r.subject)}-${normalize(r.topic)}`);
+        const actuallySubmittedRows = normalizedFormRows
+          .filter((r) => Number.isFinite(Number(r.total)) && Number(r.total) > 0);
+        const touchedIds = new Set(normalizedFormRows.map(r => r.id).filter(Boolean));
+        const touchedKeys = new Set();
+        normalizedFormRows.forEach(r => {
+          if (r.categoryId && r.topicId) touchedKeys.add(`${r.categoryId}-${r.topicId}`);
+          if (r.subject && r.topic) touchedKeys.add(`${normalize(r.subject)}-${normalize(r.topic)}`);
         });
 
+        const clearedTodaySubjects = new Set();
         const rowsToKeep = prevSimuladoRowsArray.filter((r) => {
           const isToday = getDateKey(normalizeDate(r?.date || r?.createdAt)) === todayKey;
           const isManual = r && !isAiSimuladoRow(r) && !isErrorNotebookOnlyRow(r);
 
           if (isToday && isManual) {
-            if (r?.id && submittedIds.has(r.id)) return false;
+            if (r?.id && touchedIds.has(r.id)) {
+              if (r.subject) clearedTodaySubjects.add(r.subject);
+              return false;
+            }
 
             const key1 = (r?.categoryId && r?.topicId) ? `${r.categoryId}-${r.topicId}` : null;
             const key2 = (r?.subject && r?.topic) ? `${normalize(r.subject)}-${normalize(r.topic)}` : null;
 
-            if (key1 && submittedKeys.has(key1)) return false;
-            if (key2 && submittedKeys.has(key2)) return false;
+            if ((key1 && touchedKeys.has(key1)) || (key2 && touchedKeys.has(key2))) {
+              if (r?.subject) clearedTodaySubjects.add(r.subject);
+              return false;
+            }
           }
 
           return true;
@@ -484,16 +522,14 @@ export default function Simulados() {
             };
           });
 
-        const getMs = (r) => {
-          const raw = r?.lastUpdated || r?.createdAt || r?.date;
-          if (!raw) return 0;
-          const parsed = normalizeDate(raw);
-          const t = parsed ? parsed.getTime() : new Date(raw).getTime();
-          return Number.isFinite(t) ? t : 0;
-        };
+        const getMs = (r) => getRowTimestamp(r);
 
-        const validatedRows = [...rowsToKeep, ...manualSubmittedRows]
-          .sort((a, b) => getMs(a) - getMs(b)).slice(-300);
+        const combinedCandidateRows = [...rowsToKeep, ...manualSubmittedRows]
+          .sort((a, b) => getMs(a) - getMs(b));
+        const realCandidateRows = combinedCandidateRows.filter(r => !isErrorNotebookOnlyRow(r)).slice(-300);
+        const errorNotebookRows = combinedCandidateRows.filter(r => isErrorNotebookOnlyRow(r)).slice(-200);
+        const validatedRows = [...realCandidateRows, ...errorNotebookRows]
+          .sort((a, b) => getMs(a) - getMs(b));
 
         // Processar stats por categoria
         const processStats = (targetName) => {
@@ -587,7 +623,7 @@ export default function Simulados() {
             });
             const computedScore = minScore + effCat.ratio * scoreRange;
             historyWithoutToday.push({
-              date: todayKey, correct: finalC, total: finalQ,
+              date: todayKey, createdAt: nowIso, lastUpdated: nowIso, correct: finalC, total: finalQ,
               ...(finalBlanks > 0 ? { blanks: effCat.blanks } : {}),
               ...(effCat.penaltyApplied ? { netPoints: effCat.netPoints, penaltyPerWrong: contestPenalty } : {}),
               difficulty: Number(avgDifficulty.toFixed(2)),
@@ -614,6 +650,7 @@ export default function Simulados() {
           Object.keys(dataToProcess).forEach((rawSubject) => { if (rawSubject) subjectsToProcess.add(rawSubject); });
         }
         manualSubmittedRows.forEach((r) => { if (r && r.subject) subjectsToProcess.add(r.subject); });
+        clearedTodaySubjects.forEach((subName) => { if (subName) subjectsToProcess.add(subName); });
         const dedupedSubjects = new Set();
         subjectsToProcess.forEach((subName) => {
           const norm = normalize(subName);
@@ -633,32 +670,23 @@ export default function Simulados() {
             !isAiSimuladoRow(r) &&
             getDateKey(normalizeDate(r?.date || r?.createdAt)) === todayKey
         );
-        let totalQ = 0;
-        let totalC = 0;
-        let totalBlanks = 0;
-        todayValidatedRows.forEach(r => {
-          const rT = Math.max(0, parseInt(r?.total, 10) || 0);
-          const rC = rT > 0 ? Math.min(Math.max(0, parseInt(r?.correct, 10) || 0), rT) : 0;
-          const rB = rT > 0 ? Math.min(Math.max(0, rT - rC), Math.max(0, parseInt(r?.blanks, 10) || 0)) : 0;
-          totalQ += rT;
-          totalC += rC;
-          totalBlanks += rB;
-        });
         const rawContestMax = Number.isFinite(Number(prev.maxScore)) && Number(prev.maxScore) > 0 ? Number(prev.maxScore) : 100;
         const rawContestMin = Number.isFinite(Number(prev.minScore)) ? Number(prev.minScore) : 0;
         const contestMin = Math.min(rawContestMin, rawContestMax);
         const contestMax = Math.max(rawContestMin, rawContestMax);
-        const contestRange = Math.max(1e-9, contestMax - contestMin);
-        const globalPenalty = combinedPenaltyPerWrong(todayValidatedRows, prev.penaltyPerWrong);
-        const globalEff = computeEffectiveScoreRatio(totalC, totalQ, {
-          blanks: totalBlanks,
+        const contestContext = {
+          ...prev,
+          categories: newCategories,
+          mcEqualWeights: useAppStore.getState().appState?.mcEqualWeights ?? true,
+        };
+        const {
+          total: totalQ,
+          correct: totalC,
           penaltyPerWrong: globalPenalty,
-          minScore: contestMin,
-          maxScore: contestMax,
-        });
-        const globalPointsRaw = totalQ > 0 ? (contestMin + globalEff.ratio * contestRange) : contestMin;
-        const globalPoints = Number(Math.max(contestMin, Math.min(contestMax, globalPointsRaw)).toFixed(2));
-        const globalPct = totalQ > 0 ? Math.max(0, Math.min(100, Number((globalEff.ratio * 100).toFixed(2)))) : 0;
+          eff: globalEff,
+          score: globalPoints,
+          scorePct: globalPct,
+        } = computeDailySummaryMetrics(todayValidatedRows, contestContext, contestMin, contestMax);
 
         const existingSimuladosRaw = Array.isArray(prev.simulados) ? prev.simulados : Object.values(prev.simulados || {});
         let updatedSimulados = existingSimuladosRaw.filter(Boolean);
@@ -666,6 +694,7 @@ export default function Simulados() {
           s => s.type === 'auto-analyzer' && getDateKey(normalizeDate(s.date || s.createdAt)) === todayKey
         );
         const alreadyAwardedToday = dailyEvents.some(s => s.xpAwarded);
+        let removedDailyEvents = [];
         if (totalQ > 0) {
           shouldAwardDailyXP = totalQForToast > 0 && !alreadyAwardedToday;
           const newSimuladoEvent = {
@@ -685,10 +714,18 @@ export default function Simulados() {
           };
           updatedSimulados = [...updatedSimulados.filter(s => !(getDateKey(normalizeDate(s?.date || s?.createdAt)) === todayKey && s?.type === 'auto-analyzer')), newSimuladoEvent]
             .sort((a, b) => getMs(a) - getMs(b)).slice(-DEFAULT_SIMULADO_HISTORY_CAP);
+        } else if (clearedTodaySubjects.size > 0 && dailyEvents.length > 0) {
+          removedDailyEvents = dailyEvents;
+          updatedSimulados = updatedSimulados.filter(
+            s => !(getDateKey(normalizeDate(s?.date || s?.createdAt)) === todayKey && s?.type === 'auto-analyzer')
+          );
         }
 
         const next = { ...prev, categories: newCategories, simuladoRows: validatedRows, simulados: updatedSimulados, lastUpdated: nowIso };
         markReplacedManualRows(next, prevSimuladoRowsArray, rowsToKeep, manualSubmittedRows, nowIso);
+        if (removedDailyEvents.length > 0) {
+          markSimuladoDeletions(next, [], removedDailyEvents, nowIso);
+        }
         reconcileContestCalibration(next, useAppStore.getState().appState?.mcEqualWeights ?? true);
         return next;
       });
@@ -793,7 +830,9 @@ export default function Simulados() {
           timeSec: 0,
         }],
       });
-      return { ...contest, simuladoRows: rows.slice(-300), lastUpdated: nowIso };
+      const realRows = rows.filter(r => !isErrorNotebookOnlyRow(r)).slice(-300);
+      const errRows = rows.filter(r => isErrorNotebookOnlyRow(r)).slice(-200);
+      return { ...contest, simuladoRows: [...realRows, ...errRows], lastUpdated: nowIso };
     });
     try {
       const st = useAppStore.getState().appState;
@@ -813,7 +852,9 @@ export default function Simulados() {
     let totalSkipped = 0;
     setData((contest) => {
       if (!contest) return contest;
-      const decks = Array.isArray(contest.flashcardDecks) ? [...contest.flashcardDecks] : [];
+      const decks = Array.isArray(contest.flashcardDecks)
+        ? [...contest.flashcardDecks]
+        : Object.values(contest.flashcardDecks || {}).filter(Boolean);
       Object.entries(cardsBySubject || {}).forEach(([subj, cards]) => {
         if (!Array.isArray(cards) || !cards.length) return;
         const matchedCat = categoriesArray.find((c) => c && isSubjectMatch(subj, c.name));
@@ -1048,7 +1089,7 @@ export default function Simulados() {
       ) : mode === 'history' ? (
         /* ── MODO HISTÓRICO ── */
         <div className="space-y-6 animate-fade-in">
-          <DailySummaryCards simuladoRows={simuladoRowsArray} />
+          <DailySummaryCards simuladoRows={simuladoRowsArray} contestPenalty={contestPenalty} />
           <StudyHistory
             studySessions={studySessionsArray}
             categories={categoriesArray}

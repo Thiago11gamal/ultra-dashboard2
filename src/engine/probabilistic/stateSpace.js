@@ -294,8 +294,14 @@ export function kalmanAbilityTrend(observations = [], options = {}) {
   if (Number.isFinite(nowTime) && nowTime > previousTime + 86400000 * 0.25) {
     idleDays = clampNumber((nowTime - previousTime) / 86400000, 0, 90);
     const effTrendIdle = Math.min(idleDays, 30);
-    P00 = Math.max(1e-12, P00 + qAbility * idleDays + (qTrend * Math.pow(effTrendIdle, 3)) / 3);
-    P11 = Math.max(1e-12, P11 + qTrend * effTrendIdle);
+    const dt2 = effTrendIdle * effTrendIdle;
+    const dt3 = dt2 * effTrendIdle;
+    const nextP00 = P00 + 2 * effTrendIdle * P01 + dt2 * P11 + qAbility * idleDays + (qTrend * dt3) / 3;
+    const nextP01 = P01 + effTrendIdle * P11 + 0.5 * qTrend * dt2;
+    const nextP11 = P11 + qTrend * effTrendIdle;
+    P00 = Math.max(1e-12, nextP00);
+    P01 = nextP01;
+    P11 = Math.max(1e-12, nextP11);
   }
 
   const trendPerMonth = clampNumber(trend * 30, -domain, domain);
@@ -469,19 +475,36 @@ export function kalmanAbilitySeries(observations = [], options = {}) {
   const last = points[points.length - 1];
   const outlierCount = points.filter((p) => p.isOutlier).length;
   const rawSd = kahanStd(scores);
+  let summaryP00 = P00;
+  const nowTime = options.now !== undefined && options.now !== null
+    ? parseObservationTime({ date: options.now })
+    : NaN;
+  if (Number.isFinite(nowTime) && nowTime > previousTime + 86400000 * 0.25) {
+    const idleDays = clampNumber((nowTime - previousTime) / 86400000, 0, 90);
+    const effTrendIdle = Math.min(idleDays, 30);
+    const dt2 = effTrendIdle * effTrendIdle;
+    const dt3 = dt2 * effTrendIdle;
+    summaryP00 = Math.max(
+      1e-12,
+      P00 + 2 * effTrendIdle * P01 + dt2 * P11 + qAbility * idleDays + (qTrend * dt3) / 3
+    );
+  }
+  const summaryAbilitySd = options.now !== undefined && options.now !== null
+    ? Number(Math.sqrt(Math.max(0, summaryP00)).toFixed(2))
+    : last.abilitySd;
 
   return {
     points,
     summary: {
       ability: last.ability,
-      abilitySd: last.abilitySd,
+      abilitySd: summaryAbilitySd,
       trendPerDay: Number(clampNumber(trend, -maxTrendPerDay, maxTrendPerDay).toFixed(4)),
       trendPerMonth: last.trendPerMonth,
       observationSd: Number(obsSd.toFixed(2)),
       rawSd: Number(rawSd.toFixed(2)),
       // Redução real de ruído: compara incerteza latente posterior (abilitySd) contra o ruído observacional detrendado (obsSd),
       // evitando confundir tendência linear de aprendizado com ruído.
-      noiseReductionPct: obsSd > 1e-6 ? Math.max(0, Math.min(99, Math.round((1 - last.abilitySd / obsSd) * 100))) : 0,
+      noiseReductionPct: obsSd > 1e-6 ? Math.max(0, Math.min(99, Math.round((1 - summaryAbilitySd / obsSd) * 100))) : 0,
       outlierCount,
       sampleSize: points.length,
     },
@@ -542,6 +565,7 @@ export function runStateSpaceModel(scores, options = {}) {
         .sort((a, b) => {
           const aFin = Number.isFinite(a.time);
           const bFin = Number.isFinite(b.time);
+          if (aFin !== bFin) return aFin ? 1 : -1;
           if (aFin && bFin && a.time !== b.time) return a.time - b.time;
           return a._idx - b._idx;
         })

@@ -32,11 +32,10 @@ export const createSimuladoSlice = (set) => ({
 
       activeData.categories.forEach(c => {
         if (!c || typeof c !== 'object') return;
-        const hasExplicitMin = c.minScore !== undefined && c.minScore !== null && String(c.minScore).trim() !== '' && Number.isFinite(Number(c.minScore));
-        const catMin = hasExplicitMin ? Number(c.minScore) : 0;
+        const { minScore: catMin } = resolveCategoryScoreDomain(c, activeData.maxScore, activeData.minScore);
         c.simuladoStats = {
           history: [],
-          average: 0,
+          average: catMin,
           lastAttempt: catMin,
           trend: 'stable',
           level: 'BAIXO'

@@ -33,7 +33,13 @@ export const createStudySlice = (set, get) => ({
     let pendingXp = 0;
 
     set((state) => {
-      const now = new Date().toISOString();
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const inferredStartMs = Math.max(0, nowMs - Math.round(safeMinutes * 60000));
+      const parsedMetaStart = metadata?.startedAt ? new Date(metadata.startedAt).getTime() : NaN;
+      const sessionStartIso = Number.isFinite(parsedMetaStart) && parsedMetaStart <= nowMs
+        ? new Date(parsedMetaStart).toISOString()
+        : new Date(inferredStartMs).toISOString();
       const activeData = state.appState.contests[state.appState.activeId];
 
       if (!activeData) return;
@@ -70,6 +76,7 @@ export const createStudySlice = (set, get) => ({
       const newLog = {
         id: logId,
         date: now,
+        createdAt: now,
         categoryId: category?.id || categoryId || 'geral',
         subject: resolvedSubject,
         categoryName: resolvedSubject,
@@ -88,7 +95,9 @@ export const createStudySlice = (set, get) => ({
 
       const newSession = {
         id: sessionId,
-        startTime: now,
+        startTime: sessionStartIso,
+        endTime: now,
+        createdAt: now,
         duration: safeMinutes,
         categoryId: category?.id || categoryId || 'geral',
         subject: resolvedSubject,
@@ -203,20 +212,36 @@ export const createStudySlice = (set, get) => ({
       safeSessions.splice(sessionIndex, 1);
       activeData.studySessions = safeSessions;
 
+      const now = new Date().toISOString();
+      const sessRecMs = Date.parse(session.lastUpdated || session.updatedAt || session.createdAt || session.endTime || session.startTime || session.date) || 0;
+      const sessTombIso = new Date(Math.max(Date.parse(now), sessRecMs)).toISOString();
+      if (session.id) {
+        const prevSessDel = (Array.isArray(activeData.deletedStudySessionIds) ? activeData.deletedStudySessionIds : [])
+          .filter(t => t && String(t.id) !== String(session.id));
+        activeData.deletedStudySessionIds = [...prevSessDel, { id: String(session.id), deletedAt: sessTombIso }].slice(-1000);
+      }
+
       if (activeData.studyLogs) {
         const safeLogs = Array.isArray(activeData.studyLogs)
           ? activeData.studyLogs
           : Object.values(activeData.studyLogs || {});
-
-        if (session.logReferenceId) {
-          activeData.studyLogs = safeLogs.filter(l => l.id !== session.logReferenceId);
-        } else {
-          activeData.studyLogs = safeLogs.filter(l => l.id !== session.id);
+        const targetLogId = session.logReferenceId || session.id;
+        const removedLogs = safeLogs.filter(l => l && l.id === targetLogId);
+        activeData.studyLogs = safeLogs.filter(l => !l || l.id !== targetLogId);
+        if (removedLogs.length > 0) {
+          const removedLogIds = new Set(removedLogs.map(l => String(l.id)));
+          const prevLogDel = (Array.isArray(activeData.deletedStudyLogIds) ? activeData.deletedStudyLogIds : [])
+            .filter(t => t && !removedLogIds.has(String(t.id)));
+          const newLogTombs = removedLogs.map(l => {
+            const recMs = Date.parse(l.lastUpdated || l.updatedAt || l.createdAt || l.date) || 0;
+            return { id: String(l.id), deletedAt: new Date(Math.max(Date.parse(now), recMs)).toISOString() };
+          });
+          activeData.deletedStudyLogIds = [...prevLogDel, ...newLogTombs].slice(-1000);
         }
       }
 
       if (activeData.agenda) {
-        const sessionDateKey = getDateKey(session.startTime || session.date || session.createdAt);
+        const sessionDateKey = getDateKey(session.endTime || session.createdAt || session.startTime || session.date);
         const agendaList = Array.isArray(activeData.agenda) ? activeData.agenda : Object.values(activeData.agenda || {});
         agendaList.forEach(ev => {
           if (!ev || !ev.completed || !ev.autoCompletedBySession) return;
@@ -253,7 +278,6 @@ export const createStudySlice = (set, get) => ({
         activeData.agenda = agendaList;
       }
 
-      const now = new Date().toISOString();
       activeData.lastUpdated = now;
       state.appState.version = (state.appState.version || 0) + 1;
       state.appState.lastUpdated = now;
@@ -326,6 +350,7 @@ export const createStudySlice = (set, get) => ({
       const newLog = {
         id: logId,
         date: now,
+        createdAt: now,
         categoryId: categoryId || null,
         subject: subject || '',
         categoryName: subject || '',

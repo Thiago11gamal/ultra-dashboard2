@@ -7,6 +7,7 @@ import { isCategoryTombstoned, simuladoRecordKey } from './tombstones.js';
 import { computeCategorySimuladoStats, isRealSimuladoRow, reconcileContestCategoriesHistory } from './simuladoReconciler.js';
 import { getDateKey, toDateMs as parseDateMs } from './dateHelper.js';
 import { reconcileContestCalibration } from './simuladoCalibration.js';
+import { manualDays, refreshDailySummaries } from '../store/slices/simuladoLifecycle.js';
 
 const toSafeMs = (value) => parseDateMs(value) || 0;
 
@@ -911,6 +912,28 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
     cloudContest.deletedStudyNoteIds,
     100
   );
+  const mergedDeletedSessions = mergeTombstoneListsPure(
+    localContest.deletedStudySessionIds,
+    cloudContest.deletedStudySessionIds,
+    1000
+  );
+  const mergedDeletedLogs = mergeTombstoneListsPure(
+    localContest.deletedStudyLogIds,
+    cloudContest.deletedStudyLogIds,
+    1000
+  );
+  const sessionTombs = buildTombstoneLookup(mergedDeletedSessions);
+  const logTombs = buildTombstoneLookup(mergedDeletedLogs);
+  const filterBySimpleTombstones = (arr, tombs) => {
+    if (!tombs?.byId?.size) return arr;
+    return arr.filter((rec) => {
+      if (!rec?.id) return true;
+      const delMs = tombs.byId.get(String(rec.id));
+      if (delMs === undefined) return true;
+      const recMs = toSafeMs(rec.lastUpdated || rec.updatedAt || rec.createdAt || rec.startTime || rec.date);
+      return !(delMs === 0 || delMs >= recMs);
+    });
+  };
   const agendaTombs = buildTombstoneLookup(mergedDeletedAgenda);
   const mergedAgenda = mergeArraysPure(localContest.agenda, cloudContest.agenda, arrayOptions).filter((ev) => {
     if (!ev?.id || agendaTombs.byId.size === 0) return true;
@@ -934,11 +957,22 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
       base.maxScore ?? 100,
       base.minScore ?? 0
     );
+  let simulados = mergeExamItems('simulados', simDeletions);
   if (rowDeletions.length) {
     const liveIds = new Set(simuladoRows.map(simuladoRecordKey));
     const removedIds = new Set(rowDeletions.map(t => t.id));
     const removed = [...toArray(localContest.simuladoRows), ...toArray(cloudContest.simuladoRows)]
       .filter(r => isRealSimuladoRow(r) && removedIds.has(simuladoRecordKey(r)) && !liveIds.has(simuladoRecordKey(r)));
+    const removedManualDays = manualDays(removed);
+    if (removedManualDays.size > 0) {
+      simulados = refreshDailySummaries(
+        simulados,
+        simuladoRows,
+        removedManualDays,
+        base,
+        base.lastUpdated || new Date().toISOString()
+      );
+    }
     categories = categories.map(cat => {
       const belongs = r => r.categoryId && cat.id ? String(r.categoryId) === String(cat.id) :
         isSubjectMatch(r.subject || r.categoryName || r.materia || r.disciplina || '', cat.name);
@@ -954,12 +988,14 @@ export const mergeContestPayloadPure = (localContest, cloudContest, preferCloudB
   return {
     ...base,
     categories,
-    studyLogs: mergeArraysPure(localContest.studyLogs, cloudContest.studyLogs, arrayOptions),
-    studySessions: mergeArraysPure(localContest.studySessions, cloudContest.studySessions, arrayOptions),
+    studyLogs: filterBySimpleTombstones(mergeArraysPure(localContest.studyLogs, cloudContest.studyLogs, arrayOptions), logTombs),
+    studySessions: filterBySimpleTombstones(mergeArraysPure(localContest.studySessions, cloudContest.studySessions, arrayOptions), sessionTombs),
     simuladoRows,
-    simulados: mergeExamItems('simulados', simDeletions),
+    simulados,
     ...(rowDeletions.length ? {deletedSimuladoRowIds:rowDeletions} : {}),
     ...(simDeletions.length ? {deletedSimuladoIds:simDeletions} : {}),
+    ...(mergedDeletedLogs.length ? {deletedStudyLogIds:mergedDeletedLogs} : {}),
+    ...(mergedDeletedSessions.length ? {deletedStudySessionIds:mergedDeletedSessions} : {}),
     monteCarloHistory: mergeMonteCarloHistoryPure(localContest.monteCarloHistory, cloudContest.monteCarloHistory, preferCloudBase),
     coachPlan: mergeArraysPure(localContest.coachPlan, cloudContest.coachPlan, arrayOptions),
     coachPlanner: mergeCoachPlannerPure(localContest.coachPlanner, cloudContest.coachPlanner, arrayOptions),

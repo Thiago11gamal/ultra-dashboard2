@@ -2,12 +2,13 @@ import { generateId, getSafeId } from '../../utils/idGenerator.js';
 import { normalize } from '../../utils/normalization.js';
 import { safeClone } from '../../utils/safeClone.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
-import { addCategoryTombstones, removeCategoryTombstone } from '../../utils/tombstones.js';
+import { addCategoryTombstones, removeCategoryTombstone, simuladoRecordKey } from '../../utils/tombstones.js';
 import { getCalibrationKey } from '../../utils/coachSafe.js';
 import { PRESET_CATEGORY_COLORS } from '../../utils/colorHelper.js';
 import { computeCategorySimuladoStats } from '../../utils/simuladoReconciler.js';
 import { clearCoachCaches } from '../../utils/coachCaches.js';
 import { getTaskXP } from '../../utils/gamification.js';
+import { manualDays, refreshDailySummaries, simuladoDay, markSimuladoDeletions } from './simuladoLifecycle.js';
 
 export const createCategorySlice = (set, get) => ({
     addCategory: (name) => {
@@ -137,6 +138,14 @@ export const createCategorySlice = (set, get) => ({
                 }
             });
 
+            const deletedLogs = (Array.isArray(activeData.studyLogs) ? activeData.studyLogs : Object.values(activeData.studyLogs || {}))
+                .filter(l => l && (matchesCatId(l.categoryId) || (normName && normalize(l.subject || l.category || l.categoryName || '') === normName)));
+            const deletedSimuladosList = (Array.isArray(activeData.simulados) ? activeData.simulados : Object.values(activeData.simulados || {}))
+                .filter(s => s && (matchesCatId(s.categoryId) || (normName && normalize(s.subject || '') === normName)));
+            const removedCatManualDays = manualDays(deletedSimuladoRows);
+            const affectedDailySummaries = (Array.isArray(activeData.simulados) ? activeData.simulados : Object.values(activeData.simulados || {}))
+                .filter(s => s?.type === 'auto-analyzer' && removedCatManualDays.has(simuladoDay(s)));
+
             if (!state.appState.trash) state.appState.trash = [];
             state.appState.trash.push({
                 id: generateId('trash'),
@@ -145,10 +154,11 @@ export const createCategorySlice = (set, get) => ({
                 contestName: activeData.contestName || activeData.name || activeData.user?.name || null,
                 data: safeClone({
                     category: category,
-                    studyLogs: (Array.isArray(activeData.studyLogs) ? activeData.studyLogs : Object.values(activeData.studyLogs || {})).filter(l => l && (matchesCatId(l.categoryId) || (normName && normalize(l.subject || l.category || l.categoryName || '') === normName))),
+                    studyLogs: deletedLogs,
                     studySessions: deletedSessions,
                     simuladoRows: deletedSimuladoRows,
-                    simulados: (Array.isArray(activeData.simulados) ? activeData.simulados : Object.values(activeData.simulados || {})).filter(s => s && (matchesCatId(s.categoryId) || (normName && normalize(s.subject || '') === normName))),
+                    simulados: deletedSimuladosList,
+                    dailySummaries: affectedDailySummaries,
                     mcWeight: activeData.mcWeights?.[targetId] ?? activeData.mcWeights?.[id] ?? activeData.mcWeights?.[category.name],
                     coachPlan: deletedCoachPlan,
                     coachPlanner: deletedCoachPlanner,
@@ -161,6 +171,7 @@ export const createCategorySlice = (set, get) => ({
             });
         }
 
+        const delStampIso = new Date().toISOString();
         const name = category?.name;
         const normName = name ? normalize(name) : null;
         activeData.categories = activeData.categories.filter(c => c && !matchesCatId(c.id) && (!normName || normalize(c.name || '') !== normName));
@@ -177,23 +188,63 @@ export const createCategorySlice = (set, get) => ({
 
         if (activeData.studyLogs) {
             const safeLogs = Array.isArray(activeData.studyLogs) ? activeData.studyLogs : Object.values(activeData.studyLogs || {});
-            activeData.studyLogs = safeLogs.filter(l => l && !matchesCatId(l.categoryId) && (!normName || normalize(l.subject || l.category || l.categoryName || '') !== normName));
+            const removedLogsForTomb = [];
+            activeData.studyLogs = safeLogs.filter(l => {
+                if (!l) return false;
+                const hit = matchesCatId(l.categoryId) || (normName && normalize(l.subject || l.category || l.categoryName || '') === normName);
+                if (hit && l.id) {
+                    const recMs = Date.parse(l.lastUpdated || l.updatedAt || l.createdAt || l.date) || 0;
+                    removedLogsForTomb.push({ id: String(l.id), deletedAt: new Date(Math.max(Date.parse(delStampIso), recMs)).toISOString() });
+                }
+                return !hit;
+            });
+            if (removedLogsForTomb.length > 0) {
+                const seen = new Set(removedLogsForTomb.map(t => t.id));
+                const prev = (Array.isArray(activeData.deletedStudyLogIds) ? activeData.deletedStudyLogIds : []).filter(t => t && !seen.has(String(t.id)));
+                activeData.deletedStudyLogIds = [...prev, ...removedLogsForTomb].slice(-1000);
+            }
         }
         if (activeData.studySessions) {
             const safeSessions = Array.isArray(activeData.studySessions) ? activeData.studySessions : Object.values(activeData.studySessions || {});
-            activeData.studySessions = safeSessions.filter(s => s && !matchesCatId(s.categoryId) && (!normName || normalize(s.subject || s.category || s.categoryName || '') !== normName));
+            const removedSessForTomb = [];
+            activeData.studySessions = safeSessions.filter(s => {
+                if (!s) return false;
+                const hit = matchesCatId(s.categoryId) || (normName && normalize(s.subject || s.category || s.categoryName || '') === normName);
+                if (hit && s.id) {
+                    const recMs = Date.parse(s.lastUpdated || s.updatedAt || s.createdAt || s.startTime || s.date) || 0;
+                    removedSessForTomb.push({ id: String(s.id), deletedAt: new Date(Math.max(Date.parse(delStampIso), recMs)).toISOString() });
+                }
+                return !hit;
+            });
+            if (removedSessForTomb.length > 0) {
+                const seen = new Set(removedSessForTomb.map(t => t.id));
+                const prev = (Array.isArray(activeData.deletedStudySessionIds) ? activeData.deletedStudySessionIds : []).filter(t => t && !seen.has(String(t.id)));
+                activeData.deletedStudySessionIds = [...prev, ...removedSessForTomb].slice(-1000);
+            }
         }
+        let catRemovedSimRows = [];
         if (activeData.simuladoRows) {
             const safeRows = Array.isArray(activeData.simuladoRows) ? activeData.simuladoRows : Object.values(activeData.simuladoRows || {});
             activeData.simuladoRows = safeRows.filter(r => {
-                if (r.categoryId) return !matchesCatId(r.categoryId);
-                if (normName && r.subject) return normalize(r.subject) !== normName;
-                return true;
+                const hit = r?.categoryId ? matchesCatId(r.categoryId) : Boolean(normName && r?.subject && normalize(r.subject) === normName);
+                if (hit) catRemovedSimRows.push(r);
+                return !hit;
             });
         }
-        if (activeData.simulados) {
+        if (activeData.simulados || catRemovedSimRows.length > 0) {
             const safeSimulados = Array.isArray(activeData.simulados) ? activeData.simulados : Object.values(activeData.simulados || {});
-            activeData.simulados = safeSimulados.filter(s => s && !matchesCatId(s.categoryId) && (!normName || normalize(s.subject || '') !== normName));
+            const filteredSims = safeSimulados.filter(s => s && !matchesCatId(s.categoryId) && (!normName || normalize(s.subject || '') !== normName));
+            const refreshedSims = refreshDailySummaries(
+                filteredSims,
+                Array.isArray(activeData.simuladoRows) ? activeData.simuladoRows : [],
+                manualDays(catRemovedSimRows),
+                activeData,
+                delStampIso
+            );
+            const survivingKeys = new Set(refreshedSims.map(simuladoRecordKey));
+            const catRemovedSims = safeSimulados.filter(s => s && !survivingKeys.has(simuladoRecordKey(s)));
+            activeData.simulados = refreshedSims;
+            markSimuladoDeletions(activeData, catRemovedSimRows, catRemovedSims, delStampIso);
         }
 
         const activeSub = state.appState.pomodoro?.activeSubject;

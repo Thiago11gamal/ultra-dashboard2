@@ -127,13 +127,22 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
 
         let actual = null;
 
+        const isRepresentativeGlobalObs = (h) =>
+            h && (h.weightCoverage === undefined || Number(h.weightCoverage) >= 0.5);
+        const candidateGlobalHistory = globalHistory.some((h) => {
+            const hTime = normalizeDate(h?.date)?.getTime() || NaN;
+            return hTime > snapTime && isRepresentativeGlobalObs(h);
+        })
+            ? globalHistory.filter(isRepresentativeGlobalObs)
+            : globalHistory;
+
         if (targetTime && !isNaN(targetTime)) {
             // M8 FIX: não avaliar prematuramente projeções cuja data-alvo ainda está longe no futuro.
             if (targetTime > now + 7 * MS_PER_DAY) return;
             const maxToleranceMs = Math.max(14 * MS_PER_DAY, Math.abs(targetTime - snapTime) * 0.4);
             let minDiff = Infinity;
 
-            globalHistory.forEach(h => {
+            candidateGlobalHistory.forEach(h => {
                 const hTime = normalizeDate(h.date)?.getTime() || NaN;
 
                 if (hTime > snapTime) {
@@ -145,7 +154,7 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
                 }
             });
         } else {
-            actual = globalHistory.find(h => (normalizeDate(h.date)?.getTime() || NaN) > snapTime);
+            actual = candidateGlobalHistory.find(h => (normalizeDate(h.date)?.getTime() || NaN) > snapTime);
         }
 
         if (!actual) return;
@@ -454,46 +463,85 @@ export function generateAnalyticsStats({
     const pooledBayesianVar = computeWeightedVariance(bayesianStats, totalWeight, estimatedRho);
     const pooledBayesianSD = Math.sqrt(Math.max(0, pooledBayesianVar));
 
+    const extractDaySubProp = (name, metrics) => {
+        const catMaxScore = maxScoreByKey.get(name) || safeMaxScore;
+        const rawTotal = Number(metrics.total) || getSyntheticTotal(catMaxScore);
+        const catMinScore = isStrictNum(metrics.minScore) ? Number(metrics.minScore) : 0;
+        const catDomain = Math.max(1e-9, catMaxScore - catMinScore);
+        const total = Number.isFinite(rawTotal) && rawTotal > 0
+            ? rawTotal
+            : getSyntheticTotal(catMaxScore);
+        const rawCorrect = (metrics.correct !== undefined && metrics.total > 0)
+            ? Number(metrics.correct)
+            : ((Number(metrics.score) - catMinScore) / catDomain) * total;
+        const correct = Math.max(0, Math.min(total, Number.isFinite(rawCorrect) ? rawCorrect : 0));
+        return total > 0
+            ? clamp(correct / total, 0, 1)
+            : clamp((Number(metrics.score) - catMinScore) / catDomain, 0, 1);
+    };
+
+    // Inicializa estado latente por disciplina com sua primeira observação cronológica (fallback bayesiano),
+    // evitando que treinos isolados de uma matéria sejam tratados como nota global da prova inteira.
+    const latestPropByKey = new Map();
+    for (const [name, w] of weightsByKey.entries()) {
+        if (w <= 0) continue;
+        let firstProp = null;
+        for (const d of sortedDates) {
+            const m = scoresByDate[d]?.[name];
+            if (m !== undefined) {
+                firstProp = extractDaySubProp(name, m);
+                break;
+            }
+        }
+        if (firstProp === null) {
+            const cs = categoryStats.find(c => c.key === name);
+            const cMin = isStrictNum(cs?.minScore) ? Number(cs.minScore) : safeMinScore;
+            const cMax = isStrictNum(cs?.maxScore) && Number(cs.maxScore) > cMin ? Number(cs.maxScore) : safeMaxScore;
+            const cDom = Math.max(1e-9, cMax - cMin);
+            firstProp = cs && Number.isFinite(Number(cs.bayesianMean))
+                ? clamp((Number(cs.bayesianMean) - cMin) / cDom, 0, 1)
+                : globalProp;
+        }
+        latestPropByKey.set(name, firstProp);
+    }
+
     const rawGlobalHistory = sortedDates.map(date => {
-        const subjects = [];
+        const observedSubjects = [];
+        let dayWeightSum = 0;
 
         Object.keys(scoresByDate[date]).forEach(name => {
             const w = weightsByKey.get(name) ?? 0;
-            const catMaxScore = maxScoreByKey.get(name) || safeMaxScore;
             const metrics = scoresByDate[date][name];
 
             if (w > 0 && metrics !== undefined) {
-                const rawTotal = Number(metrics.total) || getSyntheticTotal(catMaxScore);
-                const catMinScore = isStrictNum(metrics.minScore) ? Number(metrics.minScore) : 0;
-                const catDomain = Math.max(1e-9, catMaxScore - catMinScore);
-
-                const total = Number.isFinite(rawTotal) && rawTotal > 0
-                    ? rawTotal
-                    : getSyntheticTotal(catMaxScore);
-
-                const rawCorrect = (metrics.correct !== undefined && metrics.total > 0)
-                    ? Number(metrics.correct)
-                    : ((Number(metrics.score) - catMinScore) / catDomain) * total;
-
-                // T-011 FIX: clamp final antes de ponderar no histórico global
-                const correct = Math.max(
-                    0,
-                    Math.min(total, Number.isFinite(rawCorrect) ? rawCorrect : 0)
-                );
-
-                // M10 FIX: cada matéria contribui proporcionalmente ao seu peso w (não total * w),
-                // mantendo ponderação por volume apenas entre tentativas da MESMA matéria no mesmo dia.
-                const subProp = total > 0
-                    ? clamp(correct / total, 0, 1)
-                    : clamp((Number(metrics.score) - catMinScore) / catDomain, 0, 1);
-
-                subjects.push({ ratio: subProp, weight: w });
+                const subProp = extractDaySubProp(name, metrics);
+                latestPropByKey.set(name, subProp);
+                observedSubjects.push({ ratio: subProp, weight: w });
+                dayWeightSum += w;
             }
         });
 
+        if (observedSubjects.length === 0 || dayWeightSum <= 0) {
+            return { date, score: null };
+        }
+
+        const weightCoverage = totalWeight > 0 ? clamp(dayWeightSum / totalWeight, 0, 1) : 1;
+        const compositeSubjects = [];
+        for (const [name, w] of weightsByKey.entries()) {
+            if (w <= 0) continue;
+            const r = latestPropByKey.get(name);
+            if (Number.isFinite(r)) compositeSubjects.push({ ratio: r, weight: w });
+        }
+
+        const compositeScore = weightCoverage >= 0.999
+            ? weightedSubjectScore(observedSubjects, safeMinScore, safeMaxScore)
+            : weightedSubjectScore(compositeSubjects, safeMinScore, safeMaxScore);
+
         return {
             date,
-            score: weightedSubjectScore(subjects, safeMinScore, safeMaxScore)
+            score: compositeScore,
+            observedScore: weightedSubjectScore(observedSubjects, safeMinScore, safeMaxScore),
+            weightCoverage
         };
     }).filter(item => item.score !== null && Number.isFinite(item.score) && item.score >= safeMinScore);
 
@@ -514,7 +562,12 @@ export function generateAnalyticsStats({
     const robustGlobalHistory = globalHistory.map((h, idx) => ({ ...h, score: winsorizedScores[idx] }));
 
     const temporalVolatility = calculateVolatility(robustGlobalHistory, safeMaxScore, safeMinScore);
-    const dailySD = temporalVolatility > 0 ? temporalVolatility : pooledSD;
+    const avgWeightCoverage = robustGlobalHistory.length > 0
+        ? robustGlobalHistory.reduce((acc, h) => acc + (Number(h.weightCoverage) || 1), 0) / robustGlobalHistory.length
+        : 1;
+    const dailySD = temporalVolatility > 0
+        ? (avgWeightCoverage < 0.7 ? Math.max(temporalVolatility, pooledSD) : temporalVolatility)
+        : pooledSD;
 
     const avgCV = totalWeight > 0
         ? categoryStats.reduce((acc, cat) => {

@@ -553,6 +553,9 @@ export function simulateNormalDistribution(
 
             if (groupCutoffs && groupSums) {
                 for (const [grp, gCut] of Object.entries(groupCutoffs)) {
+                    if (gCut === null || gCut === undefined || typeof gCut === 'boolean' || String(gCut).trim() === '') {
+                        continue;
+                    }
                     const cutNum = Number(gCut);
                     const gW = groupWeights.get(grp) || 0;
                     if (Number.isFinite(cutNum) && cutNum > minScore && gW > 0) {

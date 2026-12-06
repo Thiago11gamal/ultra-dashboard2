@@ -313,22 +313,24 @@ export const buildAchievementStats = (contestData, options = {}) => {
     const resetAt = parsedResetDate && !Number.isNaN(parsedResetDate.getTime())
         ? parsedResetDate.getTime()
         : 0;
-    const resetDateKey = resetAt ? getDateKey(rawReset) : null;
 
-    // T-019 FIX: normalizar dados de forma consistente e filtrar por resetAt
+    // T-019 FIX: normalizar dados de forma consistente e filtrar estritamente por timestamp >= resetAt
     const filterByReset = (item) => {
         if (!item || typeof item !== 'object') return false;
         if (!resetAt) return true;
-        const rawTs = item.createdAt || item.startTime || item.date;
+        const rawTs = item.lastUpdated || item.createdAt || item.endTime || item.startTime || item.date;
         if (!rawTs) return false;
+        const rawStr = String(rawTs).trim();
+        // Registros apenas com data YYYY-MM-DD (sem horário) do próprio dia ou anteriores ao dia do reset
+        // não possuem prova de terem ocorrido após o instante exato do reset.
+        if (/^\d{4}-\d{2}-\d{2}$/.test(rawStr)) {
+            const resetDayKey = getDateKey(rawReset);
+            return resetDayKey ? rawStr > resetDayKey : false;
+        }
         const parsed = normalizeDate(rawTs);
         const time = parsed && !Number.isNaN(parsed.getTime()) ? parsed.getTime() : NaN;
         if (!Number.isFinite(time)) return false;
-        if (time >= resetAt) return true;
-        if (resetDateKey && getDateKey(rawTs) === resetDateKey && !item.createdAt && !item.startTime) {
-            return true;
-        }
-        return false;
+        return time >= resetAt;
     };
 
     const studyLogs = toArray(contestData?.studyLogs).filter(filterByReset);
@@ -357,30 +359,37 @@ export const buildAchievementStats = (contestData, options = {}) => {
 
     const categoriesArray = toArray(contestData?.categories);
 
+    const MIN_QUESTIONS_FOR_PERFECT = 5;
     const hasPerfectScoreFromHistory = categoriesArray.some(cat => {
         if (!cat) return false;
         const hist = cat.simuladoStats?.history;
         const histArr = (Array.isArray(hist) ? hist : Object.values(hist || {})).filter(filterByReset);
         const maxS = Number.isFinite(Number(cat.maxScore)) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : 100;
         const minS = Number.isFinite(Number(cat.minScore)) ? Math.min(Number(cat.minScore), maxS) : 0;
-        return histArr?.some(h => h && (getSafeScore(h, maxS, minS) >= maxS || (h.correct === h.total && h.total > 0)));
+        return histArr?.some(h => {
+            if (!h) return false;
+            const hTotal = Number(h.total) || 0;
+            const hCorrect = Number(h.correct) || 0;
+            const hBlanks = Number(h.blanks) || 0;
+            if (hTotal > 0) {
+                return hTotal >= MIN_QUESTIONS_FOR_PERFECT && hCorrect >= hTotal && hBlanks === 0;
+            }
+            return Boolean(h.syntheticVolume) && getSafeScore(h, maxS, minS) >= maxS;
+        });
     }) || false;
 
-        const simuladosArray = toArray(contestData?.simulados)
-            .filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook')
-            .filter(filterByReset);
-        const simuladoRowsArray = toArray(contestData?.simuladoRows)
-            .filter(r => r && r.valid !== false && r.validated !== false && r.source !== 'manual-error-notebook')
-            .filter(filterByReset);
+    const simuladosArray = toArray(contestData?.simulados)
+        .filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook')
+        .filter(filterByReset);
 
     const hasPerfectScoreFromSimulados = simuladosArray.some(s => {
-        const total = Number(s?.total);
-        const correct = Number(s?.correct);
-        return (total > 0 && correct >= total) || (Number(s?.scorePct) >= 100);
-    }) || simuladoRowsArray.some(r => {
-        const total = Number(r?.total);
-        const correct = Number(r?.correct);
-        return (total > 0 && correct >= total);
+        const total = Number(s?.total) || 0;
+        const correct = Number(s?.correct) || 0;
+        const blanks = Number(s?.blanks) || 0;
+        if (total > 0) {
+            return total >= MIN_QUESTIONS_FOR_PERFECT && correct >= total && blanks === 0;
+        }
+        return Number(s?.scorePct) >= 100;
     });
 
     return {
@@ -392,7 +401,7 @@ export const buildAchievementStats = (contestData, options = {}) => {
         }, 0) || 0,
         currentStreak: calculateStudyStreak(studyLogs).current,
         totalQuestions,
-        hasPerfectScore: hasPerfectScoreFromHistory || hasPerfectScoreFromSimulados || (totalQuestions > 0 && totalCorrect >= totalQuestions),
+        hasPerfectScore: hasPerfectScoreFromHistory || hasPerfectScoreFromSimulados || (totalQuestions >= MIN_QUESTIONS_FOR_PERFECT && totalCorrect >= totalQuestions),
         accuracy,
         pomodorosCompleted: countPomodorosTotal(studyLogs, studySessions, pomodoroWork),
         pomodorosToday: countPomodorosToday(studyLogs, pomodoroWork, extraCompletedCycles),

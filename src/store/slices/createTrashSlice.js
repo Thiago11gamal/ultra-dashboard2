@@ -174,22 +174,75 @@ export const createTrashSlice = (set, get) => ({
                     ? { ...entry, categoryId: newId }
                     : entry
             );
+            const catTombMax = [
+                ...(contest.deletedSimuladoRowIds || []),
+                ...(contest.deletedSimuladoIds || []),
+                ...(contest.deletedStudySessionIds || []),
+                ...(contest.deletedStudyLogIds || []),
+            ].reduce((ms, m) => Math.max(ms, Date.parse(m?.deletedAt) || 0), Date.parse(item.deletedAt) || 0);
+            const catRestoreStamp = new Date(Math.max(Date.now(), catTombMax + 1)).toISOString();
+            const stampRestored = (entry) => (entry && typeof entry === 'object')
+                ? { ...entry, lastUpdated: catRestoreStamp, updatedAt: catRestoreStamp }
+                : entry;
 
             if (item.data.studyLogs) {
                 const safeLogs = Array.isArray(contest.studyLogs) ? contest.studyLogs : Object.values(contest.studyLogs || {});
-                contest.studyLogs = [...safeLogs, ...fixRef(item.data.studyLogs)];
+                const existingLogIds = new Set(safeLogs.map(l => l?.id ? String(l.id) : '').filter(Boolean));
+                const restoredLogs = fixRef(item.data.studyLogs).filter(l => l && (!l.id || !existingLogIds.has(String(l.id)))).map(stampRestored);
+                contest.studyLogs = [...safeLogs, ...restoredLogs];
+                if (Array.isArray(contest.deletedStudyLogIds) && restoredLogs.length > 0) {
+                    const restoredIdSet = new Set(restoredLogs.map(l => String(l.id)));
+                    contest.deletedStudyLogIds = contest.deletedStudyLogIds.filter(e => e && !restoredIdSet.has(String(e.id)));
+                }
             }
             if (item.data.studySessions) {
                 const safeSessions = Array.isArray(contest.studySessions) ? contest.studySessions : Object.values(contest.studySessions || {});
-                contest.studySessions = [...safeSessions, ...fixRef(item.data.studySessions)];
+                const existingSessIds = new Set(safeSessions.map(s => s?.id ? String(s.id) : '').filter(Boolean));
+                const restoredSessions = fixRef(item.data.studySessions).filter(s => s && (!s.id || !existingSessIds.has(String(s.id)))).map(stampRestored);
+                contest.studySessions = [...safeSessions, ...restoredSessions];
+                if (Array.isArray(contest.deletedStudySessionIds) && restoredSessions.length > 0) {
+                    const restoredIdSet = new Set(restoredSessions.map(s => String(s.id)));
+                    contest.deletedStudySessionIds = contest.deletedStudySessionIds.filter(e => e && !restoredIdSet.has(String(e.id)));
+                }
             }
-            if (item.data.simuladoRows?.length) {
+            const restoredCatRows = item.data.simuladoRows?.length ? fixRef(item.data.simuladoRows).map(stampRestored) : [];
+            if (restoredCatRows.length) {
                 const safeRows = Array.isArray(contest.simuladoRows) ? contest.simuladoRows : Object.values(contest.simuladoRows || {});
-                contest.simuladoRows = [...safeRows, ...fixRef(item.data.simuladoRows)];
+                const existingRowKeys = new Set(safeRows.map(simuladoRecordKey).filter(Boolean));
+                const newCatRows = restoredCatRows.filter(r => r && !existingRowKeys.has(simuladoRecordKey(r)));
+                contest.simuladoRows = [...safeRows, ...newCatRows];
+                if (Array.isArray(contest.deletedSimuladoRowIds) && newCatRows.length > 0) {
+                    const restoredRowKeys = new Set(newCatRows.map(simuladoRecordKey).filter(Boolean));
+                    contest.deletedSimuladoRowIds = contest.deletedSimuladoRowIds.filter(e => e && !restoredRowKeys.has(e.id));
+                }
             }
-            if (item.data.simulados?.length) {
+            if (item.data.simulados?.length || item.data.dailySummaries?.length || restoredCatRows.length) {
                 const safeSimulados = Array.isArray(contest.simulados) ? contest.simulados : Object.values(contest.simulados || {});
-                contest.simulados = [...safeSimulados, ...fixRef(item.data.simulados)];
+                const existingSimKeys = new Set(safeSimulados.map(simuladoRecordKey).filter(Boolean));
+                const liveSummaryDays = new Set(safeSimulados.filter(s => s?.type === 'auto-analyzer').map(simuladoDay));
+                const candidateSims = [
+                    ...fixRef(item.data.simulados || []),
+                    ...(item.data.dailySummaries || []),
+                ].filter(s => {
+                    if (!s || existingSimKeys.has(simuladoRecordKey(s))) return false;
+                    if (s.type === 'auto-analyzer') {
+                        const d = simuladoDay(s);
+                        if (liveSummaryDays.has(d)) return false;
+                        liveSummaryDays.add(d);
+                    }
+                    return true;
+                }).map(stampRestored);
+                contest.simulados = refreshDailySummaries(
+                    [...safeSimulados, ...candidateSims],
+                    Array.isArray(contest.simuladoRows) ? contest.simuladoRows : [],
+                    manualDays(restoredCatRows),
+                    contest,
+                    catRestoreStamp
+                );
+                if (Array.isArray(contest.deletedSimuladoIds) && candidateSims.length > 0) {
+                    const restoredSimKeys = new Set(candidateSims.map(simuladoRecordKey).filter(Boolean));
+                    contest.deletedSimuladoIds = contest.deletedSimuladoIds.filter(e => e && !restoredSimKeys.has(e.id));
+                }
             }
             contest.categories = reconcileContestCategoriesHistory(
                 contest.categories,
@@ -274,6 +327,7 @@ export const createTrashSlice = (set, get) => ({
                 restoredTaskContestId = targetContestId;
             }
             contest.lastUpdated = new Date().toISOString();
+            reconcileContestCalibration(contest, state.appState.mcEqualWeights);
         } else if (item.type === 'contest') {
             const nowIso = new Date().toISOString();
             const prevActiveId = state.appState.activeId;
@@ -479,11 +533,14 @@ export const createTrashSlice = (set, get) => ({
         });
         if (
             restoredCompletedTaskXp > 0 &&
+            restoredTaskContestId &&
             typeof get === 'function' &&
-            typeof get()?.awardExperience === 'function' &&
-            get()?.appState?.activeId === restoredTaskContestId
+            typeof get()?.awardExperience === 'function'
         ) {
-            get().awardExperience(restoredCompletedTaskXp, { skipVersionBump: true });
+            get().awardExperience(restoredCompletedTaskXp, {
+                skipVersionBump: true,
+                contestId: restoredTaskContestId,
+            });
         }
     },
 

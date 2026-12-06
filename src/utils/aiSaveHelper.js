@@ -120,23 +120,30 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
       if (!draft.simulados || !Array.isArray(draft.simulados)) {
         draft.simulados = safeArray(draft.simulados);
       }
+      const globalEventEff = computeEffectiveScoreRatio(correct, total, {
+        blanks: effectiveScore.blanks,
+        penaltyPerWrong,
+        minScore: domain.min,
+        maxScore: domain.max,
+      });
+      const globalEventPoints = domain.min + globalEventEff.ratio * domain.range;
       const newSimEvent = {
         id: generateId('ai-sim'),
         batchId: assignedBatchId,
         date: todayKey,
         createdAt: newRow.createdAt,
         lastUpdated: newRow.createdAt,
-        minScore: rowDomain.min,
-        maxScore: rowDomain.max,
-        scorePoints: rowDomain.min + ratio * rowDomain.range,
-        scorePct: ratio * 100,
-        score: rowDomain.min + ratio * rowDomain.range,
+        minScore: domain.min,
+        maxScore: domain.max,
+        scorePoints: globalEventPoints,
+        scorePct: globalEventEff.ratio * 100,
+        score: globalEventPoints,
         total,
         correct,
-        blanks: effectiveScore.blanks,
-        wrong: effectiveScore.wrong,
+        blanks: globalEventEff.blanks,
+        wrong: globalEventEff.wrong,
         penaltyPerWrong,
-        netPoints: effectiveScore.netPoints,
+        netPoints: globalEventEff.netPoints,
         timeSpent: timeSpentSecs,
         timedQuestoes: timeSpentSecs > 0 ? total : 0,
         source: 'ai-generated',
@@ -273,6 +280,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
           : (existing.batchId ? [existing.batchId] : []);
         existing.batchId = assignedBatchId;
         existing.batchIds = Array.from(new Set([...prevBatchIds, assignedBatchId]));
+        existing.lastUpdated = newRow.createdAt;
         
       } else {
         const entryEff = computeEffectiveScoreRatio(correct, total, {
@@ -286,6 +294,8 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
           batchId: assignedBatchId,
           batchIds: [assignedBatchId],
           date: todayKey,
+          createdAt: newRow.createdAt,
+          lastUpdated: newRow.createdAt,
           correct,
           total,
           ...(effectiveScore.blanks > 0 ? { blanks: effectiveScore.blanks } : {}),

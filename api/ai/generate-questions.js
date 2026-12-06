@@ -61,7 +61,22 @@ function stripTrailingCommasOutsideStrings(jsonText) {
   return out;
 }
 
-function extractJsonText(raw) {
+function extractValidQuestionsArray(parsed) {
+  const list = Array.isArray(parsed)
+    ? parsed
+    : (parsed && typeof parsed === 'object' ? (parsed.questions || parsed.questoes) : null);
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const valid = list.filter((item) =>
+    item &&
+    typeof item === 'object' &&
+    !Array.isArray(item) &&
+    typeof (item.enunciado || item.statement || item.question || item.pergunta) === 'string' &&
+    String(item.enunciado || item.statement || item.question || item.pergunta).trim().length > 0
+  );
+  return valid.length > 0 ? valid : null;
+}
+
+export function extractJsonText(raw) {
   if (!raw) return '[]';
   let cleaned = String(raw).trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
@@ -71,6 +86,7 @@ function extractJsonText(raw) {
     cleaned = cleaned.replace(/^```(?:json)?\s*|\s*```$/g, '');
   }
 
+  let firstSyntacticCandidate = null;
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
     if (ch !== '[' && ch !== '{') continue;
@@ -78,18 +94,34 @@ function extractJsonText(raw) {
     let lastClose = cleaned.lastIndexOf(closer);
     while (lastClose > i) {
       const candidate = cleaned.slice(i, lastClose + 1);
+      let parsedCandidate;
+      let ok = false;
       try {
-        JSON.parse(candidate);
-        return candidate;
+        parsedCandidate = JSON.parse(candidate);
+        ok = true;
       } catch {
         try {
-          JSON.parse(stripTrailingCommasOutsideStrings(candidate));
-          return candidate;
+          parsedCandidate = JSON.parse(stripTrailingCommasOutsideStrings(candidate));
+          ok = true;
         } catch {
-          lastClose = cleaned.lastIndexOf(closer, lastClose - 1);
+          ok = false;
         }
       }
+      if (ok) {
+        if (extractValidQuestionsArray(parsedCandidate)) {
+          return candidate;
+        }
+        if (firstSyntacticCandidate === null) {
+          firstSyntacticCandidate = candidate;
+        }
+        break;
+      }
+      lastClose = cleaned.lastIndexOf(closer, lastClose - 1);
     }
+  }
+
+  if (firstSyntacticCandidate !== null) {
+    return firstSyntacticCandidate;
   }
 
   const firstBracket = cleaned.indexOf('[');
@@ -404,7 +436,8 @@ ${formatBlock}`;
       } else {
         response = await generateWithModel(GEMINI_MODEL);
       }
-      if (response.status === 503) {
+      const isRetryableOverloadStatus = (st) => st === 503 || st === 429;
+      if (isRetryableOverloadStatus(response.status)) {
         const retryAfter = response.headers.get('retry-after');
         const suggestedWait = retryAfter == null ? (hasBackup ? 0 : 1000 + Math.random() * 500)
           : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
@@ -418,14 +451,14 @@ ${formatBlock}`;
           usedBackup = hasBackup;
           response = await generateWithModel(retryModel);
         }
-        if (response.status === 503) {
+        if (isRetryableOverloadStatus(response.status)) {
           const retry = response.headers.get('retry-after');
           if (retry) res.setHeader('Retry-After', retry);
           return res.status(503).json({
             code: 'GEMINI_BUSY',
             error: usedBackup
               ? 'O gerador tentou dois modelos e o modelo reserva também não conseguiu entregar as questões. Tente novamente em alguns instantes.'
-              : 'O Gemini está temporariamente indisponível. Tente gerar o simulado novamente em alguns instantes.',
+              : 'O Gemini está temporariamente indisponível ou com limite de requisições atingido. Tente gerar o simulado novamente em alguns instantes.',
           });
         }
       }
@@ -445,9 +478,9 @@ ${formatBlock}`;
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const textPart = parts.find((p) => p.text && !p.thought) || parts.find((p) => p.text);
       const parsed = parseExtractedJson(textPart?.text || '[]');
-      const questions = Array.isArray(parsed) ? parsed : (parsed?.questions || parsed?.questoes || []);
+      const questions = extractValidQuestionsArray(parsed);
 
-      if (!Array.isArray(questions) || questions.length === 0) {
+      if (!questions) {
         return res.status(502).json({ error: 'A API Gemini não retornou questões válidas.' });
       }
 

@@ -23,6 +23,7 @@ import {
   rerankCoachTasksWithCausalPolicy,
   inferActionType,
 } from '../../utils/coachCausal.js';
+import { computeEffectiveScoreRatio } from '../../utils/scoreHelper.js';
 
 import { getSafeScore } from '../../utils/scoreHelper.js';
 import { normalizeDate } from '../../utils/dateHelper.js';
@@ -692,14 +693,28 @@ export function runCoachStrategyBacktest(config = {}) {
                   .replace(/\s+/g, ' ')
                   .trim();
                 if (!normKey) return;
+                const isStrictTopicNum = (v) =>
+                  v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
                 const total = Number(t?.total ?? t?.questoes ?? 0);
-                const correct = Number(t?.correct ?? t?.acertos ?? NaN);
+                const correct = isStrictTopicNum(t?.correct ?? t?.acertos) ? Number(t?.correct ?? t?.acertos) : NaN;
                 let pct = NaN;
-                if (total > 0 && Number.isFinite(correct)) {
-                  pct = (correct / total) * 100;
-                } else if (Number.isFinite(Number(t?.score))) {
-                  const sRange = Math.max(1e-6, splitMaxScore - splitMinScore);
-                  pct = ((Number(t.score) - splitMinScore) / sRange) * 100;
+                if (isStrictTopicNum(t?.percentage)) {
+                  pct = Number(t.percentage);
+                } else if (total > 0 && Number.isFinite(correct)) {
+                  const eff = computeEffectiveScoreRatio(correct, total, {
+                    blanks: Math.max(0, Number(t?.blanks) || 0),
+                    penaltyPerWrong: Math.max(0, Number(t?.penaltyPerWrong) || 0),
+                    minScore: 0,
+                    maxScore: 100,
+                  });
+                  pct = eff.ratio * 100;
+                } else if (isStrictTopicNum(t?.score)) {
+                  if (t?.isPercentage) {
+                    pct = Number(t.score);
+                  } else {
+                    const sRange = Math.max(1e-6, splitMaxScore - splitMinScore);
+                    pct = ((Number(t.score) - splitMinScore) / sRange) * 100;
+                  }
                 }
                 const prev = topicMap.get(normKey) || { displayName: rawName, sumPct: 0, count: 0 };
                 if (Number.isFinite(pct)) {
