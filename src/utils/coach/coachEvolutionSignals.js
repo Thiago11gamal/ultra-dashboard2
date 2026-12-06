@@ -58,7 +58,7 @@ export function resolveCoachEffectiveWeight(category, allCategories = [], option
   const rawWeight = pickRawFor(safeCat);
   let boundedWeight = 0;
   if (rawWeight > 0) {
-    const positiveCats = (cats.length > 0 ? cats : [safeCat])
+    const positiveCats = cats
       .map((c) => ({ ...c, weight: pickRawFor(c) }))
       .filter((c) => c.weight > 0);
     boundedWeight = relativeWeight(rawWeight, positiveCats);
