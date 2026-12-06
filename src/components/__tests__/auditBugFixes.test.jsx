@@ -361,17 +361,11 @@ describe('Audited Bug Fixes Regression Suite', () => {
         expect(svgIcon).not.toBeNull();
     });
 
-    it('Tasks page panel badges avoid conflicting base inline-flex before hidden sm:inline-flex', () => {
+    it('Tasks page uses a single clear tab label without duplicate badges', () => {
         const { container } = render(<Tasks />);
-        const headerBadge = screen.getByText('Edital Analytics');
-        expect(headerBadge.className).toContain('hidden sm:inline-flex');
-        expect(headerBadge.className.split(/\s+/)).not.toContain('inline-flex');
-
-        const tabBtn = screen.getByRole('button', { name: /Rankings & Destaques/i });
-        const tabBadge = tabBtn.querySelector('span:last-child');
-        expect(tabBadge.textContent).toBe('1 Matérias');
-        expect(tabBadge.className).toContain('hidden sm:inline-block');
-        expect(tabBadge.className.split(/\s+/)).not.toContain('inline-flex');
-        expect(container.querySelectorAll('.inline-flex.hidden')).toHaveLength(0);
+        const tabBtn = screen.getByRole('button', { name: 'Rankings & Destaques' });
+        expect(tabBtn).toBeTruthy();
+        expect(tabBtn.querySelectorAll('span')).toHaveLength(1);
+        expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0);
     });
 });

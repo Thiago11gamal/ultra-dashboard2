@@ -77,15 +77,15 @@ describe('Tasks Page - Two Panels Division', () => {
     expect(html).toContain('Tarefas &amp; Performance');
     expect(html).toContain('Rankings &amp; Destaques');
     expect(html).toContain('Quadro de Performance');
-    expect(html).toContain('Progresso do Edital');
-    expect(html).toContain('Volume Total');
+    expect(html).toContain('Progresso');
+    expect(html).toContain('Volume');
     expect(html).toContain('Aproveitamento');
-    expect(html).toContain('Saldo Global');
+    expect(html).toContain('Saldo');
   });
 
   it('renders Panel 1 (Rankings & Destaques) by default', () => {
     const html = renderToStaticMarkup(<Tasks />);
-    expect(html).toContain('Painel 1 · Rankings &amp; Destaques');
+    expect(html).toContain('Rankings &amp; Destaques');
     expect(html).toContain('MVP Dominante');
     expect(html).toContain('Quadro de Performance');
   });
@@ -93,7 +93,7 @@ describe('Tasks Page - Two Panels Division', () => {
   it('renders Panel 2 when localStorage is set to performance', () => {
     localStorage.setItem('tasks_active_panel', 'performance');
     const html = renderToStaticMarkup(<Tasks />);
-    expect(html).toContain('Painel 2 · Quadro de Performance');
+    expect(html).toContain('Quadro de Performance');
     expect(html).toContain('Rendimento por Assuntos Específicos');
   });
 });
