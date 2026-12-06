@@ -319,7 +319,7 @@ export default function AnimatedMantaRay({
 
             <svg
                 viewBox={MANTA_VIEWBOX}
-                className="relative w-full h-auto overflow-visible block"
+                className="manta-swim relative w-full h-auto overflow-visible block"
                 aria-hidden="true"
             >
                 <defs>

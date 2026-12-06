@@ -856,6 +856,28 @@ input[type=range].custom-slider::-moz-range-thumb:active {
   }
 }
 
+.manta-swim {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: manta-float 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes manta-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-0.35deg);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) rotate(0.55deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manta-swim {
+    animation: none !important;
+  }
+}
+
 /* Nice primary action buttons for tools */
 .tool-btn {
   display: inline-flex;
