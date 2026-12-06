@@ -154,9 +154,10 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
   }
 
   const data = safeClone(rawData);
-  if (!data.simuladoRows || data.simuladoRows.length === 0 || !data.categories) return data;
-
-  const rows = data.simuladoRows;
+  const rows = Array.isArray(data.simuladoRows)
+    ? data.simuladoRows
+    : (data.simuladoRows && typeof data.simuladoRows === 'object' ? Object.values(data.simuladoRows) : []);
+  if (rows.length === 0 || !data.categories) return data;
   let hasRepaired = false;
 
   const categoriesArray = Array.isArray(data.categories) ? data.categories : Object.values(data.categories || {});

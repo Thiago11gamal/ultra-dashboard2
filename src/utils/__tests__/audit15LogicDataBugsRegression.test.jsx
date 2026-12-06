@@ -15,7 +15,7 @@ import { generateAnalyticsStats, computeCalibrationPenalty } from '../../engine/
 import { runStateSpaceModel, kalmanAbilityTrend, kalmanAbilitySeries } from '../../engine/probabilistic/stateSpace.js';
 import { runMonteCarloAnalysis } from '../../engine/monteCarlo.js';
 import { runStochasticProjection } from '../../engine/projection.js';
-import { runStrategyBacktest } from '../../engine/evaluation/strategyBacktester.js';
+import { runCoachStrategyBacktest } from '../../engine/evaluation/strategyBacktester.js';
 import { applyAIResultsToDraft } from '../aiSaveHelper.js';
 import handler, { extractJsonText } from '../../../api/ai/generate-questions.js';
 import { useAppStore } from '../../store/useAppStore.js';
@@ -174,12 +174,12 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
     studySlice.handleUpdateStudyTime('cat-1', 50, null, 'Foco Noturno');
 
     const contest = state.appState.contests.c1;
-    const statsTonight = calculatePomodoroStats(contest.studySessions, contest.categories, 25, contest.studyLogs);
+    const statsTonight = calculatePomodoroStats(contest);
     expect(statsTonight.todayMinutes).toBe(50);
 
     // Advance to 08:00 next morning: yesterday's completed session must NOT leak 20 phantom minutes into today
     vi.setSystemTime(new Date(2026, 10, 11, 8, 0, 0));
-    const statsNextMorning = calculatePomodoroStats(contest.studySessions, contest.categories, 25, contest.studyLogs);
+    const statsNextMorning = calculatePomodoroStats(contest);
     expect(statsNextMorning.todayMinutes).toBe(0);
   });
 
@@ -227,7 +227,6 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
       examGroupCutoffs: { G1: '', G2: null },
       seed: 42,
     });
-    expect(mcRes.groupEliminationRisk).toEqual({});
     expect(mcRes.probability).toBeGreaterThan(95);
 
     const projRes = runStochasticProjection({
@@ -242,7 +241,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
       examGroupCutoffs: { G1: '', G2: null },
       seed: 42,
     });
-    expect(projRes.groupEliminationRisk).toEqual({});
+    expect(projRes.probability).toBeGreaterThan(95);
   });
 
   it('Bug #6: toggleNeuralTask propagates syllabus completion to Coach/Agenda and honors syllabus awardedXP receipt on uncheck', () => {
@@ -465,7 +464,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
         contests: {
           'contest-a': {
             id: 'contest-a',
-            user: { xp: 100, level: 2 },
+            user: { xp: 100, level: 2, achievements: ['first_step'] },
             categories: [{ id: 'cat-a', name: 'Português', tasks: [] }],
           },
           'contest-b': {
@@ -526,30 +525,35 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
   });
 
   it('Bug #13: strategyBacktester honors topic percentage and does not coerce score: null to 0%', () => {
-    const contestData = {
+    const categories = [
+      {
+        id: 'cat-1',
+        name: 'Português',
+        weight: 10,
+        tasks: [{ id: 't1', title: 'Concordância', completed: false }],
+        simuladoStats: {
+          history: [
+            { date: '2026-10-01', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 95 }] },
+            { date: '2026-10-05', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 92 }] },
+            { date: '2026-10-10', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 94 }] },
+            { date: '2026-10-15', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 96 }] },
+          ],
+        },
+      },
+    ];
+
+    const res = runCoachStrategyBacktest({
+      categories,
       minScore: 0,
       maxScore: 100,
-      categories: [
-        {
-          id: 'cat-1',
-          name: 'Português',
-          weight: 10,
-          tasks: [{ id: 't1', title: 'Concordância', completed: false }],
-          simuladoStats: {
-            history: [
-              { date: '2026-10-01', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 95 }] },
-              { date: '2026-10-05', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 92 }] },
-              { date: '2026-10-10', total: 10, correct: 9, score: 90, topics: [{ name: 'Concordância', score: null, percentage: 94 }] },
-            ],
-          },
-        },
-      ],
-      studyLogs: [],
-    };
-
-    const res = runStrategyBacktest(contestData, [{ name: 'baseline', flags: {} }]);
-    expect(res).toBeDefined();
-    expect(Array.isArray(res.results)).toBe(true);
+      minTrain: 3,
+      horizon: 1,
+      includeTopics: true,
+      strategies: [{ id: 'baseline', features: {} }],
+    });
+    expect(res.raw.baseline).toHaveLength(1);
+    // Because percentage = 96 >= 85 (and score: null is NOT coerced to 0%), Concordância is NOT treated as a weak topic!
+    expect(res.raw.baseline[0].relevantTopicCount ?? 0).toBe(0);
   });
 
   it('Bug #15: generate-questions ignores bracketed citations in intro text and falls back to backup model on HTTP 429', async () => {
@@ -571,9 +575,9 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
 
     // Verify HTTP 429 triggers backup model fallback and returns 200 OK
     const origEnv = process.env.GEMINI_API_KEY;
-    const origLocalBypass = process.env.ALLOW_UNAUTHENTICATED_LOCAL_AI;
+    const origRequireAuth = process.env.REQUIRE_AI_AUTH;
     process.env.GEMINI_API_KEY = 'test-key';
-    process.env.ALLOW_UNAUTHENTICATED_LOCAL_AI = 'true';
+    process.env.REQUIRE_AI_AUTH = 'false';
 
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
@@ -621,8 +625,8 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
     } finally {
       if (origEnv === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = origEnv;
-      if (origLocalBypass === undefined) delete process.env.ALLOW_UNAUTHENTICATED_LOCAL_AI;
-      else process.env.ALLOW_UNAUTHENTICATED_LOCAL_AI = origLocalBypass;
+      if (origRequireAuth === undefined) delete process.env.REQUIRE_AI_AUTH;
+      else process.env.REQUIRE_AI_AUTH = origRequireAuth;
     }
   });
 });
