@@ -141,6 +141,23 @@ export function normalizeCoachExplanationInput(coachResult = {}, context = {}) {
 
     calibrationPenalty: toFinite(mc?.calibrationPenalty, 0),
 
+    pacingRatio: toFinite(context.pacingRatio ?? details?.pacing?.pacingRatio, null),
+
+    dominantErrorType:
+      typeof (context.dominantErrorType ?? details?.metacognition?.dominantErrorType) === 'string'
+        ? (context.dominantErrorType ?? details?.metacognition?.dominantErrorType)
+        : null,
+
+    overconfidenceRate: toFinite(
+      context.overconfidenceRate ?? details?.metacognition?.overconfidenceRate,
+      null
+    ),
+
+    groupCutoffRisk:
+      typeof (context.groupCutoffRisk ?? details?.groupCutoff?.groupCutoffRisk) === 'string'
+        ? (context.groupCutoffRisk ?? details?.groupCutoff?.groupCutoffRisk)
+        : null,
+
     originalRecommendation: coachResult?.recommendation || '',
   };
 }
@@ -197,6 +214,24 @@ export function deterministicCoachExplanation(data = {}) {
 
   if (data.srsLabel) {
     causes.push(String(data.srsLabel));
+  }
+
+  if (data.groupCutoffRisk === 'critical') {
+    causes.push('Bloco da disciplina abaixo da nota de corte eliminatória.');
+  } else if (data.groupCutoffRisk === 'warning') {
+    causes.push('Bloco da disciplina próximo do limite eliminatório.');
+  }
+
+  const pacingRatio = toFinite(data.pacingRatio, null);
+  if (pacingRatio !== null && pacingRatio > 1.15) {
+    causes.push(`Tempo por questão acima do orçamento da prova (${pacingRatio.toFixed(2)}×).`);
+  }
+
+  const overconfidenceRate = toFinite(data.overconfidenceRate, null);
+  if (overconfidenceRate !== null && overconfidenceRate >= 0.2) {
+    causes.push(`Taxa elevada de erros com certeza (${Math.round(overconfidenceRate * 100)}%).`);
+  } else if (data.dominantErrorType) {
+    causes.push(`Padrão recorrente de erro por ${String(data.dominantErrorType)}.`);
   }
 
   if (data.isBurnoutRisk) {

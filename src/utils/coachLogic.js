@@ -98,6 +98,16 @@ import {
     getBestTask,
     getCombinedHistory
 } from './coach/coachHistory.js';
+import {
+    resolveCoachEffectiveWeight,
+    resolveHistoricalCutoffStats,
+    computeGroupCutoffSignal,
+    resolveExamBudgetSeconds,
+    buildExamPacingTelemetry,
+    computeMetacognitionSignal,
+    resolveEmpiricalFsrsStability,
+    computeMaturityGatedPsychometrics,
+} from './coach/coachEvolutionSignals.js';
 export {
     analisarDesempenhoHistorico,
     getCognitiveState,
@@ -105,7 +115,7 @@ export {
     getCombinedHistory
 };
 
-function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, effectiveN = null, minScore = 0, options = null) {
+function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, effectiveN = null, minScore = 0, options = null, calibratedStabilityDays = null) {
     // Lote 7: FSRS avançado opcional
     if (
         getCoachFeature(options, 'useAdvancedFsrs', false) &&
@@ -127,7 +137,7 @@ function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, 
         }
     }
 
-    // Fallback legado
+    // Fallback calibrado por meia-vida empírica (S = H / 9) sem dupla contagem aditiva
     const forgettingData = computeForgettingRisk(
         history,
         maxScore,
@@ -136,7 +146,8 @@ function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, 
         effectiveN,
         daysSince,
         0,
-        minScore
+        minScore,
+        calibratedStabilityDays
     );
 
     // ✅ FIX: Validar retention antes de calcular boost
@@ -209,15 +220,20 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const fallbackTarget = minScore + domain * 0.8;
     const catMinCutoff = parseOptionalFinite(safeCategory.minCutoff);
     const optTargetScore = parseOptionalFinite(safeOptions.targetScore);
+    const historicalCutoffStats = resolveHistoricalCutoffStats(safeOptions, globalMinScore, globalMaxScore);
+    const mappedHistoricalTarget = catMinCutoff === null && optTargetScore === null && historicalCutoffStats.hasHistoricalCutoffs
+        ? mapGlobalToCategoryScale(historicalCutoffStats.meanCutoff)
+        : null;
     const mappedGlobalTarget = catMinCutoff === null && optTargetScore !== null
         ? mapGlobalToCategoryScale(optTargetScore)
         : null;
-    const unclampedTarget = catMinCutoff ?? mappedGlobalTarget ?? optTargetScore ?? fallbackTarget;
+    const unclampedTarget = catMinCutoff ?? mappedGlobalTarget ?? optTargetScore ?? mappedHistoricalTarget ?? fallbackTarget;
     const targetScore = Math.min(maxScore, Math.max(minScore, unclampedTarget));
     const targetScoreLabel = safeOptions.targetScoreLabel ?? Math.round(((targetScore - minScore) / domain) * 100);
 
-    const rawWeight = syllabusWeight(safeCategory.weight);
-    const boundedWeight = relativeWeight(rawWeight, safeArray(safeOptions.allCategories));
+    const resolvedWeightInfo = resolveCoachEffectiveWeight(safeCategory, safeOptions.allCategories, safeOptions);
+    const rawWeight = resolvedWeightInfo.rawWeight;
+    const boundedWeight = resolvedWeightInfo.boundedWeight;
     const weight = boundedWeight * 20;
     const weightLabel = boundedWeight <= 3 ? '1 — Baixa' : boundedWeight <= 7 ? '2 — Média' : '3 — Alta';
 
@@ -759,13 +775,39 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     };
 
     const agilitySource = safeCategory.simuladoStats?.history?.length ? safeCategory.simuladoStats.history : simuladosWithMaxScore;
-    const agilityData = computeAgilityMetrics(agilitySource || []) || {};
+    const examBudgetSeconds = resolveExamBudgetSeconds(safeOptions);
+    const agilityData = computeAgilityMetrics(agilitySource || [], examBudgetSeconds ?? 120) || {};
     const agilityPenalty = Number.isFinite(agilityData.agilityPenalty)
         ? agilityData.agilityPenalty
         : 0;
     const avgSeconds = Number.isFinite(agilityData?.avgSeconds)
         ? agilityData.avgSeconds
         : 0;
+    const pacingTelemetry = buildExamPacingTelemetry(avgSeconds, safeOptions);
+    const empiricalRetention = resolveEmpiricalFsrsStability(safeCategory, safeStudyLogs, minScore, maxScore);
+    const groupCutoffSignal = computeGroupCutoffSignal(
+        safeCategory,
+        safeOptions.allCategories,
+        safeOptions,
+        averageScore,
+        minScore,
+        maxScore,
+        globalMinScore,
+        globalMaxScore
+    );
+    const metacognition = computeMetacognitionSignal(safeCategory, safeOptions.simuladoRows);
+    const psychometrics = computeMaturityGatedPsychometrics({
+        category: safeCategory,
+        relevantSimulados,
+        allCategories: safeOptions.allCategories,
+        simuladoRows: safeOptions.simuladoRows,
+        studyLogs: safeStudyLogs,
+        options: safeOptions,
+        minScore,
+        maxScore,
+        globalMin: globalMinScore,
+        globalMax: globalMaxScore,
+    });
 
     const mcResult = runCoachMonteCarlo(
         simuladosWithMaxScore,
@@ -979,7 +1021,13 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         mcHasData,
         globalProjectedMean,
         agilityPenalty,
-        avgSeconds
+        avgSeconds,
+        pacingTelemetry,
+        empiricalRetention,
+        groupCutoffSignal,
+        historicalCutoffStats,
+        metacognition,
+        psychometrics
     };
 };
 
@@ -1046,7 +1094,8 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         backtestWeights?.effectiveN || (simuladosWithMaxScore?.length || 0),
         recencyUnknown ? null : daysSinceLastStudy,
         0,
-        minScore
+        minScore,
+        metrics.empiricalRetention?.stabilityDays ?? null
     );
     const performanceDeficit = Math.max(0, targetScore - averageScore);
     const rawGapRange = targetScore - minScore;
@@ -1259,7 +1308,7 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         : (1 / activeCount);
     // Usa pesos brutos positivos reais para idealShare (evita clamp [1..10] que distorcia editais com pesos 10..50)
     const totalSyllabusWeight = allCategoriesSafe.reduce((sum, category) =>
-        category ? sum + syllabusWeight(category.weight) : sum, 0);
+        category ? sum + resolveCoachEffectiveWeight(category, allCategoriesSafe, options).rawWeight : sum, 0);
     const rawCatWeight = Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) > 0
         ? Number(metrics.rawWeight)
         : (Number.isFinite(Number(metrics.boundedWeight)) && Number(metrics.boundedWeight) > 0
@@ -1291,7 +1340,8 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
             mssdVolatility,
             backtestWeights?.effectiveN || (simuladosWithMaxScore?.length || 0),
             minScore,
-            options
+            options,
+            metrics.empiricalRetention?.stabilityDays ?? null
         );
         srsBoost = srsData.boost;
         srsLabel = srsData.label;
@@ -1342,6 +1392,9 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         rotationPenalty = 2;
     }
     if (srsBoost > 0) rotationPenalty *= 0.1;
+    const groupCutoffBoost = Number(metrics.groupCutoffSignal?.urgencyBoost) || 0;
+    const metacognitionBoost = Number(metrics.metacognition?.urgencyBoost) || 0;
+    const psychometricBoost = Number(metrics.psychometrics?.urgencyAdjustment) || 0;
     const rawScore = Math.max(
         0,
         scoreComponent +
@@ -1350,7 +1403,10 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         currentPriorityBoost +
         currentSrsBoost +
         mcUrgencyBoostClamped +
-        balanceBridgeBoost -
+        balanceBridgeBoost +
+        groupCutoffBoost +
+        metacognitionBoost +
+        psychometricBoost -
         rotationPenalty
     );
     const weightedRaw = rawScore * weightMultiplier;
@@ -1400,7 +1456,10 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         adaptiveRisk,
         mcRiskLabel,
         hasHighPriorityTasks,
-        trendThreshold
+        trendThreshold,
+        groupCutoffBoost,
+        metacognitionBoost,
+        psychometricBoost
     };
 };
 
@@ -1528,6 +1587,13 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
     } else {
         recommendation = "Pratique com regularidade";
     }
+    if (metrics.groupCutoffSignal?.groupCutoffRisk === 'critical' && metrics.groupCutoffSignal?.groupName) {
+        recommendation = `⚠️ Bloco "${metrics.groupCutoffSignal.groupName}" abaixo do corte eliminatório (${formatValue(metrics.groupCutoffSignal.estimatedGroupScore)}/${formatValue(metrics.groupCutoffSignal.cutoffScore)}). ${recommendation}`;
+    } else if (metrics.pacingTelemetry?.pacingStatus === 'over_budget' && !isBurnoutRisk) {
+        recommendation = `${recommendation} (Ritmo lento: ${metrics.pacingTelemetry.avgSeconds}s/q vs meta ${metrics.pacingTelemetry.budgetSeconds}s/q — inclua treino cronometrado.)`;
+    } else if (metrics.metacognition?.prescribedAction && !isBurnoutRisk && relevantSimulados.length > 0) {
+        recommendation = `${recommendation} ${metrics.metacognition.prescribedAction}`;
+    }
     const result = {
         score: weightedRaw,
         normalizedScore: normalized,
@@ -1583,6 +1649,12 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
             crunchMultiplier: safeFixedNumber(crunchMultiplier),
             agilityPenalty: safeFixedNumber(agilityPenalty, 4),
             avgSeconds: metrics.avgSeconds || 0,
+            pacing: metrics.pacingTelemetry || null,
+            groupCutoff: metrics.groupCutoffSignal?.hasGroupCutoff ? metrics.groupCutoffSignal : null,
+            historicalCutoffs: metrics.historicalCutoffStats?.hasHistoricalCutoffs ? metrics.historicalCutoffStats : null,
+            metacognition: metrics.metacognition?.hasSufficientSample ? metrics.metacognition : null,
+            empiricalRetention: metrics.empiricalRetention || null,
+            psychometrics: metrics.psychometrics && !metrics.psychometrics.gated ? metrics.psychometrics : null,
             monteCarlo: mcHasData ? {
                 probability: safeFixedNumber(mcProbability),
                 probabilityRaw: Number.isFinite(Number(mcResult?.probabilityRaw))
@@ -1773,9 +1845,16 @@ function buildSharedUrgencyContext(simulados, studyLogs, allCategories, options 
     const refDateStr = options.now ? (getDateKey(options.now) || todayStr) : todayStr;
     const activeId = options?.contestId || options?.activeId || options?.config?.contestId || (typeof useAppStore !== 'undefined' ? useAppStore.getState()?.appState?.activeId : null) || 'default';
     const weightsHash = simpleHash(
-        safeArray(allCategories)
-            .map(c => `${c?.id || c?.name || '?'}:${c?.weight ?? ''}:${c?.maxScore ?? ''}:${c?.minScore ?? ''}:${safeArray(c?.simuladoStats?.history).length}`)
-            .join('|')
+        [
+            options?.mcEqualWeights === false ? 'customW' : 'eqW',
+            options?.mcWeights ? JSON.stringify(options.mcWeights) : '',
+            options?.examGroupCutoffs ? JSON.stringify(options.examGroupCutoffs) : '',
+            Array.isArray(options?.historicalCutoffs) ? options.historicalCutoffs.join(',') : '',
+            `${options?.examDurationMinutes ?? ''}:${options?.examTotalQuestions ?? ''}:${options?.maturityStage ?? ''}`,
+            safeArray(allCategories)
+                .map(c => `${c?.id || c?.name || '?'}:${c?.weight ?? ''}:${c?.examGroup ?? ''}:${c?.maxScore ?? ''}:${c?.minScore ?? ''}:${safeArray(c?.simuladoStats?.history).length}`)
+                .join('|')
+        ].join('||')
     );
     const globalHash = options.globalMcStats
         ? simpleHash(
@@ -1795,7 +1874,7 @@ function buildSharedUrgencyContext(simulados, studyLogs, allCategories, options 
     const optSimsHash = simpleHash(
         [...optAllSims, ...optSimRows, ...optHistory]
             .filter(Boolean)
-            .map(s => `${s?.id ?? ''}:${s?.date ?? s?.createdAt ?? ''}:${s?.subject ?? s?.categoryName ?? s?.materia ?? ''}:${s?.categoryId ?? ''}:${s?.score ?? s?.value ?? ''}:${s?.correct ?? ''}:${s?.total ?? ''}:${s?.timeSpent ?? s?.timedQuestoes ?? s?.avgSeconds ?? ''}:${s?.valid === false ? 0 : 1}`)
+            .map(s => `${s?.id ?? ''}:${s?.date ?? s?.createdAt ?? ''}:${s?.subject ?? s?.categoryName ?? s?.materia ?? ''}:${s?.categoryId ?? ''}:${s?.score ?? s?.value ?? ''}:${s?.correct ?? ''}:${s?.total ?? ''}:${s?.timeSpent ?? s?.timedQuestoes ?? s?.avgSeconds ?? ''}:${Array.isArray(s?.questionTelemetry) ? s.questionTelemetry.length : 0}:${s?.valid === false ? 0 : 1}`)
             .join('|')
     );
 
@@ -1887,9 +1966,16 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
         const weightsHash = sharedCtx
             ? sharedCtx.weightsHash
             : simpleHash(
-                safeArray(options.allCategories)
-                    .map(c => `${c?.id || c?.name || '?'}:${c?.weight ?? ''}`)
-                    .join('|')
+                [
+                    options?.mcEqualWeights === false ? 'customW' : 'eqW',
+                    options?.mcWeights ? JSON.stringify(options.mcWeights) : '',
+                    options?.examGroupCutoffs ? JSON.stringify(options.examGroupCutoffs) : '',
+                    Array.isArray(options?.historicalCutoffs) ? options.historicalCutoffs.join(',') : '',
+                    `${options?.examDurationMinutes ?? ''}:${options?.examTotalQuestions ?? ''}:${options?.maturityStage ?? ''}`,
+                    safeArray(options.allCategories)
+                        .map(c => `${c?.id || c?.name || '?'}:${c?.weight ?? ''}:${c?.examGroup ?? ''}`)
+                        .join('|')
+                ].join('||')
             );
         const globalHash = sharedCtx
             ? sharedCtx.globalHash
@@ -1927,7 +2013,7 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
                     ...(Array.isArray(options.history) ? options.history : Object.values(options.history || {}))
                 ]
                     .filter(Boolean)
-                    .map(s => `${s?.id ?? ''}:${s?.date ?? s?.createdAt ?? ''}:${s?.subject ?? s?.categoryName ?? s?.materia ?? ''}:${s?.categoryId ?? ''}:${s?.score ?? s?.value ?? ''}:${s?.scorePoints ?? ''}:${s?.scorePct ?? ''}:${s?.netPoints ?? ''}:${s?.isPercentage ? 1 : 0}:${s?.correct ?? ''}:${s?.total ?? ''}:${s?.blanks ?? ''}:${s?.penaltyPerWrong ?? ''}:${s?.timeSpent ?? s?.timedQuestoes ?? s?.avgSeconds ?? ''}:${s?.valid === false ? 0 : 1}:${s?.validated === false ? 0 : 1}`)
+                    .map(s => `${s?.id ?? ''}:${s?.date ?? s?.createdAt ?? ''}:${s?.subject ?? s?.categoryName ?? s?.materia ?? ''}:${s?.categoryId ?? ''}:${s?.score ?? s?.value ?? ''}:${s?.scorePoints ?? ''}:${s?.scorePct ?? ''}:${s?.netPoints ?? ''}:${s?.isPercentage ? 1 : 0}:${s?.correct ?? ''}:${s?.total ?? ''}:${s?.blanks ?? ''}:${s?.penaltyPerWrong ?? ''}:${s?.timeSpent ?? s?.timedQuestoes ?? s?.avgSeconds ?? ''}:${Array.isArray(s?.questionTelemetry) ? s.questionTelemetry.length : 0}:${s?.valid === false ? 0 : 1}:${s?.validated === false ? 0 : 1}`)
                     .join('|')
             );
 

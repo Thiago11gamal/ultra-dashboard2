@@ -55,6 +55,10 @@ export function buildCoachExplanationPrompt(payload = {}) {
     isBurnoutRisk: Boolean(safePayload.isBurnoutRisk),
     sampleSize: safePromptNum(safePayload.sampleSize, null),
     calibrationPenalty: safePromptNum(safePayload.calibrationPenalty, 0),
+    pacingRatio: safePromptNum(safePayload.pacingRatio, null),
+    dominantErrorType: safePromptStr(safePayload.dominantErrorType, 40) || null,
+    overconfidenceRate: safePromptNum(safePayload.overconfidenceRate, null),
+    groupCutoffRisk: safePromptStr(safePayload.groupCutoffRisk, 40) || null,
     originalRecommendation: safePromptStr(safePayload.originalRecommendation, 300),
   };
 

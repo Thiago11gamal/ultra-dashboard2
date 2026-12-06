@@ -189,7 +189,15 @@ export default function Coach() {
             settings: contest.settings,
             coachPlan: contest.coachPlan,
             coachPlanner: contest.coachPlanner,
-            coachScore: contest.coachScore
+            coachScore: contest.coachScore,
+            mcWeights: contest.mcWeights,
+            mcEqualWeights: contest.mcEqualWeights ?? state.appState?.mcEqualWeights ?? true,
+            historicalCutoffs: contest.historicalCutoffs,
+            examGroupCutoffs: contest.examGroupCutoffs,
+            examDurationMinutes: contest.examDurationMinutes,
+            examTotalQuestions: contest.examTotalQuestions,
+            examBoard: contest.examBoard,
+            penaltyPerWrong: contest.penaltyPerWrong,
         };
     }));
     const isHydrated = useAppStore(state => state.appState.isHydrated);
@@ -469,12 +477,34 @@ export default function Coach() {
         [history, simulados, currentMaxScore, currentMinScore]
     );
 
-    // Converte targetScore ou targetProbability em pontos na escala da prova
+    // Converte targetScore ou targetProbability em pontos na escala da prova (com fallback para média de cortes históricos)
+    const historicalCutoffs = data?.historicalCutoffs;
+    const mcWeights = data?.mcWeights;
+    const mcEqualWeights = data?.mcEqualWeights;
+    const examGroupCutoffs = data?.examGroupCutoffs;
+    const examDurationMinutes = data?.examDurationMinutes;
+    const examTotalQuestions = data?.examTotalQuestions;
+    const examBoard = data?.examBoard;
+    const penaltyPerWrong = data?.penaltyPerWrong;
+
     const targetScorePoints = useMemo(() => {
         const safeMax = Math.max(1, Number(currentMaxScore) || 100);
         const safeMin = Number.isFinite(Number(currentMinScore)) ? Math.min(Number(currentMinScore), safeMax - 1) : 0;
+        const hasExplicitUserTarget =
+            (userProfile?.targetScore != null && String(userProfile.targetScore).trim() !== '' && Number.isFinite(Number(userProfile.targetScore))) ||
+            (userProfile?.targetProbability != null && String(userProfile.targetProbability).trim() !== '' && Number.isFinite(Number(userProfile.targetProbability)));
+        if (!hasExplicitUserTarget && Array.isArray(historicalCutoffs)) {
+            const validHist = historicalCutoffs
+                .filter(v => v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '')
+                .map(Number)
+                .filter(n => Number.isFinite(n) && n >= safeMin && n <= safeMax);
+            if (validHist.length > 0) {
+                const meanCut = validHist.reduce((a, b) => a + b, 0) / validHist.length;
+                return Math.max(safeMin, Math.min(safeMax, meanCut));
+            }
+        }
         return resolveUserTargetScorePoints(userProfile, safeMin, safeMax, 0.8);
-    }, [userProfile, currentMinScore, currentMaxScore]);
+    }, [userProfile, currentMinScore, currentMaxScore, historicalCutoffs]);
 
     const mcStats = useMonteCarloStats({
         categories: categories,
@@ -727,6 +757,14 @@ export default function Coach() {
                     globalMcStats: mcStatsContextRef.current,
                     simuladoRows: data?.simuladoRows,
                     allSimulados: data?.simulados,
+                    mcWeights,
+                    mcEqualWeights,
+                    historicalCutoffs,
+                    examGroupCutoffs,
+                    examDurationMinutes,
+                    examTotalQuestions,
+                    examBoard,
+                    penaltyPerWrong,
                     config: {
                         contestId: activeId,
                         MC_ENABLE_ADAPTIVE_CALIBRATION: data?.settings?.adaptiveCalibrationEnabled !== false
@@ -1074,6 +1112,14 @@ export default function Coach() {
         targetScorePoints,
         flashcardDue,
         flashcardDecks,
+        mcWeights,
+        mcEqualWeights,
+        historicalCutoffs,
+        examGroupCutoffs,
+        examDurationMinutes,
+        examTotalQuestions,
+        examBoard,
+        penaltyPerWrong,
         persistCalibrationMetric,
         patchData,
         planRefreshTick,
