@@ -43,7 +43,7 @@ import { preloadRoute } from '../utils/lazyRetry';
 
 const SECTIONS = [
     {
-        label: 'Foco & Navegação',
+        label: 'Acesso Rápido',
         items: [
             { path: '/', label: 'Meu Painel', icon: LayoutDashboard, color: '#38bdf8' },
             { path: '/pomodoro', label: 'Cronômetro', icon: Timer, color: '#fb7185' },
@@ -59,7 +59,7 @@ const SECTIONS = [
         ]
     },
     {
-        label: 'Métricas & Análise',
+        label: 'Análises',
         items: [
             { path: '/stats', label: 'Estatísticas', icon: BarChart3, color: '#818cf8' },
             { path: '/evolution', label: 'Evolução', icon: TrendingUp, color: '#f472b6' },
@@ -69,7 +69,7 @@ const SECTIONS = [
         ]
     },
     {
-        label: 'Ferramentas de Estudo',
+        label: 'Biblioteca de Estudo',
         items: [
             { path: '/flashcards', label: 'Flashcards', icon: BookOpen, color: '#f59e0b' },
             { path: '/agenda', label: 'Agenda de Estudos', icon: Calendar, color: '#14b8a6' },

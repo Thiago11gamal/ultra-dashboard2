@@ -1,6 +1,7 @@
 import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react';
 import { motion as Motion } from 'framer-motion';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
+import { LayoutDashboard, CheckSquare, Timer, Sparkles, Search } from 'lucide-react';
 import ErrorBoundary from './components/ErrorBoundary';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
@@ -85,6 +86,51 @@ const RootRedirect = () => {
   }
   return <Dashboard />;
 };
+
+function MobileBottomNav({ onOpenCommandPalette }) {
+  const location = useLocation();
+  const items = [
+    { path: '/', label: 'Painel', icon: LayoutDashboard },
+    { path: '/tasks', label: 'Tarefas', icon: CheckSquare },
+    { path: '/coach', label: 'Coach', icon: Sparkles },
+    { path: '/pomodoro', label: 'Foco', icon: Timer },
+  ];
+
+  const isActive = (path) => {
+    if (path === '/') return location.pathname === '/' || location.pathname === '/dashboard';
+    return location.pathname === path || location.pathname.startsWith(`${path}/`);
+  };
+
+  return (
+    <nav
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-[125] grid grid-cols-5 border-t border-white/[0.08] bg-[#080d1e]/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
+      aria-label="Navegação rápida móvel"
+    >
+      {items.map(({ path, label, icon: Icon }) => (
+        <Link
+          key={path}
+          to={path}
+          className={`flex min-h-[58px] flex-col items-center justify-center gap-1 text-[10px] font-bold transition-colors ${
+            isActive(path) ? 'text-indigo-300' : 'text-slate-500'
+          }`}
+          aria-current={isActive(path) ? 'page' : undefined}
+        >
+          <Icon size={19} aria-hidden="true" />
+          <span>{label}</span>
+        </Link>
+      ))}
+      <button
+        type="button"
+        onClick={onOpenCommandPalette}
+        className="flex min-h-[58px] flex-col items-center justify-center gap-1 text-[10px] font-bold text-slate-500 transition-colors"
+        aria-label="Buscar no aplicativo"
+      >
+        <Search size={19} aria-hidden="true" />
+        <span>Buscar</span>
+      </button>
+    </nav>
+  );
+}
 
 function MainLayout() {
   const location = useLocation();
@@ -600,6 +646,8 @@ function MainLayout() {
                 )}
               </div>
           </div>
+
+          <MobileBottomNav onOpenCommandPalette={handleOpenCommandPalette} />
 
           {levelUpData && (
             <Suspense fallback={null}>

@@ -35,6 +35,27 @@ const EVOLUTION_ENGINES = [
   { id: 'e-corr', label: 'Correlação Semanal & Mapa de Regimes', path: '/evolution?engine=correlation_regimes' },
 ];
 
+const RECENT_ITEMS_STORAGE_KEY = 'ultra-command-palette-recent-v1';
+
+function loadRecentItemIds() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_ITEMS_STORAGE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string').slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentItemId(ids, itemId) {
+  const next = [itemId, ...ids.filter((id) => id !== itemId)].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_ITEMS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+  return next;
+}
+
 export default function CommandPaletteModal({ isOpen, onClose }) {
   if (!isOpen) return null;
   return <CommandPaletteDialog onClose={onClose} />;
@@ -46,6 +67,7 @@ function CommandPaletteDialog({ onClose }) {
   const inputRef = useRef(null);
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [recentItemIds, setRecentItemIds] = useState(loadRecentItemIds);
 
   const activeContest = useAppStore((s) => s.appState?.contests?.[s.appState?.activeId] || null);
   const startPomodoroSession = useAppStore((s) => s.startPomodoroSession);
@@ -87,8 +109,21 @@ function CommandPaletteDialog({ onClose }) {
       });
     });
 
+    if (!q) {
+      list.sort((a, b) => {
+        const ai = recentItemIds.indexOf(a.id);
+        const bi = recentItemIds.indexOf(b.id);
+        if (ai !== -1 || bi !== -1) {
+          if (ai === -1) return 1;
+          if (bi === -1) return -1;
+          return ai - bi;
+        }
+        return 0;
+      });
+    }
+
     return list.slice(0, 30);
-  }, [query, activeContest?.categories]);
+  }, [query, activeContest?.categories, recentItemIds]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
@@ -97,6 +132,7 @@ function CommandPaletteDialog({ onClose }) {
 
   const executeItem = (item) => {
     if (!item) return;
+    setRecentItemIds((ids) => saveRecentItemId(ids, item.id));
     onClose?.();
     if (item.kind === 'task' && typeof startPomodoroSession === 'function') {
       const rawPath = location.pathname || '/';
