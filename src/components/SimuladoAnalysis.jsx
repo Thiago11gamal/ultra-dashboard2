@@ -155,7 +155,10 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                     updatedRow.correct = c;
                 }
                 if (updatedRow.blanks !== undefined && updatedRow.blanks !== '') {
-                    updatedRow.blanks = Math.min(Math.max(0, t - c), Math.max(0, parseInt(updatedRow.blanks, 10) || 0));
+                    const requestedBlanks = Math.max(0, parseInt(updatedRow.blanks, 10) || 0);
+                    updatedRow.blanks = t > 0
+                        ? Math.min(Math.max(0, t - c), requestedBlanks)
+                        : requestedBlanks;
                 }
 
                 return withPctScore(updatedRow, c, t, effectivePenalty);

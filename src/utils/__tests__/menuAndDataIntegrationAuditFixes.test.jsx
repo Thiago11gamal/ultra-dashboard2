@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, fireEvent, cleanup } from '@testing-library/react';
+import { render, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import {
   mergeContestPayloadPure,
@@ -17,7 +17,12 @@ import { createTrashSlice } from '../../store/slices/createTrashSlice';
 import { _urgencyCache, cacheSet } from '../coachCaches';
 import CommandPaletteModal from '../../components/CommandPaletteModal';
 import Notes from '../../pages/Notes';
+import Simulados from '../../pages/Simulados';
 import { resolveReturnPath } from '../pomodoroHelpers';
+
+vi.mock('../../components/ai/AIGeneratedSimulado', () => ({ default: () => null }));
+vi.mock('../../components/StudyHistory', () => ({ default: () => null }));
+vi.mock('../../components/ai/ErrorNotebook', () => ({ default: () => null }));
 
 function LocationProbe() {
   const loc = useLocation();
@@ -377,7 +382,65 @@ describe('Menu & Data Integration Audit Fixes', () => {
     });
   });
 
-  describe('4. CommandPaletteModal -> Pomodoro return path preservation', () => {
+  describe('4. Manual simulator save button', () => {
+    it('saves correct, blank, and total counts from the manual form', async () => {
+      const prevState = useAppStore.getState();
+      useAppStore.setState({
+        ...prevState,
+        appState: {
+          ...(prevState.appState || {}),
+          activeId: 'c-manual-sim',
+          contests: {
+            'c-manual-sim': {
+              contestName: 'Manual',
+              categories: [{
+                id: 'cat-manual',
+                name: 'Noções de Administração',
+                tasks: [{ id: 'topic-ethics', title: 'Ética no serviço público e transparência' }],
+                simuladoStats: { history: [] },
+              }],
+              simuladoRows: [],
+              simulados: [],
+              penaltyPerWrong: 1,
+              examBoard: 'CEBRASPE',
+              mcEqualWeights: true,
+            },
+          },
+        },
+      });
+
+      const { getByRole, getAllByRole, unmount } = render(
+        <MemoryRouter>
+          <Simulados />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(getByRole('button', { name: 'Simulado Manual' }));
+      const [correctInput, blankInput, totalInput] = getAllByRole('spinbutton');
+      fireEvent.change(correctInput, { target: { value: '10' } });
+      fireEvent.change(blankInput, { target: { value: '1' } });
+      fireEvent.change(totalInput, { target: { value: '40' } });
+      fireEvent.click(getByRole('button', { name: /SALVAR SIMULADO MANUAL/i }));
+
+      await waitFor(() => {
+        const rows = useAppStore.getState().appState.contests['c-manual-sim'].simuladoRows;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          source: 'manual',
+          categoryId: 'cat-manual',
+          topicId: 'topic-ethics',
+          correct: 10,
+          blanks: 1,
+          total: 40,
+        });
+      });
+
+      unmount();
+      useAppStore.setState(prevState);
+    });
+  });
+
+  describe('5. CommandPaletteModal -> Pomodoro return path preservation', () => {
     it('passes origin route in returnTo and navigation state when launching task from Ctrl+K', () => {
       const startSpy = vi.fn();
       const prevState = useAppStore.getState();
@@ -469,7 +532,7 @@ describe('Menu & Data Integration Audit Fixes', () => {
     });
   });
 
-  describe('5. Unified Session Cleanup on Logout', () => {
+  describe('6. Unified Session Cleanup on Logout', () => {
     it('clears pomodoro_study_mode_v1, evolution_ui_prefs_v1:* and route restoration keys', async () => {
       localStorage.setItem('pomodoro_study_mode_v1', 'questoes');
       localStorage.setItem('ultra-command-palette-recent-v1', '["task-1"]');
