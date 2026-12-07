@@ -292,8 +292,10 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
             }
         }
 
-        // Validação: avisar o usuário se preencheu acertos mas esqueceu do total (apenas em modo form/both)
-        const rowsWithMissingTotal = rows.filter(r => r?.subject && parseInt(r?.correct, 10) > 0 && !(parseInt(r?.total, 10) > 0));
+        // Validação: avisar o usuário se preencheu acertos ou questões em branco mas esqueceu do total (apenas em modo form/both)
+        const rowsWithMissingTotal = rows.filter(
+            r => r?.subject && (parseInt(r?.correct, 10) > 0 || parseInt(r?.blanks, 10) > 0) && !(parseInt(r?.total, 10) > 0)
+        );
         if (rowsWithMissingTotal.length > 0 && viewMode !== 'report') {
             setError(`O campo "Total" deve ser preenchido para o assunto '${rowsWithMissingTotal[0].topic || rowsWithMissingTotal[0].subject}'.`);
             setLoading(false);

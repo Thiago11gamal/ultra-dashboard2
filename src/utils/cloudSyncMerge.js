@@ -1541,10 +1541,26 @@ export const reconcileUndoState = (preUndoState, postUndoState, nowIso = new Dat
       })
     : postUndoState.deletedContestIds;
 
+  const postTrashIds = new Set(
+    toArray(postUndoState.trash)
+      .map((t) => (t?.id != null ? String(t.id) : ''))
+      .filter(Boolean)
+  );
+  const undoneTrashIds = toArray(preUndoState?.trash)
+    .map((t) => (t?.id != null ? String(t.id) : ''))
+    .filter((id) => id && !postTrashIds.has(id));
+  const prevDismissed = Array.isArray(postUndoState.dismissedTrashIds)
+    ? postUndoState.dismissedTrashIds
+    : [];
+  const nextDismissedTrashIds = undoneTrashIds.length > 0
+    ? [...new Set([...prevDismissed, ...undoneTrashIds])].slice(-500)
+    : postUndoState.dismissedTrashIds;
+
   return {
     ...postUndoState,
     contests: nextContests,
     ...(nextDeletedContestIds !== undefined ? { deletedContestIds: nextDeletedContestIds } : {}),
+    ...(nextDismissedTrashIds !== undefined ? { dismissedTrashIds: nextDismissedTrashIds } : {}),
     version: Math.max(preVersion, postVersion) + 1,
     lastUpdated: stampIso,
   };

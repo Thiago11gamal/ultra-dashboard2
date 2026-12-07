@@ -351,7 +351,10 @@ export const createTrashSlice = (set, get) => ({
                 restoredTaskContestId = targetContestId;
             }
             contest.lastUpdated = catRestoreStamp;
-            reconcileContestCalibration(contest, state.appState.mcEqualWeights);
+            const catEqualWeights = typeof contest.mcEqualWeights === 'boolean'
+                ? contest.mcEqualWeights
+                : (state.appState.mcEqualWeights ?? true);
+            reconcileContestCalibration(contest, catEqualWeights);
         } else if (item.type === 'contest') {
             const nowIso = new Date().toISOString();
             const prevActiveId = state.appState.activeId;
@@ -441,18 +444,33 @@ export const createTrashSlice = (set, get) => ({
             if (!contest) return;
             const deckData = safeClone(item.data);
             if (!deckData) return;
+            const deckTombMax = [
+                ...(contest.deletedFlashcardDeckIds || []),
+                ...(contest.deletedFlashcardCardIds || []),
+            ].reduce((ms, m) => Math.max(ms, Date.parse(m?.deletedAt) || 0), Date.parse(item.deletedAt) || 0);
+            const restoredAtIso = new Date(Math.max(Date.now(), deckTombMax + 1)).toISOString();
             const decks = Array.isArray(contest.flashcardDecks) ? contest.flashcardDecks : Object.values(contest.flashcardDecks || {});
             if (decks.some(d => d && d.id === deckData.id)) {
                 deckData.id = generateId('deck');
             }
-            deckData.lastUpdated = new Date().toISOString();
+            const rawCards = Array.isArray(deckData.cards)
+                ? deckData.cards
+                : (deckData.cards && typeof deckData.cards === 'object' ? Object.values(deckData.cards) : []);
+            const restoredCardIds = new Set();
+            deckData.cards = rawCards.map(c => {
+                if (!c || typeof c !== 'object') return c;
+                if (c.id != null) restoredCardIds.add(String(c.id));
+                return { ...c, updatedAt: restoredAtIso, lastUpdated: restoredAtIso };
+            });
+            deckData.updatedAt = restoredAtIso;
+            deckData.lastUpdated = restoredAtIso;
             contest.flashcardDecks = [...decks, deckData];
             if (Array.isArray(contest.deletedFlashcardDeckIds)) {
                 contest.deletedFlashcardDeckIds = contest.deletedFlashcardDeckIds.filter(e => e && e.id !== item.data?.id);
             }
-            const restoredAtIso = new Date().toISOString();
-            deckData.updatedAt = restoredAtIso;
-            deckData.lastUpdated = restoredAtIso;
+            if (Array.isArray(contest.deletedFlashcardCardIds) && restoredCardIds.size > 0) {
+                contest.deletedFlashcardCardIds = contest.deletedFlashcardCardIds.filter(e => e && !restoredCardIds.has(String(e.id)));
+            }
             contest.lastUpdated = restoredAtIso;
         } else if (item.type === 'agenda_event') {
             const targetContestId = resolveOrRecreateContestForItem(state, item);
@@ -525,7 +543,10 @@ export const createTrashSlice = (set, get) => ({
                 });
             }
             contest.lastUpdated = restoredAt;
-            reconcileContestCalibration(contest, state.appState.mcEqualWeights);
+            const simEqualWeights = typeof contest.mcEqualWeights === 'boolean'
+                ? contest.mcEqualWeights
+                : (state.appState.mcEqualWeights ?? true);
+            reconcileContestCalibration(contest, simEqualWeights);
         } else if (item.type === 'study_note') {
             const targetContestId = resolveOrRecreateContestForItem(state, item);
             const contest = state.appState.contests[targetContestId];

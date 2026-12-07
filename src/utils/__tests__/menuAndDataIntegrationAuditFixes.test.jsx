@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import {
+  mergeAppStatePure,
   mergeContestPayloadPure,
   mergeStudyNotesPure,
   reconcileUndoState,
@@ -273,6 +274,92 @@ describe('Menu & Data Integration Audit Fixes', () => {
       expect(reconciled.contests.c1.deletedStudyNoteIds).toEqual([]);
       expect(Date.parse(reconciled.contests.c1.studyNotes[0].updatedAt)).toBeGreaterThan(Date.parse('2026-11-28T12:00:00.000Z'));
     });
+
+    it('dismisses undone trash entries so cloud sync does not re-import ghost trash items, and stamps cards on deck restore', () => {
+      const preUndo = {
+        activeId: 'c1',
+        version: 4,
+        trash: [
+          {
+            id: 'tr-undone-note',
+            type: 'study_note',
+            contestId: 'c1',
+            deletedAt: '2026-11-28T12:00:00.000Z',
+            data: { id: 'n1', title: 'Nota Desfeita' },
+          },
+        ],
+        contests: { c1: { studyNotes: [] } },
+      };
+      const postUndo = {
+        activeId: 'c1',
+        version: 3,
+        trash: [],
+        contests: {
+          c1: { studyNotes: [{ id: 'n1', title: 'Nota Desfeita', createdAt: '2026-11-20T12:00:00.000Z' }] },
+        },
+      };
+
+      const reconciled = reconcileUndoState(preUndo, postUndo, '2026-11-29T12:00:00.000Z');
+      expect(reconciled.dismissedTrashIds).toContain('tr-undone-note');
+
+      const mergedWithStaleCloud = mergeAppStatePure(reconciled, {
+        activeId: 'c1',
+        version: 4,
+        lastUpdated: '2026-11-28T12:00:05.000Z',
+        trash: preUndo.trash,
+        contests: { c1: { studyNotes: [] } },
+      });
+      expect(mergedWithStaleCloud.trash).toHaveLength(0);
+
+      // Individual flashcard_deck restore stamps cards and clears deletedFlashcardCardIds
+      const trashState = {
+        appState: {
+          activeId: 'c1',
+          version: 1,
+          trash: [
+            {
+              id: 'tr-deck-1',
+              type: 'flashcard_deck',
+              contestId: 'c1',
+              deletedAt: '2026-11-28T12:00:00.000Z',
+              data: {
+                id: 'deck-1',
+                name: 'Penal',
+                cards: [{ id: 'card-1', front: 'P1', back: 'R1', updatedAt: '2026-11-01T00:00:00.000Z' }],
+              },
+            },
+          ],
+          contests: {
+            c1: {
+              id: 'c1',
+              flashcardDecks: [],
+              deletedFlashcardDeckIds: [{ id: 'deck-1', deletedAt: '2026-11-28T12:00:00.000Z' }],
+              deletedFlashcardCardIds: [{ id: 'card-1', deletedAt: '2026-11-28T12:00:00.000Z' }],
+            },
+          },
+        },
+      };
+      const slice = createTrashSlice((updater) => updater(trashState));
+      slice.restoreFromTrash('tr-deck-1');
+
+      const restoredContest = trashState.appState.contests.c1;
+      expect(restoredContest.deletedFlashcardCardIds).toEqual([]);
+      expect(Date.parse(restoredContest.flashcardDecks[0].cards[0].updatedAt)).toBeGreaterThan(
+        Date.parse('2026-11-28T12:00:00.000Z')
+      );
+
+      const mergedContest = mergeContestPayloadPure(
+        restoredContest,
+        {
+          flashcardDecks: [],
+          deletedFlashcardDeckIds: [{ id: 'deck-1', deletedAt: '2026-11-28T12:00:00.000Z' }],
+          deletedFlashcardCardIds: [{ id: 'card-1', deletedAt: '2026-11-28T12:00:00.000Z' }],
+        },
+        true
+      );
+      expect(mergedContest.flashcardDecks).toHaveLength(1);
+      expect(mergedContest.flashcardDecks[0].cards).toHaveLength(1);
+    });
   });
 
   describe('2. Category Slice: safelyMergeDuplicates migrates all cross-menu entities', () => {
@@ -434,6 +521,49 @@ describe('Menu & Data Integration Audit Fixes', () => {
           total: 40,
         });
       });
+
+      unmount();
+      useAppStore.setState(prevState);
+    });
+
+    it('warns when blanks are filled without a total in the manual form', () => {
+      const prevState = useAppStore.getState();
+      useAppStore.setState({
+        ...prevState,
+        appState: {
+          ...(prevState.appState || {}),
+          activeId: 'c-manual-blanks-only',
+          contests: {
+            'c-manual-blanks-only': {
+              contestName: 'Manual Blanks',
+              categories: [{
+                id: 'cat-manual',
+                name: 'Direito Constitucional',
+                tasks: [{ id: 'topic-cf', title: 'Controle de Constitucionalidade' }],
+                simuladoStats: { history: [] },
+              }],
+              simuladoRows: [],
+              simulados: [],
+              penaltyPerWrong: 1,
+              examBoard: 'CEBRASPE',
+              mcEqualWeights: true,
+            },
+          },
+        },
+      });
+
+      const { getByRole, getAllByRole, getByRole: queryAlert, unmount } = render(
+        <MemoryRouter>
+          <Simulados />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(getByRole('button', { name: 'Simulado Manual' }));
+      const [, blankInput] = getAllByRole('spinbutton');
+      fireEvent.change(blankInput, { target: { value: '4' } });
+      fireEvent.click(getByRole('button', { name: /SALVAR SIMULADO MANUAL/i }));
+
+      expect(queryAlert('alert').textContent).toContain('O campo "Total" deve ser preenchido');
 
       unmount();
       useAppStore.setState(prevState);
