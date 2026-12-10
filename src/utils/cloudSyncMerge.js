@@ -749,8 +749,6 @@ export const mergeContestCategoriesPure = (
         ? Number(primaryCat.minScore)
         : (isStrictNum(secondaryCat.minScore) ? Number(secondaryCat.minScore) : fallbackMin);
       const historyMap = new Map();
-      const getStableHistoryKey = (h) =>
-        h.id || `${h.date}-${h.taskId || 'geral'}-${h.score}-${h.correct ?? ''}-${h.total ?? ''}`;
       const safeLocalHistory = Array.isArray(localCat.simuladoStats?.history)
         ? localCat.simuladoStats.history
         : Object.values(localCat.simuladoStats?.history || {});
@@ -759,16 +757,13 @@ export const mergeContestCategoriesPure = (
         : Object.values(c.simuladoStats?.history || {});
       const firstHistory = preferCloudBase ? safeLocalHistory : safeCloudHistory;
       const secondHistory = preferCloudBase ? safeCloudHistory : safeLocalHistory;
-      firstHistory.forEach((h) => {
-        if (h?.date) historyMap.set(getStableHistoryKey(h), h);
-      });
-      secondHistory.forEach((h) => {
-        if (h?.date) historyMap.set(getStableHistoryKey(h), h);
-      });
-      const normalizedHistory = Array.from(historyMap.values()).map((h) => {
+      const addHistory = (h) => {
+        const date = h?.date === '' ? h.createdAt : (h?.date ?? h?.createdAt);
+        if (date == null || date === '') return;
         const resolvedScore = getSafeScore(h, catMaxScore, catMinScore);
         const cleaned = {
           ...h,
+          date,
           score: resolvedScore,
           ...(h?.isPercentage ? { isPercentage: false } : {}),
           ...(h?.unit === 'pct' || h?.unit === 'percentage' ? { unit: 'points' } : {}),
@@ -776,8 +771,11 @@ export const mergeContestCategoriesPure = (
         };
         delete cleaned.sourceMinScore;
         delete cleaned.sourceMaxScore;
-        return cleaned;
-      });
+        const key = h.id || JSON.stringify([date, h.batchId ?? '', h.taskId ?? '', resolvedScore, h.correct ?? '', h.total ?? '']);
+        historyMap.set(key, cleaned);
+      };
+      firstHistory.forEach(addHistory);
+      secondHistory.forEach(addHistory);
       const baseForStats = {
         ...baseCat,
         simuladoStats: preferCloudBase
@@ -786,7 +784,7 @@ export const mergeContestCategoriesPure = (
       };
       const mergedSimuladoStats = computeCategorySimuladoStats(
         baseForStats,
-        normalizedHistory,
+        Array.from(historyMap.values()),
         catMaxScore,
         catMinScore
       );

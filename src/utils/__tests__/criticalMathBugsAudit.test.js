@@ -8,9 +8,18 @@ import {
 } from '../calibration.js';
 import { deriveAdaptiveRiskThresholds } from '../coachAdaptive.js';
 import { computeAdaptiveSignal } from '../adaptiveMath.js';
+import { getLatestStudyMs } from '../retentionCore.js';
 import { deriveUrgencyWeights, calculateUrgencyScore } from '../coachLogic.js';
 
 describe('Auditoria de Correções Matemáticas Críticas', () => {
+  it('encontra a última data em um histórico importado de 150 mil registros', () => {
+    const first = Date.UTC(2026, 0, 1);
+    const last = Date.UTC(2026, 1, 1);
+    const history = Array(150_000).fill({ date: first });
+    history[100] = { date: last };
+    expect(getLatestStudyMs({ simuladoStats: { history } })).toBe(last);
+  });
+
   // 1. Quantil conformal
   it('1. conformalizedCalibrationInterval calcula o quantil com garantia de cobertura finita', () => {
     // n = 10 resíduos

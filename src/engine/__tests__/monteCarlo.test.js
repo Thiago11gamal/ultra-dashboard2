@@ -40,6 +40,38 @@ describe('monteCarloSimulation — invariância de escala', () => {
 });
 
 describe('runMonteCarloAnalysis', () => {
+  it('estima tendência por dia apenas com datas reais e aceita createdAt', () => {
+    const params = { values: [50, 60, 70], meta: 65, seed: 149, simulations: 600, projectionDays: 14 };
+    const dates = ['2025-01-01', '2025-02-01', '2025-03-01'];
+    const undated = runMonteCarloAnalysis(params);
+    const dated = runMonteCarloAnalysis({ ...params, dates });
+    const legacy = runMonteCarloAnalysis({
+      ...params, values: params.values.map((score, i) => ({ score, createdAt: dates[i] })),
+    });
+    expect(undated.drift).toBe(0);
+    expect(dated.drift).toBeGreaterThan(0);
+    expect(legacy.drift).toBeCloseTo(dated.drift, 9);
+  });
+
+  it('o corte único depende da amplitude da escala em ambos os motores', () => {
+    function probabilities(offset) {
+      const config = {
+        minScore: offset, maxScore: offset + 600, targetScore: offset + 350,
+        historicalCutoffs: [offset + 350], simulations: 5000, seed: 18,
+      };
+      return [
+        simulateNormalDistribution({ ...config, mean: offset + 380, sd: 25, historyLength: 20 }).probability,
+        runMonteCarloAnalysis({
+          ...config, values: [offset + 380], projectionDays: 0,
+          forcedBaseline: offset + 380, forcedVolatility: 25,
+        }).probability,
+      ];
+    }
+    const original = probabilities(0);
+    const shifted = probabilities(400);
+    expect(shifted[0]).toBeCloseTo(original[0], 8);
+    expect(shifted[1]).toBeCloseTo(original[1], 8);
+  });
   it('LOTE-02 · projectionDays=0 é aceito (simular hoje)', () => {
     const values = Array.from({ length: 8 }, (_, i) => ({ score: 70 + i, date: new Date(2026, 5, 1 + i).toISOString().slice(0, 10) }));
     const r = runMonteCarloAnalysis({

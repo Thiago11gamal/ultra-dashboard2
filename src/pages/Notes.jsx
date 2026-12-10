@@ -67,7 +67,7 @@ function NotesContentForContest({ navigate }) {
         const scores = enhancedCategories
             .map(c => Number(c?.maxScore))
             .filter(s => Number.isFinite(s) && s > 0);
-        return scores.length > 0 ? Math.max(...scores) : 100;
+        return scores.length > 0 ? scores.reduce((max, score) => Math.max(max, score)) : 100;
     }, [enhancedCategories, contestMaxScore]);
 
     const minScore = useMemo(() => {
@@ -82,7 +82,7 @@ function NotesContentForContest({ navigate }) {
             .map(c => c?.minScore)
             .filter(v => v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v)))
             .map(Number);
-        return catMins.length > 0 ? Math.min(...catMins) : 0;
+        return catMins.length > 0 ? catMins.reduce((min, score) => Math.min(min, score)) : 0;
     }, [enhancedCategories, contestMinScore]);
 
     const handleStartTopicStudy = useCallback((categoryName, topicName) => {

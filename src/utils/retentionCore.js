@@ -228,5 +228,5 @@ export function getLatestStudyMs(entity, tasks = [], studyLogs = []) {
     ...logDates
   ].filter(ms => Number.isFinite(ms));
 
-  return candidates.length ? Math.max(...candidates) : null;
+  return candidates.length ? candidates.reduce((latest, ms) => Math.max(latest, ms)) : null;
 }

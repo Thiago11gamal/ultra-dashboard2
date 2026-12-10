@@ -99,20 +99,32 @@ export function pruneHistoryForMemory(history = [], maxPoints = 1500, maxAgeDays
     return [...sampledOlder, ...recent].slice(0, maxPoints);
 }
 
-export function weightedRegression(history, lambda = 0.08, maxScore = 100, options = {}) {
-    let effectiveLambda = 0.08;
+// Meia-vida de 60 dias para históricos com simulados semanais ou quinzenais.
+export function regressionDecay(lambda) {
+    if (lambda == null || typeof lambda === 'boolean' || String(lambda).trim() === '' || !Number.isFinite(Number(lambda))) {
+        return Math.LN2 / 60;
+    }
+    return Math.max(0, Math.min(1, Number(lambda)));
+}
+
+export function regressionWeightReference(sorted, referenceDate) {
+    const last = sorted[sorted.length - 1];
+    const latest = safeDateParse(last?.date || last?.createdAt)?.getTime() ?? Date.now();
+    // Um intervalo ocioso depois da última prova multiplica todos os pesos pela mesma constante.
+    return Math.min(latest, safeDateParse(referenceDate)?.getTime() ?? latest);
+}
+
+export function weightedRegression(history, lambda, maxScore = 100, options = {}) {
+    let effectiveLambda;
     let effectiveMaxScore = 100;
     let effectiveOptions = options;
 
     if (typeof lambda === 'object' && lambda !== null) {
         effectiveOptions = lambda;
-        const parsedOptLambda = Number(effectiveOptions.lambda);
-        effectiveLambda = (effectiveOptions.lambda !== undefined && effectiveOptions.lambda !== null && typeof effectiveOptions.lambda !== 'boolean' && String(effectiveOptions.lambda).trim() !== '' && Number.isFinite(parsedOptLambda))
-            ? Math.max(0, Math.min(1, parsedOptLambda))
-            : 0.08;
+        effectiveLambda = regressionDecay(effectiveOptions.lambda);
         effectiveMaxScore = safeMaxScoreValue(effectiveOptions.maxScore, 100);
     } else {
-        effectiveLambda = Math.max(0, Math.min(1, Number.isFinite(Number(lambda)) ? Number(lambda) : 0.08));
+        effectiveLambda = regressionDecay(lambda);
         effectiveMaxScore = safeMaxScoreValue(maxScore, 100);
     }
 
@@ -121,31 +133,31 @@ export function weightedRegression(history, lambda = 0.08, maxScore = 100, optio
     const defaultSlopeStdError = 0.05 * scaleFactor;
 
     const safeHistory = toHistoryArray(history);
-    if (safeHistory.length < 2) return { slope: 0, intercept: 0, slopeStdError: defaultSlopeStdError };
+    const scoredHistory = getSortedHistory(safeHistory).filter(h => Number.isFinite(getSafeScore(h, effectiveMaxScore, minScore)));
+    const sorted = scoredHistory.filter(h => safeDateParse(h?.date || h?.createdAt));
+    if (sorted.length < 2) {
+        const last = sorted[0] ?? scoredHistory[scoredHistory.length - 1];
+        return {
+            slope: 0,
+            intercept: last != null ? getSafeScore(last, effectiveMaxScore, minScore) : 0,
+            slopeStdError: defaultSlopeStdError,
+            effectiveN: sorted.length
+        };
+    }
 
-    const sorted = getSortedHistory(safeHistory);
-    if (sorted.length < 2) return { slope: 0, intercept: 0, slopeStdError: defaultSlopeStdError };
+    const now = regressionWeightReference(sorted, effectiveOptions.referenceDate);
 
-    const parsedReferenceDate = effectiveOptions.referenceDate != null ? safeDateParse(effectiveOptions.referenceDate) : null;
-    const now = parsedReferenceDate && Number.isFinite(parsedReferenceDate.getTime())
-        ? parsedReferenceDate.getTime()
-        : Date.now();
-
-    const firstValid = sorted.find(h => Number.isFinite(safeDateParse(h?.date || h?.createdAt)?.getTime()));
-    const t0 = firstValid ? safeDateParse(firstValid.date || firstValid.createdAt).getTime() : now;
+    const t0 = safeDateParse(sorted[0].date || sorted[0].createdAt).getTime();
 
     const pts = [];
-    let sumW = 0, cW = 0;
+    let sumW = 0, cW = 0, sumW2 = 0;
     let sumWX = 0, cWX = 0;
     let sumWY = 0, cWY = 0;
 
     for (let i = 0; i < sorted.length; i++) {
         const h = sorted[i];
-        const timeMs = safeDateParse(h?.date || h?.createdAt)?.getTime() ?? NaN;
-        if (!Number.isFinite(timeMs)) continue;
-
+        const timeMs = safeDateParse(h.date || h.createdAt).getTime();
         const y = getSafeScore(h, effectiveMaxScore, minScore);
-        if (!Number.isFinite(y)) continue;
 
         const t = Math.max(0, (now - timeMs) / 86400000);
         const EPSILON_WEIGHT = 1e-10;
@@ -153,6 +165,7 @@ export function weightedRegression(history, lambda = 0.08, maxScore = 100, optio
         const w = Math.max(EPSILON_WEIGHT, rawWeight);
         const x = (timeMs - t0) / 86400000;
         pts.push({ x, y, w });
+        sumW2 += w * w;
 
         const yW = w - cW; const tW = sumW + yW; cW = (tW - sumW) - yW; sumW = tW;
         const valWX = w * x;
@@ -185,7 +198,7 @@ export function weightedRegression(history, lambda = 0.08, maxScore = 100, optio
 
     if (sumW < 1e-15 || regularizedDenominator < 1e-15) {
         const fallbackScore = getSafeScore(sorted[sorted.length - 1], effectiveMaxScore, minScore);
-        return { slope: 0, intercept: Number.isFinite(fallbackScore) ? fallbackScore : 0, slopeStdError: defaultSlopeStdError };
+        return { slope: 0, intercept: Number.isFinite(fallbackScore) ? fallbackScore : 0, slopeStdError: defaultSlopeStdError, effectiveN: 1 };
     }
 
     let slope = covXY / regularizedDenominator;
@@ -196,17 +209,14 @@ export function weightedRegression(history, lambda = 0.08, maxScore = 100, optio
     const intercept = (sumWY - slope * sumWX) / safeSumW;
     const slopeStdError = calculateSlopeStdError(sorted, slope, intercept, effectiveLambda, effectiveMaxScore, { ...effectiveOptions, minScore });
 
-    return { slope, intercept, slopeStdError };
+    return { slope, intercept, slopeStdError, effectiveN: sumW * sumW / sumW2 };
 }
 
 export function calculateSlopeStdError(sorted, slope, intercept, lambda, maxScore, options = {}) {
     maxScore = safeMaxScoreValue(maxScore, 100);
     const minScore = safeMinScoreValue(options?.minScore, 0);
 
-    const parsedReferenceDate = options.referenceDate != null ? safeDateParse(options.referenceDate) : null;
-    const now = parsedReferenceDate && Number.isFinite(parsedReferenceDate.getTime())
-        ? parsedReferenceDate.getTime()
-        : Date.now();
+    const now = regressionWeightReference(sorted, options.referenceDate);
 
     const firstValid = sorted.find(h => Number.isFinite(safeDateParse(h?.date || h?.createdAt)?.getTime()));
     const t0 = firstValid ? safeDateParse(firstValid.date || firstValid.createdAt).getTime() : now;
@@ -833,17 +843,10 @@ export function computeBayesianLevel(
     // ✅ FIX BUG-16 & BUG-22: Inversão linear exata de [0, 1] → [safeMinScore, safeMaxScore]
     // Quando useLegacyZeroFloorPenalizedShift está ativo (isPenalizedFormat com piso >= 0),
     // p e p_tilde já representam o nível normalizado [0, 1] (ex.: score líquido 0 → 50%).
-    const centerForCI = Math.max(safeMinScore, Math.min(safeMaxScore, safeMinScore + p_tilde * safeRange));
     const trueMean = Math.max(safeMinScore, Math.min(safeMaxScore, safeMinScore + p * safeRange));
 
-    let ciLow = centerForCI - adjustedMarginOfError;
-    let ciHigh = centerForCI + adjustedMarginOfError;
-
-    if (!Number.isFinite(ciLow)) ciLow = Math.max(safeMinScore, trueMean);
-    if (!Number.isFinite(ciHigh)) ciHigh = Math.min(safeMaxScore, trueMean);
-
-    if (trueMean < ciLow) ciLow = trueMean;
-    if (trueMean > ciHigh) ciHigh = trueMean;
+    const ciLow = trueMean - adjustedMarginOfError;
+    const ciHigh = trueMean + adjustedMarginOfError;
 
     const strictLow = Number.isFinite(ciLow) ? Math.max(safeMinScore, ciLow) : safeMinScore;
     const strictHigh = Number.isFinite(ciHigh) ? Math.min(safeMaxScore, ciHigh) : safeMaxScore;

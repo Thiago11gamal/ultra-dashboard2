@@ -276,11 +276,34 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
       expect(['dificil', 'expert']).toContain(strong.recommendedDifficulty);
 
       const incoherent = estimateIRTAbility([
-        { difficulty: 'facil', total: 10, correct: 4 },
-        { difficulty: 'dificil', total: 10, correct: 8 },
+        { difficulty: 'facil', total: 40, correct: 16 },
+        { difficulty: 'dificil', total: 40, correct: 32 },
       ]);
       expect(incoherent.pedagogicalIncoherence).toBe(true);
       expect(incoherent.incoherenceMessage).toContain('Incoerência TRI');
+    });
+
+    it('requires evidence on both difficulty levels before warning about easy questions', () => {
+      const result = (n, easy, hard) => estimateIRTAbility([
+        { difficulty: 'facil', total: n, correct: easy },
+        { difficulty: 'dificil', total: n, correct: hard },
+      ]).pedagogicalIncoherence;
+      expect(result(5, 3, 4)).toBe(false);
+      expect(result(20, 10, 13)).toBe(false);
+      expect(result(100, 40, 80)).toBe(true);
+    });
+
+    it('reports actual and effective volume separately and derives uncertainty from the effective information', () => {
+      const entries = ['facil', 'medio', 'dificil', 'expert'].map(difficulty => ({ difficulty, total: 500, correct: 250 }));
+      const result = estimateIRTAbility(entries);
+      expect(result.totalItems).toBe(2000);
+      expect(result.effectiveItems).toBe(320);
+      const info = result.tierBreakdown.reduce((sum, tier) => {
+        const p = 1 / (1 + Math.exp(-tier.a * (result.theta - tier.b)));
+        return sum + 80 * tier.a ** 2 * p * (1 - p);
+      }, 1 / 1.2 ** 2);
+      expect(result.thetaSe).toBeCloseTo(1 / Math.sqrt(info), 2);
+      expect(result.thetaSe).toBeLessThan(0.12);
     });
 
     it('adapts difficulty smoothly via CAT controller and ranks Cebraspe guessing EV', () => {
@@ -301,9 +324,20 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
       ];
       const strat = computeGuessingStrategy(telemetry, { penaltyPerWrong: 1.0 });
       expect(strat.breakEvenPct).toBe(50);
-      expect(strat.bestStrategy.id).toBe('skip_chute');
-      expect(strat.bestStrategy.netPoints).toBe(6);
-      expect(strat.levels.find((l) => l.key === 'chute').shouldAnswer).toBe(false);
+      expect(strat.strategies[0]).toMatchObject({ id: 'skip_chute', netPoints: 6 });
+      expect(strat.bestStrategy).toBeNull();
+      expect(strat.levels.find((l) => l.key === 'chute').shouldAnswer).toBeNull();
+    });
+
+    it('requires each confidence level to clear its own break-even uncertainty', () => {
+      const group = (confidence, total, hits) => Array.from({ length: total }, (_, i) => ({ confidence, correct: i < hits }));
+      const base = [...group('certeza', 20, 19), ...group('duvida', 20, 18)];
+      const simulate = (chutes, hits) => computeGuessingStrategy([...base, ...group('chute', chutes, hits)]);
+      expect(simulate(1, 1).bestStrategy).toBeNull();
+      expect(simulate(9, 9).bestStrategy).toBeNull();
+      expect(simulate(10, 6).bestStrategy).toBeNull();
+      expect(simulate(10, 9).bestStrategy.id).toBe('mark_all');
+      expect(simulate(10, 1).bestStrategy.id).toBe('skip_chute');
     });
   });
 
@@ -511,6 +545,7 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
           questionTelemetry: [
             { qIndex: 0, correct: true, confidence: 'certeza', timeSec: 40 },
             { qIndex: 1, correct: false, confidence: 'chute', timeSec: 20 },
+            { qIndex: 2, correct: true, confidence: 'duvida', timeSec: 30 },
           ],
         },
         { id: 'r2', difficulty: 'dificil', total: 10, correct: 8 },
@@ -524,8 +559,10 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
         />
       );
       expect(container.textContent).toContain('Curva Característica TRI / IRT');
-      expect(container.textContent).toContain('Incoerência TRI detectada');
+      expect(container.textContent).not.toContain('Incoerência TRI detectada');
       expect(container.textContent).toContain('Estratégia Ótima de Chute');
+      expect(container.textContent).toContain('Sem indicação');
+      expect(container.querySelector('[aria-label="Estratégia recomendada"]')).toBeNull();
     });
 
     it('renders MetacognitionFatigueChart with metacognition matrix & quartile fatigue', () => {

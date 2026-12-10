@@ -163,8 +163,10 @@ describe('Math, Weights & Parameters Audit Regression Suite (15 fixes)', () => {
     // Daily vs Monthly cadence with same exam-level noise should NOT explode SD by 5x
     const dailyHist = baseHist.map((h, i) => ({ date: `2026-04-0${i + 1}`, score: h.score }));
     const monthlyHist = baseHist.map((h, i) => ({ date: `2026-0${i + 1}-01`, score: h.score }));
-    const simDaily = monteCarloSimulation(dailyHist, 80, 60, 1000);
-    const simMonthly = monteCarloSimulation(monthlyHist, 80, 60, 1000);
+    // Isolate OU noise. The slope and its uncertainty are measured per day and depend on the actual gaps.
+    const fixedDrift = { maxDailyDriftPct: 0, driftUncertaintyCap: 0, seed: 97 };
+    const simDaily = monteCarloSimulation(dailyHist, 80, 60, 1000, fixedDrift);
+    const simMonthly = monteCarloSimulation(monthlyHist, 80, 60, 1000, fixedDrift);
     expect(simDaily.sd).toBeLessThan(simMonthly.sd * 2.0);
     expect(simMonthly.sd).toBeGreaterThan(simDaily.sd * 0.4);
 

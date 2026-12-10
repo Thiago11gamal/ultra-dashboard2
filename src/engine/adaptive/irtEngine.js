@@ -4,10 +4,23 @@
  * Motor Psicométrico TRI / IRT (2PL / Rasch) + Controle Adaptativo (CAT)
  * + Simulador de Valor Esperado de Chute para Bancas com Penalidade (Cebraspe/FGV/etc.).
  */
-import { getSafeScore, extractTopicsTotals } from '../../utils/scoreHelper.js';
+import { getSafeScore } from '../../utils/scoreHelper.js';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+const PRIOR_SD = 1.2;
+const MAX_EFFECTIVE_ITEMS_PER_TIER = 80;
+const isSynthetic = (entry) => entry.syntheticVolume || entry.isSynthetic || entry.type === 'percent-only';
+
+// Intervalo de Wilson de 95% para a proporção de acertos de um grupo com total positivo.
+function wilsonInterval(correct, total) {
+  const z = 1.96;
+  const p = correct / total;
+  const denominator = 1 + z ** 2 / total;
+  const center = (p + z ** 2 / (2 * total)) / denominator;
+  const margin = z * Math.sqrt((p * (1 - p) + z ** 2 / (4 * total)) / total) / denominator;
+  return { low: center - margin, high: center + margin };
+}
 
 export const DIFFICULTY_TIERS = [
   { key: 'facil', label: 'Fácil', numeric: 0.7, b: -1.2, a: 1.25 },
@@ -55,7 +68,7 @@ export function irtProbability(theta, b, a = 1.35) {
 }
 
 /**
- * Estima habilidade latente θ ∈ [-3, +3] por MAP (Maximum A Posteriori, prior N(0,1))
+ * Estima habilidade latente θ ∈ [-3, +3] por MAP (prior normal de média 0 e desvio 1,2)
  * via Newton-Raphson a partir de simuladoRows / history entries com campo `difficulty`.
  */
 export function estimateIRTAbility(entries = [], options = {}) {
@@ -68,6 +81,7 @@ export function estimateIRTAbility(entries = [], options = {}) {
     DIFFICULTY_TIERS.map((t) => [t.key, { ...t, total: 0, correct: 0 }])
   );
 
+  let scoreOnlyEntries = 0;
   safeArr(entries).forEach((entry) => {
     if (!entry || entry.valid === false || entry.validated === false) return;
     const eMin = isStrictNum(entry.minScore) ? Number(entry.minScore) : minScore;
@@ -76,60 +90,50 @@ export function estimateIRTAbility(entries = [], options = {}) {
     const tier = resolveDifficultyTier(entry.difficulty ?? entry.dificuldade);
     const bucket = tierStats.get(tier.key);
 
-    const isSynthEntry = Boolean(entry.syntheticVolume || entry.isSynthetic || entry.type === 'percent-only');
+    const isSynthEntry = isSynthetic(entry);
     let rawTotal = isSynthEntry ? 0 : Number(entry.total ?? entry.questoes ?? entry.totalQuestoes ?? entry.questions);
     const rawCorrectField = entry.correct ?? entry.acertos ?? entry.correctCount;
-    const hasExplicitCorrect =
-      !isSynthEntry &&
-      !entry.isPercentage &&
-      rawCorrectField !== null &&
-      rawCorrectField !== undefined &&
-      typeof rawCorrectField !== 'boolean' &&
-      String(rawCorrectField).trim() !== '' &&
-      Number.isFinite(Number(rawCorrectField));
+    const hasExplicitCorrect = !isSynthEntry && !entry.isPercentage && isStrictNum(rawCorrectField);
     let explicitCorrect = hasExplicitCorrect ? Number(rawCorrectField) : NaN;
-      if ((!Number.isFinite(rawTotal) || rawTotal <= 0) && !isSynthEntry && entry.topics != null) {
-        let topicTotal = 0;
-        let topicCorrect = 0;
-        for (const topic of safeArr(entry.topics)) {
-          if (topic.valid === false || topic.validated === false) continue;
-          const count = Number(topic.total ?? topic.questoes ?? topic.totalQuestoes ?? topic.questions);
-          if (!Number.isFinite(count) || count <= 0) continue;
-          const correct = topic.correct ?? topic.acertos ?? topic.correctCount;
-          if (!topic.isPercentage && isStrictNum(correct)) {
-            topicTotal += count;
-            topicCorrect += clamp(Number(correct), 0, count);
-          } else {
-            const totals = extractTopicsTotals({ ...entry, topics: [topic] }, eMax, eMin);
-            topicTotal += totals.total;
-            topicCorrect += totals.correct;
-          }
-        }
-        if (topicTotal > 0) {
-          rawTotal = topicTotal;
-          explicitCorrect = topicCorrect;
-        }
+    let rawBlanks = Math.max(0, Number(entry.blanks) || 0);
+    if ((!Number.isFinite(rawTotal) || rawTotal <= 0) && !isSynthEntry && entry.topics != null) {
+      let topicTotal = 0;
+      let topicCorrect = 0;
+      let topicBlanks = 0;
+      for (const topic of safeArr(entry.topics)) {
+        if (topic.valid === false || topic.validated === false || isSynthetic(topic)) continue;
+        const count = Number(topic.total ?? topic.questoes ?? topic.totalQuestoes ?? topic.questions);
+        if (!Number.isFinite(count) || count <= 0) continue;
+        const blanks = clamp(Number(topic.blanks) || 0, 0, count);
+        const reportedCorrect = topic.correct ?? topic.acertos ?? topic.correctCount;
+        const correct = !topic.isPercentage && isStrictNum(reportedCorrect)
+          ? Number(reportedCorrect)
+          : ((getSafeScore(topic, eMax, eMin) - eMin) / eRange) * count;
+        if (!Number.isFinite(correct) && blanks < count) continue;
+        topicTotal += count;
+        topicBlanks += blanks;
+        if (blanks < count) topicCorrect += clamp(correct, 0, count - blanks);
       }
-      const rawBlanks = Math.max(0, Number(entry.blanks) || 0);
-      if (Number.isFinite(rawTotal) && rawTotal > 0) {
-        // Desconta questões deixadas em branco (omissão estratégica CEBRASPE) do denominador TRI.
-        // Se todas foram deixadas em branco (rawBlanks >= rawTotal), nenhuma questão foi tentada -> ignorar.
-        const attempted = rawBlanks > 0 ? Math.max(0, rawTotal - rawBlanks) : rawTotal;
-        if (attempted <= 0) return;
-        const corr = Number.isFinite(explicitCorrect)
-          ? clamp(explicitCorrect, 0, attempted)
-          : clamp(((getSafeScore(entry, eMax, eMin) - eMin) / eRange) * rawTotal, 0, attempted);
-        bucket.total += attempted;
-        bucket.correct += corr;
-      } else {
-        const sc = getSafeScore(entry, eMax, eMin);
-        if (Number.isFinite(sc)) {
-          const ratio = clamp((sc - eMin) / eRange, 0, 1);
-          bucket.total += 10;
-          bucket.correct += ratio * 10;
-        }
+      if (topicTotal > 0) {
+        rawTotal = topicTotal;
+        explicitCorrect = topicCorrect;
+        // O cabeçalho pode repetir os mesmos brancos já contabilizados por tópico.
+        rawBlanks = Math.max(rawBlanks, topicBlanks);
       }
-    });
+    }
+    if (!Number.isFinite(rawTotal) || rawTotal <= 0) {
+      if (Number.isFinite(getSafeScore(entry, eMax, eMin))) scoreOnlyEntries++;
+      return;
+    }
+    const attempted = rawTotal - rawBlanks;
+    if (attempted <= 0) return;
+    const correct = Number.isFinite(explicitCorrect)
+      ? explicitCorrect
+      : ((getSafeScore(entry, eMax, eMin) - eMin) / eRange) * rawTotal;
+    if (!Number.isFinite(correct)) return;
+    bucket.total += attempted;
+    bucket.correct += clamp(correct, 0, attempted);
+  });
 
   const tiersWithData = Array.from(tierStats.values()).filter((t) => t.total > 0);
   const totalItems = tiersWithData.reduce((acc, t) => acc + t.total, 0);
@@ -138,8 +142,10 @@ export function estimateIRTAbility(entries = [], options = {}) {
     return {
       hasData: false,
       theta: 0,
-      thetaSe: 1,
+      thetaSe: PRIOR_SD,
       totalItems: 0,
+      effectiveItems: 0,
+      scoreOnlyEntries,
       recommendedDifficulty: 'medio',
       pedagogicalIncoherence: false,
       incoherenceMessage: null,
@@ -153,7 +159,8 @@ export function estimateIRTAbility(entries = [], options = {}) {
   }
 
   // MAP Newton-Raphson with N(0, 1.2^2) prior so extreme 0% or 100% never diverges
-  const priorVar = 1.44;
+  const priorVar = PRIOR_SD ** 2;
+  const effectiveItems = tiersWithData.reduce((sum, tier) => sum + Math.min(tier.total, MAX_EFFECTIVE_ITEMS_PER_TIER), 0);
   let theta = 0;
   let fisherInfo = 1 / priorVar;
 
@@ -163,7 +170,7 @@ export function estimateIRTAbility(entries = [], options = {}) {
 
     tiersWithData.forEach((t) => {
       // Cap effective weight per tier to avoid a single huge batch dominating curvature
-      const effN = Math.min(t.total, 80);
+      const effN = Math.min(t.total, MAX_EFFECTIVE_ITEMS_PER_TIER);
       const effC = (t.correct / t.total) * effN;
       const p = irtProbability(theta, t.b, t.a);
       grad += t.a * (effC - effN * p);
@@ -176,7 +183,7 @@ export function estimateIRTAbility(entries = [], options = {}) {
     if (Math.abs(step) < 1e-4) break;
   }
 
-  const thetaSe = Number(clamp(1 / Math.sqrt(fisherInfo), 0.12, 1.2).toFixed(2));
+  const thetaSe = Number((1 / Math.sqrt(fisherInfo)).toFixed(2));
 
   // Build smooth ICC curve covering [-2.2, +2.4] and always spanning current theta & optional targetTheta
   const targetThetaOpt = isStrictNum(options.targetTheta) ? Number(options.targetTheta) : theta;
@@ -203,13 +210,12 @@ export function estimateIRTAbility(entries = [], options = {}) {
     predictedPct: Number((irtProbability(theta, t.b, t.a) * 100).toFixed(1)),
   }));
 
-  // Pedagogical incoherence: missing easy items noticeably more than medium/hard/expert
-  const easy = tierBreakdown.find((t) => t.key === 'facil');
-  const medOrHard = tierBreakdown.filter((t) => (t.key === 'medio' || t.key === 'dificil' || t.key === 'expert') && t.total >= 5);
-  const bestHigherPct = medOrHard.length > 0 ? Math.max(...medOrHard.map((t) => t.observedPct || 0)) : null;
-  const pedagogicalIncoherence = Boolean(
-    easy && easy.total >= 5 && bestHigherPct !== null && easy.observedPct !== null && easy.observedPct + 8 < bestHigherPct
-  );
+  // Compare taxas somente com amostras suficientes, diferença material e intervalos separados.
+  const easy = tierStats.get('facil');
+  const higherTier = easy.total >= 20 && tiersWithData.find(t => t.key !== 'facil' && t.total >= 20 &&
+    t.correct / t.total > easy.correct / easy.total + 0.08 &&
+    wilsonInterval(t.correct, t.total).low > wilsonInterval(easy.correct, easy.total).high);
+  const pedagogicalIncoherence = Boolean(higherTier);
 
   // Proximal Development Zone: choose difficulty whose predicted P is closest to 70%
   let recommendedDifficulty = 'medio';
@@ -228,10 +234,12 @@ export function estimateIRTAbility(entries = [], options = {}) {
     theta: Number(theta.toFixed(2)),
     thetaSe,
     totalItems: Math.round(totalItems),
+    effectiveItems,
+    scoreOnlyEntries,
     recommendedDifficulty,
     pedagogicalIncoherence,
     incoherenceMessage: pedagogicalIncoherence
-      ? `Incoerência TRI detectada: acerto em questões fáceis (${easy.observedPct}%) está abaixo de níveis mais difíceis (${bestHigherPct}%). Atenção à leitura de enunciados simples!`
+      ? `Incoerência TRI detectada. Acertos no nível fácil (${(100 * easy.correct / easy.total).toFixed(1)}%) ficaram abaixo do nível ${higherTier.label.toLowerCase()} (${(100 * higherTier.correct / higherTier.total).toFixed(1)}%).`
       : null,
     tierBreakdown,
     iccCurve,
@@ -267,7 +275,8 @@ export function computeGuessingStrategy(questionTelemetry = [], options = {}) {
     ? Number(rawPen)
     : 1.0;
   const penalty = Math.max(0, parsedPen);
-  const breakEvenPct = penalty > 0 ? Number(((penalty / (1 + penalty)) * 100).toFixed(1)) : 0;
+  const breakEven = penalty / (1 + penalty);
+  const breakEvenPct = Number((breakEven * 100).toFixed(1));
 
   const buckets = {
     certeza: { key: 'certeza', label: 'Certeza', total: 0, correct: 0 },
@@ -283,7 +292,7 @@ export function computeGuessingStrategy(questionTelemetry = [], options = {}) {
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '');
-    if (!buckets[confKey]) return;
+    if (!Object.hasOwn(buckets, confKey)) return;
     buckets[confKey].total += 1;
     if (q.correct ?? q.wasCorrect) buckets[confKey].correct += 1;
   });
@@ -293,13 +302,20 @@ export function computeGuessingStrategy(questionTelemetry = [], options = {}) {
     const acc = b.total > 0 ? b.correct / b.total : null;
     const evPerQuestion = acc !== null ? acc - (1 - acc) * penalty : null;
     const netPoints = b.correct - (b.total - b.correct) * penalty;
+    let shouldAnswer = null;
+    if (penalty === 0) {
+      shouldAnswer = true;
+    } else if (b.total >= 10) {
+      const interval = wilsonInterval(b.correct, b.total);
+      if (interval.low > breakEven) shouldAnswer = true;
+      if (interval.high < breakEven) shouldAnswer = false;
+    }
     return {
       ...b,
       accuracyPct: acc !== null ? Number((acc * 100).toFixed(1)) : null,
       evPerQuestion: evPerQuestion !== null ? Number(evPerQuestion.toFixed(3)) : null,
       netPoints: Number(netPoints.toFixed(1)),
-      // Sem penalidade (penalty === 0), responder nunca reduz a pontuação esperada
-      shouldAnswer: penalty === 0 ? true : (evPerQuestion !== null ? evPerQuestion > 0 : b.key !== 'chute'),
+      shouldAnswer,
     };
   });
 
@@ -315,6 +331,14 @@ export function computeGuessingStrategy(questionTelemetry = [], options = {}) {
     { id: 'only_certeza', label: 'Só Marcar Certezas', netPoints: netOnlyCertain },
   ].sort((a, b) => b.netPoints - a.netPoints);
 
+  // Todas as estratégias oferecidas incluem certezas. Só recomendamos uma se as
+  // decisões dos três níveis coincidirem com as ações daquela estratégia.
+  const bestStrategy = strategies.find(strategy => levels.every(level => {
+    const marksLevel = level.key === 'certeza' || strategy.id === 'mark_all' ||
+      (strategy.id === 'skip_chute' && level.key === 'duvida');
+    return level.shouldAnswer === marksLevel;
+  })) ?? null;
+
   return {
     hasData: totalTagged >= 3,
     totalTagged,
@@ -322,7 +346,7 @@ export function computeGuessingStrategy(questionTelemetry = [], options = {}) {
     breakEvenPct,
     levels,
     strategies,
-    bestStrategy: strategies[0],
+    bestStrategy,
   };
 }
 

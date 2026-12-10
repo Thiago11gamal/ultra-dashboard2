@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyAIResultsToDraft } from '../aiSaveHelper.js';
+import { mergeContestCategoriesPure } from '../cloudSyncMerge.js';
 import {
   combinedPenaltyPerWrong, computeCategorySimCounts, computeCategorySimuladoStats, reconcileContestCategoriesHistory
 } from '../simuladoReconciler.js';
@@ -14,6 +15,17 @@ const read = (data, categories = [cat]) =>
   reconcileContestCategoriesHistory(categories, data, 100, 0, { penaltyPerWrong: 1 });
 
 describe('daily evidence across exam attempts', () => {
+  it.each([true, false])('preserves and deduplicates createdAt-only exams on merge (prefer cloud: %s)', (preferCloud) => {
+    const attempt = { createdAt: '2026-11-18', total: 10, correct: 7 };
+    const local = { ...cat, simuladoStats: { history: [attempt, { ...attempt, createdAt: '2026-11-19' }] } };
+    const cloud = { ...cat, simuladoStats: { history: [{ ...attempt, date: attempt.createdAt }] } };
+    const [merged] = mergeContestCategoriesPure([local], [cloud], preferCloud);
+    const [again] = mergeContestCategoriesPure([merged], [cloud], preferCloud);
+    expect(again.simuladoStats.history).toEqual(merged.simuladoStats.history);
+    expect(merged.simuladoStats.history.map(h => h.date)).toEqual(['2026-11-18', '2026-11-19']);
+    expect(merged.simuladoStats.lastAttempt).toBe(70);
+  });
+
   it('keeps the last actual attempt and its average after an invalid or error-notebook entry', () => {
     const history = [
       { date: '2026-11-01', total: 10, correct: 7 },

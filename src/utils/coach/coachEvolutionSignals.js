@@ -84,7 +84,7 @@ export function resolveHistoricalCutoffStats(options = {}, globalMin = 0, global
     return { hasHistoricalCutoffs: false, meanCutoff: null, maxCutoff: null, count: 0 };
   }
   const meanCutoff = valid.reduce((a, b) => a + b, 0) / valid.length;
-  const maxCutoff = Math.max(...valid);
+  const maxCutoff = valid.reduce((max, score) => Math.max(max, score));
   return {
     hasHistoricalCutoffs: true,
     meanCutoff: Number(meanCutoff.toFixed(2)),
@@ -473,6 +473,7 @@ export function computeMaturityGatedPsychometrics({
         pedagogicalIncoherence: Boolean(irtRes.pedagogicalIncoherence),
         incoherenceMessage: irtRes.incoherenceMessage || null,
         totalItems: irtRes.totalItems,
+        effectiveItems: irtRes.effectiveItems,
       };
       if (irtRes.pedagogicalIncoherence) {
         urgencyAdjustment = Number(clamp(2.5 * trust, 0, 2.5).toFixed(2));

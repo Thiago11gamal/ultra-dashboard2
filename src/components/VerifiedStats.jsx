@@ -273,7 +273,7 @@ const SubjectBreakdownTable = React.memo(({ categoryBreakdown, maxScore = 100, m
     );
 
     const scoreRange = Math.max(1e-9, (Number(maxScore) || 100) - (Number(minScore) || 0));
-    const maxSdVal = Math.max(0.25 * scoreRange, ...categoryBreakdown.map(c => Number(c.rawSd) || 0));
+    const maxSdVal = categoryBreakdown.reduce((max, c) => Math.max(max, Number(c.rawSd) || 0), 0.25 * scoreRange);
 
     return (
         <div className="flex flex-col gap-1">

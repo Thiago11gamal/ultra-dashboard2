@@ -262,7 +262,7 @@ export function evaluateModelHealth(input = {}, options = {}) {
               return Number.isFinite(g) && g >= 0 && g <= 1 ? g : NaN;
             })
             .filter(Number.isFinite);
-          return gaps.length > 0 ? Math.max(...gaps) : NaN;
+          return gaps.length > 0 ? gaps.reduce((max, gap) => Math.max(max, gap)) : NaN;
         }
         return NaN;
       })

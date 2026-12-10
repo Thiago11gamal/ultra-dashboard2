@@ -4,8 +4,8 @@ import { MIN_SD_FLOOR } from './constants.js';
 import { mulberry32 } from '../random.js';
 
 /**
- * Abramowitz & Stegun approximation (formula 7.1.26) for Normal(0,1) CDF
- * Returns 1 - P(X <= z)
+ * Standard normal survival probability P(X > z). Uses Abramowitz & Stegun
+ * 26.2.17 for |z| <= 8 and a continued fraction in the tails.
  */
 export function normalCDF_complement(z) {
     if (z === Number.POSITIVE_INFINITY) return 0;

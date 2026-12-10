@@ -252,7 +252,7 @@ export function computeAdaptiveSignal(historyOrScores = []) {
     const validTimesMs = historyOrScores
         .map(item => (item && typeof item === 'object' ? safeDateParse(item.date || item.createdAt)?.getTime() : NaN))
         .filter(Number.isFinite);
-    const anchorMs = validTimesMs.length > 0 ? Math.min(...validTimesMs) : Date.now();
+    const anchorMs = validTimesMs.length > 0 ? validTimesMs.reduce((earliest, ms) => Math.min(earliest, ms)) : Date.now();
 
     // Extrai scores e datas por elemento sem fabricar 0 quando score/value estiver ausente ou nulo
     const parsedData = historyOrScores.map((item, i) => {

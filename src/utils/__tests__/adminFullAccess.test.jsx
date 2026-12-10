@@ -20,6 +20,15 @@ import { parseImportedData } from '../backupManager.js';
 import { generateAIQuestions } from '../../services/aiQuestionService.js';
 import generateQuestionsHandler from '../../../api/ai/generate-questions.js';
 
+// Regular test users have no payments or subscriptions. Avoid opening a live Firestore listener.
+vi.mock('firebase/firestore', async (importOriginal) => ({
+  ...await importOriginal(),
+  onSnapshot: (_query, callback) => {
+    queueMicrotask(() => callback([]));
+    return () => {};
+  },
+}));
+
 function createMockRes() {
   const headers = {};
   return {
@@ -132,7 +141,7 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
     expect(res.finalFlags.useLLMStrictValidation).toBe(false);
   });
 
-  it('bypasses backend AI rate limit and 20-question cap only when Firebase token resolves to antunest040@gmail.com', async () => {
+  it('uses the higher AI quota and question limit only for a verified admin', async () => {
     const prevEnv = {
       REQUIRE_AI_AUTH: process.env.REQUIRE_AI_AUTH,
       FIREBASE_WEB_API_KEY: process.env.FIREBASE_WEB_API_KEY,
@@ -157,27 +166,24 @@ describe('Admin Full Unrestricted Access (antunest040@gmail.com)', () => {
         }
         if (String(url).includes('generativelanguage.googleapis.com')) {
           lastGeminiPayload = JSON.parse(init.body);
-          return {
-            ok: true,
-            json: async () => ({
-              candidates: [{
-                content: {
-                  parts: [{
-                    text: JSON.stringify([{
-                      id: 'q1',
-                      enunciado: 'Questão teste',
-                      alternativas: [{ letra: 'A', texto: 'Opt A' }, { letra: 'B', texto: 'Opt B' }],
-                      alternativa_correta: 'A',
-                      justificativa: 'Justificativa.',
-                      materia: 'Direito',
-                      assunto: 'Constitucional',
-                      dificuldade: 'medio',
-                    }]),
-                  }],
-                },
-              }],
-            }),
-          };
+          return Response.json({
+            candidates: [{
+              content: {
+                parts: [{
+                  text: JSON.stringify([{
+                    id: 'q1',
+                    enunciado: 'Questão teste',
+                    alternativas: [{ letra: 'A', texto: 'Opt A' }, { letra: 'B', texto: 'Opt B' }],
+                    alternativa_correta: 'A',
+                    justificativa: 'Justificativa.',
+                    materia: 'Direito',
+                    assunto: 'Constitucional',
+                    dificuldade: 'medio',
+                  }]),
+                }],
+              },
+            }],
+          });
         }
         throw new Error(`Unexpected URL: ${url}`);
       });

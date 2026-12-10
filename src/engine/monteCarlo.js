@@ -15,10 +15,10 @@ import { monteCarloSimulation } from './projection.js';
 export { monteCarloSimulation, sampleTruncatedNormal };
 
 import { getPercentile } from './math/percentile.js';
-import { kahanSum } from './math/kahan.js';
 import { getConfidenceMultiplier } from '../utils/adaptiveMath.js';
 import { buildCovarianceMatrix, INTER_SUBJECT_CORRELATION } from './variance.js';
-import { getDateKey } from '../utils/dateHelper.js';
+import { historicalCutoffDistribution } from './math/historicalCutoffs.js';
+import { safeDateParse } from '../utils/dateHelper.js';
 import { getCachedSimulation, setCachedSimulation, clearSimulationCache } from './simulationCache.js';
 
 export { getPercentile };
@@ -351,28 +351,9 @@ export function simulateNormalDistribution(
 
     const muParam = solveTruncatedNormalMu(safeMean, safeSD, minScore, maxScore);
 
-    let cutoffsMean = 0;
-    let cutoffsSD = 0;
-    let cutoffsMuParam = 0;
-
-    const numericCutoffs = historicalCutoffs;
-    const hasCutoffs = numericCutoffs.length > 0;
-
-    if (hasCutoffs) {
-        cutoffsMean = kahanSum(numericCutoffs) / numericCutoffs.length;
-
-        if (numericCutoffs.length > 1) {
-            const devs = numericCutoffs.map(v => Math.pow(v - cutoffsMean, 2));
-            cutoffsSD = Math.sqrt(Math.max(0, kahanSum(devs) / (numericCutoffs.length - 1)));
-        } else {
-            cutoffsSD = Math.max(1e-6, (maxScore - minScore) * 0.025, Math.abs(cutoffsMean) * 0.05);
-        }
-
-        if (!Number.isFinite(cutoffsSD) || cutoffsSD <= 0) {
-            cutoffsSD = Math.max(1e-6, (maxScore - minScore) * 0.025, Math.abs(cutoffsMean) * 0.05);
-        }
-        cutoffsMuParam = solveTruncatedNormalMu(cutoffsMean, cutoffsSD, minScore, maxScore);
-    }
+    const hasCutoffs = historicalCutoffs.length > 0;
+    const { mean: cutoffsMean, sd: cutoffsSD } = historicalCutoffDistribution(historicalCutoffs, effectiveTarget, minScore, maxScore);
+    const cutoffsMuParam = solveTruncatedNormalMu(cutoffsMean, cutoffsSD, minScore, maxScore);
 
     // ✅ LOTE-01 FIX (C1): o score composto deve amostrar TODAS as matérias.
     // Antes, apenas matérias com minCutoff > 0 entravam aqui, e o score global
@@ -516,7 +497,7 @@ export function simulateNormalDistribution(
 
                 for (let j = 0; j < choleskySize; j++) {
                     const sp = subjectParams[j];
-                    const u = 1 - normalCDF_complement(latentBuffer[j]);
+                    const u = normalCDF_complement(-latentBuffer[j]);
                     sampledSubjectsBuffer[j] = truncatedNormalFromUniform(
                         sp.muParam, sp.sd, sp.minScore, sp.maxScore, u
                     );
@@ -1019,14 +1000,13 @@ export function runMonteCarloAnalysis(params = {}, ...legacyArgs) {
     const safeDates = dates || [];
     const safeValues = values || [];
 
-    const syntheticNowMs = Date.now();
     const history = safeValues
         .map((score, index) => {
             const rawScore = extractScore(score);
             const isNuloOuVazio = rawScore === null || rawScore === undefined || String(rawScore).trim() === '';
 
             const baseObj = (typeof score === 'object' && score !== null) ? score : {};
-            const syntheticDate = getDateKey(new Date(syntheticNowMs - (Math.max(1, safeValues.length) - 1 - index) * 7 * 86400000));
+            const date = [safeDates[index], baseObj.date, baseObj.createdAt].find(value => safeDateParse(value));
             const cleanedBase = { ...baseObj };
             delete cleanedBase.isPercentage;
             delete cleanedBase.unit;
@@ -1038,7 +1018,7 @@ export function runMonteCarloAnalysis(params = {}, ...legacyArgs) {
             return {
                 ...cleanedBase,
                 score: isNuloOuVazio ? NaN : Number(rawScore),
-                date: safeDates[index] || baseObj.date || syntheticDate
+                date
             };
         })
         .filter(row => Number.isFinite(row.score));

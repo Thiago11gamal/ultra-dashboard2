@@ -4,7 +4,7 @@
 // ==========================================
 
 import { mulberry32, hashSeed } from './random.js';
-import { safeDateParse, getDateKey } from '../utils/dateHelper.js';
+import { safeDateParse } from '../utils/dateHelper.js';
 import { getSafeScore } from '../utils/scoreHelper.js';
 import { getPercentile } from './math/percentile.js';
 import { SCENARIO_CONFIG } from '../utils/monteCarloScenario.js';
@@ -13,7 +13,8 @@ import { sampleTruncatedNormal, truncatedNormalFromUniform, truncatedNormalMean,
 // ✅ LOTE-04 FIX: Z_95 e MIN_SD_FLOOR removidos — não eram usados aqui
 // (Z_95 vive em stats.js; MIN_SD_FLOOR vive em gaussian.js)
 import { kahanSum, kahanMean } from './math/kahan.js';
-import { weightedRegression, getSortedHistory, calculateSlopePerDay, calcularAssimetria } from './stats.js';
+import { weightedRegression, regressionDecay, regressionWeightReference, getSortedHistory, calculateSlopePerDay, calcularAssimetria } from './stats.js';
+import { historicalCutoffDistribution } from './math/historicalCutoffs.js';
 import { buildCovarianceMatrix, INTER_SUBJECT_CORRELATION } from './variance.js';
 import { getConfidenceMultiplier } from '../utils/adaptiveMath.js';
 // ✅ LOTE-04 FIX: re-export removido. Estes símbolos já são exportados por
@@ -26,6 +27,17 @@ const getSafeTime = (dateInput) => {
     return (parsed && !Number.isNaN(parsed.getTime())) ? parsed.getTime() : Date.now();
 };
 
+function datedScores(sorted, maxScore, minScore) {
+    return sorted.filter(h => safeDateParse(h?.date || h?.createdAt) && Number.isFinite(getSafeScore(h, maxScore, minScore)));
+}
+
+function hasObservedTimeSpan(datedHistory) {
+    if (datedHistory.length < 2) return false;
+    const first = datedHistory[0];
+    const last = datedHistory[datedHistory.length - 1];
+    return getSafeTime(first.date || first.createdAt) < getSafeTime(last.date || last.createdAt);
+}
+
 // -----------------------------
 // Volatilidade Robusta (MSSD + MAD Blended)
 // -----------------------------
@@ -34,17 +46,17 @@ const getSafeTime = (dateInput) => {
  * NEW: Simple non-linear detrending helper (log-time improvement curve).
  * Many students improve fast then plateau.
  */
-export function computeNonLinearTrend(history, maxScore = 100, lambdaOrOptions = 0.08, minScore = 0) {
+export function computeNonLinearTrend(history, maxScore = 100, lambdaOrOptions, minScore = 0) {
     const isOpts = lambdaOrOptions && typeof lambdaOrOptions === 'object';
-    const lambda = isOpts ? (Number.isFinite(Number(lambdaOrOptions.lambda)) ? Number(lambdaOrOptions.lambda) : 0.08) : (Number.isFinite(Number(lambdaOrOptions)) ? Number(lambdaOrOptions) : 0.08);
+    const lambda = regressionDecay(isOpts ? lambdaOrOptions.lambda : lambdaOrOptions);
     if (isOpts && Number.isFinite(Number(lambdaOrOptions.minScore))) minScore = Number(lambdaOrOptions.minScore);
     const safeMin = Number.isFinite(Number(minScore)) ? Number(minScore) : 0;
     const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > safeMin ? Number(maxScore) : safeMin + 100;
     const defaultMid = safeMin + 0.5 * (safeMax - safeMin);
-    const sorted = getSortedHistory(history);
+    const sorted = datedScores(getSortedHistory(history), safeMax, safeMin);
     if (sorted.length < 4) return { slope: 0, intercept: defaultMid, type: 'linear' };
 
-    const now = Date.now();
+    const now = regressionWeightReference(sorted, isOpts ? lambdaOrOptions.referenceDate : undefined);
     const t0 = getSafeTime(sorted[0].date || sorted[0].createdAt);
 
     // Fit simple model: y ~ a + b * log(1 + days)
@@ -80,7 +92,7 @@ function getDaysBetweenEntries(prevEntry, currEntry) {
     const d0 = safeDateParse(prevEntry?.date || prevEntry?.createdAt);
     const d1 = safeDateParse(currEntry?.date || currEntry?.createdAt);
     if (!d0 || !d1 || Number.isNaN(d0.getTime()) || Number.isNaN(d1.getTime())) {
-        return 7;
+        return 1; // Sem as duas datas, o EMA avança por observação.
     }
     return Math.max(1, (d1.getTime() - d0.getTime()) / 86400000);
 }
@@ -97,28 +109,23 @@ export function calculateRobustVolatility(history, maxScore = 100, minScore = 0,
         return 0.05 * range;
     }
 
-    const parsedLambda = Number(options.lambda);
-    const lambda = (options.lambda !== undefined && options.lambda !== null && options.lambda !== '' && typeof options.lambda !== 'boolean' && Number.isFinite(parsedLambda))
-        ? Math.max(0, Math.min(1, parsedLambda))
-        : 0.08;
-    const now = options.referenceDate ? getSafeTime(options.referenceDate) : Date.now();
-    const _scaleFactorFallback = (maxScore - minScore > 0 ? maxScore - minScore : maxScore) / 100;
-
-    const { slope, intercept } = weightedRegression(validSorted, lambda, maxScore, { ...options, minScore });
-    // CORREÇÃO: Defesa estrita contra null/undefined que disparam TypeError no getTime()
-    const d0 = safeDateParse(validSorted[0].date || validSorted[0].createdAt);
+    const lambda = regressionDecay(options.lambda);
+    const datedHistory = validSorted.filter(h => safeDateParse(h?.date || h?.createdAt));
+    const now = regressionWeightReference(datedHistory, options.referenceDate);
+    const { slope, intercept } = weightedRegression(datedHistory, lambda, maxScore, { ...options, minScore });
+    const d0 = safeDateParse(datedHistory[0]?.date || datedHistory[0]?.createdAt);
     const t0_vol = (d0 && !Number.isNaN(d0.getTime())) ? d0.getTime() : Date.now();
 
     // OTIMIZAÇÃO DE PERFORMANCE: Fusão de loops O(5N) para O(N)
     let sumWeights = 0, sumWeightsSq = 0, sumResidualsWeighted = 0, sumSw = 0;
 
-    const residualSamples = validSorted.map(h => {
+    const residualSamples = datedHistory.map(h => {
         const hDate = h.date || h.createdAt;
         const parsed = safeDateParse(hDate);
         if (!parsed || Number.isNaN(parsed.getTime())) return null;
         const x = (parsed.getTime() - t0_vol) / 86400000;
         const t = Math.max(0, (now - parsed.getTime()) / 86400000);
-        const w = Math.exp(-lambda * t);
+        const w = Math.max(1e-10, Math.exp(-lambda * t));
         const y = getSafeScore(h, maxScore, minScore);
         const val = y - (intercept + slope * x); // Resíduo (detrended)
 
@@ -156,9 +163,9 @@ export function calculateRobustVolatility(history, maxScore = 100, minScore = 0,
     const mad = weightedMedian(absDev);
     const robustVariance = Math.pow(1.4826 * mad, 2);
     let blendedVariance = (0.75 * mssdVariance) + (0.25 * robustVariance);
-    let effectiveSamplesCount = residualSamples.length > 0 ? validSorted.length : 0;
+    let effectiveSamplesCount = nEff;
 
-    if (residualSamples.length === 0 && validSorted.length >= 2) {
+    if (residualSamples.length < 2 && validSorted.length >= 2) {
         const rawScores = validSorted
             .map(h => getSafeScore(h, maxScore, minScore))
             .filter(Number.isFinite);
@@ -364,10 +371,11 @@ export function calculateAdaptiveSlope(history, maxScore = 100, options = {}) {
 export function logisticRegression(history, maxScore = 100, options = {}) {
     const minScore = Number.isFinite(Number(options?.minScore)) ? Number(options.minScore) : 0;
     const scoreRange = Math.max(1e-9, maxScore - minScore);
-    const sorted = getSortedHistory(history);
+    const sorted = datedScores(getSortedHistory(history), maxScore, minScore);
     if (sorted.length < 4) return { isLogistic: false };
 
-    const now = options.referenceDate ? getSafeTime(options.referenceDate) : Date.now();
+    const now = regressionWeightReference(sorted, options.referenceDate);
+    const lambda = regressionDecay(options.lambda);
     const historicalScores = sorted.map(h => getSafeScore(h, maxScore, minScore)).filter(Number.isFinite);
     if (historicalScores.length < 4) return { isLogistic: false };
 
@@ -381,12 +389,7 @@ export function logisticRegression(history, maxScore = 100, options = {}) {
     const peak2 = sortedScores[sortedScores.length - 2];
     const robustPeak = (peak1 * 0.6) + (peak2 * 0.4);
     const dynamicHeadroom = Math.min(scoreRange * 0.15, Math.max(currentVariance * 1.5, scoreRange * 0.05));
-    const recentRaw = validScores.slice(-4);
-    const recentAsObjects = recentRaw.map((s, idx) => ({
-        score: s,
-        date: getDateKey(new Date(now - (recentRaw.length - 1 - idx) * 7 * 86400000))
-    }));
-    const recentTrend = calculateSlopePerDay(recentAsObjects, maxScore, minScore);
+    const recentTrend = calculateSlopePerDay(sorted.slice(-4), maxScore, minScore);
     const recentSlope = calculateSlope(recentTrend, maxScore, { ...options, minScore });
     const slopeMultiplier = recentSlope > 0 ? Math.min(1, recentSlope / (scoreRange * 0.01)) : 0;
 
@@ -397,7 +400,7 @@ export function logisticRegression(history, maxScore = 100, options = {}) {
     sorted.forEach(h => {
         const hDate = h.date || h.createdAt;
         const t = Math.max(0, (now - getSafeTime(hDate)) / 86400000);
-        const w = Math.exp(-0.08 * t);
+        const w = Math.exp(-lambda * t);
         const x = (getSafeTime(hDate) - getSafeTime(sorted[0].date || sorted[0].createdAt)) / 86400000;
 
         let y = getSafeScore(h, maxScore, minScore);
@@ -470,13 +473,14 @@ export function projectScore(history, projectDays = 60, minScore = 0, maxScore =
     let projectedScore;
     const now = options.referenceDate ? getSafeTime(options.referenceDate) : Date.now();
 
-    const { slopeStdError } = sortedHistory.length >= 2 ? weightedRegression(sortedHistory, 0.08, maxScore, resolvedOptions) : { slopeStdError: 0 };
+    const { slopeStdError } = sortedHistory.length >= 2 ? weightedRegression(sortedHistory, options.lambda, maxScore, resolvedOptions) : { slopeStdError: 0 };
     let eventVolatility = calculateMSSD(sortedHistory, maxScore, effectiveMinScore);
 
     // Bug 2.3 Fix: Divergência Asintótica no Amortecimento
     let linearSlope = 0;
     if (!(logisticFit.isLogistic && logisticFit.k > 0)) {
-        let trend = calculateSlopePerDay(sortedHistory, maxScore, effectiveMinScore);
+        const datedHistory = datedScores(sortedHistory, maxScore, effectiveMinScore);
+        const trend = hasObservedTimeSpan(datedHistory) ? calculateSlopePerDay(datedHistory, maxScore, effectiveMinScore) : 0;
         linearSlope = calculateSlope(trend, maxScore, resolvedOptions);
     }
 
@@ -691,16 +695,17 @@ export function monteCarloSimulation(
     }
     const histScores = sortedHistory.map(h => getSafeScore(h, maxScore, minScore)).filter(Number.isFinite);
     const historicalMean = histScores.length > 0 ? kahanMean(histScores) : baselineScore;
-    const regressionResult = sortedHistory.length > 1
-        ? weightedRegression(sortedHistory, 0.08, maxScore, { ...options, minScore })
-        : { slope: 0, slopeStdError: 0.05 * scaleFactorFallback };
+    const datedHistory = datedScores(sortedHistory, maxScore, minScore);
+    const regressionResult = weightedRegression(datedHistory, options.lambda, maxScore, { ...options, minScore });
+    const effectiveN = regressionResult.effectiveN;
+    const hasTimeSpan = hasObservedTimeSpan(datedHistory);
 
     let effectiveDriftSlope = regressionResult.slope;
 
-    trendType = 'linear';
-    if (sortedHistory.length >= 4) {
+    trendType = hasTimeSpan ? 'linear' : 'insufficient_dates';
+    if (datedHistory.length >= 4) {
         try {
-            const nl = computeNonLinearTrend(sortedHistory, maxScore, 0.08, minScore);
+            const nl = computeNonLinearTrend(datedHistory, maxScore, options, minScore);
             if (nl && nl.logTimeFit && Math.abs(nl.slope) > 0) {
                 trendType = 'log_time_available';
                 // NOTE: Do not blend nl.slope directly (different units).
@@ -719,13 +724,15 @@ export function monteCarloSimulation(
     const driftUncertaintyCap = options.driftUncertaintyCap !== undefined ? options.driftUncertaintyCap : 0.4;
     let driftUncertainty = Math.min(rawDriftUncertainty, driftUncertaintyCap * scaleFactor) * (scenarioCfg.ciMult || 1);
 
-    if (sortedHistory.length < 10) {
-        const nFactor = (10 - sortedHistory.length) / 5;
+    if (effectiveN < 10) {
+        const nFactor = (10 - effectiveN) / 5;
         driftUncertainty *= (1 + 0.4 * nFactor);
     }
 
-    let volatility = forcedVolatility !== undefined
-        ? Math.max(0.001 * (maxScore - minScore > 0 ? maxScore - minScore : maxScore), forcedVolatility)
+    const hasForcedVolatility = forcedVolatility != null && typeof forcedVolatility !== 'boolean'
+        && String(forcedVolatility).trim() !== '' && Number.isFinite(Number(forcedVolatility));
+    let volatility = hasForcedVolatility
+        ? Math.max(0.001 * range, Number(forcedVolatility))
         : calculateRobustVolatility(sortedHistory, maxScore, minScore, options);
 
     // Bug 2.2 Fix: Double Jeopardy (Evita dupla penalização se o overflowRatio já trucidou a média)
@@ -747,28 +754,21 @@ export function monteCarloSimulation(
     // ✅ FIX: thetaOU agora escala com a confiança da amostra.
     // Poucos dados → reversão mais forte (conservador).
     // Muitos dados → reversão mais fraca (confia na tendência).
-    const sampleConfidence = Math.min(1, sortedHistory.length / 15);
+    const sampleConfidence = Math.min(1, effectiveN / 15);
     const thetaOU = Math.min(
         0.15,
         (0.02 + 0.06 * (1 - sampleConfidence)) + 0.002 * Math.min(40, normalizedVolOU)
     );
 
-    let residuals = sortedHistory.length > 1 ? sortedHistory.map((h, i) => {
-        if (i === 0) return 0;
-        const prev = getSafeScore(sortedHistory[i - 1], maxScore, minScore);
+    const validResiduals = datedHistory.slice(1).map((h, i) => {
+        const prior = datedHistory[i];
+        const prev = getSafeScore(prior, maxScore, minScore);
         const actualChange = getSafeScore(h, maxScore, minScore) - prev;
-        const d1 = safeDateParse(h.date || h.createdAt);
-        const d0 = safeDateParse(sortedHistory[i - 1].date || sortedHistory[i - 1].createdAt);
-        const t1 = d1 && !Number.isNaN(d1.getTime()) ? d1.getTime() : Date.now();
-        const t0 = d0 && !Number.isNaN(d0.getTime()) ? d0.getTime() : t1;
-        const deltaT = (t1 - t0) / (1000 * 60 * 60 * 24);
-        const safeDeltaT = Number.isFinite(deltaT) ? deltaT : 0.1;
-        const rawDays = Math.max(0.1, safeDeltaT);
+        const rawDays = (getSafeTime(h.date || h.createdAt) - getSafeTime(prior.date || prior.createdAt)) / 86400000;
+        if (rawDays <= 0) return NaN;
         const detrendedChange = actualChange - (drift * rawDays);
         return detrendedChange / Math.sqrt(rawDays);
-    }) : [0];
-
-    const validResiduals = (residuals.length > 1 ? residuals.slice(1) : residuals).filter(Number.isFinite);
+    }).filter(Number.isFinite);
     let centeredResiduals;
     if (validResiduals.length > 1) {
         const residualMean = kahanSum(validResiduals) / Math.max(1, validResiduals.length);
@@ -781,12 +781,14 @@ export function monteCarloSimulation(
     const resMedian = getPercentile(sortedResiduals, 0.5);
     const absDevs = centeredResiduals.map(r => Math.abs(r - resMedian)).sort((a, b) => a - b);
     const resMad = getPercentile(absDevs, 0.5) || (1.0 * scaleFactor);
-    const safeResiduals = centeredResiduals.filter(r => Math.abs(r - resMedian) < 4 * resMad);
-
-    const empMean = kahanSum(safeResiduals) / Math.max(1, safeResiduals.length);
-    const empDevs = safeResiduals.map(r => Math.pow(r - empMean, 2));
-    const empResidualSD = Math.sqrt(kahanSum(empDevs) / Math.max(1, safeResiduals.length));
-    const standardizer = empResidualSD > 0 ? empResidualSD : 1;
+    const trimmedResiduals = centeredResiduals.filter(r => Math.abs(r - resMedian) < 4 * resMad);
+    const empMean = kahanSum(trimmedResiduals) / Math.max(1, trimmedResiduals.length);
+    // O bootstrap sorteia cada um dos n valores com probabilidade 1/n.
+    const empVariance = kahanSum(trimmedResiduals.map(r => (r - empMean) ** 2)) / Math.max(1, trimmedResiduals.length);
+    const empResidualSD = Math.sqrt(empVariance);
+    const safeResiduals = empResidualSD > 1e-10
+        ? trimmedResiduals.map(r => (r - empMean) / empResidualSD)
+        : [];
 
     const results = new Float64Array(safeSimulations);
     const lastEntry = sortedHistory[sortedHistory.length - 1];
@@ -799,22 +801,17 @@ export function monteCarloSimulation(
         : hashSeed(seedStr);
     const rng = mulberry32(Math.abs(seedValue >>> 0));
 
-    // Calibra a difusão diária do estado latente Ornstein-Uhlenbeck pela variância estacionária:
-    // Var_inf(X_latente) = sigma_day² / (2*theta - theta²) = volatility² => sigma_day = volatility * sqrt(2*theta - theta²).
-    // Somado ao ruído observacional do dia da prova (SD = volatility), garante SD(T) estritamente monotônico
-    // de 1.0×vol (T=0) até √2×vol (T→∞), invariante à frequência de simulados (medianGap).
-    const ouStationaryScale = Math.sqrt(Math.max(0.02, 2 * thetaOU - thetaOU * thetaOU));
-    const dailyVolatility = Math.max(
-        0.001 * (maxScore - minScore > 0 ? maxScore - minScore : maxScore),
-        volatility * ouStationaryScale
-    );
+    // Sem medidas repetidas no mesmo dia, usamos partes iguais da variância observada
+    // para o nível latente estacionário e o ruído independente da prova.
+    const componentSD = volatility / Math.SQRT2;
+    const dailyVolatility = componentSD * Math.sqrt(thetaOU * (2 - thetaOU));
 
     // [BUG-1 FIX] Usar o damping adaptativo em vez do hardcode de 45.
     // Com poucos dados/alta vol, dampingBase ≈ 30 (amortece rápido).
     // Com muitos dados/tendência clara, dampingBase ≈ 60 (preserva mais).
     // Movido para fora do loop: inputs invariantes por simulação.
     const dampingBase = computeAdaptiveDampingBase({
-        sampleSize: sortedHistory.length,
+        sampleSize: effectiveN,
         drift,
         driftUncertainty,
         scaleFactor,
@@ -827,7 +824,7 @@ export function monteCarloSimulation(
     // BUG-AUDIT-02 FIX: omega calculado com a variância incondicional de equilíbrio (σ²_∞),
     // σ²_∞ = ω / (1 - α - β), logo ω = (1 - α - β) × σ²_∞
     // CORREÇÃO: Prevenir o GARCH Zero-Variance Trap
-    const unconditionalVar = Math.max(1e-6, Math.pow(dailyVolatility, 2));
+    const unconditionalVar = dailyVolatility ** 2;
     const omega = (1 - alphaG - betaG) * unconditionalVar;
     // ✅ LOTE-01 FIX (A7): clamp de sanidade do GARCH proporcional ao RANGE real,
     // não ao teto absoluto (consistente com as correções LOTE-03 do arquivo).
@@ -890,31 +887,16 @@ export function monteCarloSimulation(
 
     for (let i = 0; i < safeSimulations; i++) {
         // CORREÇÃO: O truncamento normal tem de respeitar o driftLimit dinâmico e não hardcodes de 1%.
-        const sampledDrift = sampleTruncatedNormal(
+        const sampledDrift = hasTimeSpan ? sampleTruncatedNormal(
             drift,
             driftUncertainty,
             -driftLimit,
             driftLimit,
             rng
-        );
-        let currentSimScore = baselineScore;
+        ) : 0;
+        let currentSimScore = baselineScore + generateGaussian(rng) * componentSD;
         let currentVolSq = unconditionalVar;
         let accumulatedDrift = 0;
-
-        if (simulationDays <= 0) {
-            // Simular hoje (dia da prova): incerteza observacional sem drift futuro
-            const obsVol = Math.max(dailyVolatility, volatility);
-            let todayShock = 0;
-            if (safeResiduals.length > 5 && rng() > 0.25) {
-                const rawEmpirical = safeResiduals[Math.floor(rng() * safeResiduals.length)];
-                todayShock = (rawEmpirical / standardizer) * obsVol;
-            } else {
-                todayShock = generateGaussian(rng) * obsVol;
-            }
-            const todayLimit = obsVol * 3;
-            const clampedTodayShock = Math.max(-todayLimit, Math.min(todayLimit, todayShock));
-            currentSimScore = Math.max(minScore, Math.min(maxScore, baselineScore + clampedTodayShock));
-        }
 
         for (let d = 1; d <= simulationDays; d++) {
             // [RIGOR-FIX] Drift Damping Adaptativo: O impacto da tendência diminui com o tempo (Log-decay)
@@ -923,12 +905,9 @@ export function monteCarloSimulation(
             const driftEffect = sampledDrift * driftDamping;
 
             // Reversão de Ornstein-Uhlenbeck em relação à trajetória estrutural esperada antes do passo diário
-            const prevTarget = Math.max(minScore, Math.min(maxScore, baselineScore + accumulatedDrift));
-            let meanReversion = Math.max(0.005, thetaOU) * (prevTarget - currentSimScore);
-            const adaptiveVol = Math.sqrt(Math.max(1e-6, currentVolSq));
-            // Prevent extreme reversion pulls that cause artificial boundary piling in long simulations
-            const maxReversionPull = adaptiveVol * 3;
-            meanReversion = Math.max(-maxReversionPull, Math.min(maxReversionPull, meanReversion));
+            const prevTarget = baselineScore + accumulatedDrift;
+            const meanReversion = thetaOU * (prevTarget - currentSimScore);
+            const adaptiveVol = Math.sqrt(currentVolSq);
 
             // Atualiza a trajetória esperada acumulada com o drift do dia
             accumulatedDrift += driftEffect;
@@ -942,7 +921,7 @@ export function monteCarloSimulation(
                 // 90% Bootstrap (Histórico Empírico) / 10% Gaussiano Assimétrico (Black Swan)
                 if (rng() > 0.10) {
                     const rawEmpirical = safeResiduals[Math.floor(rng() * safeResiduals.length)];
-                    shock = (rawEmpirical / standardizer) * adaptiveVol;
+                    shock = rawEmpirical * adaptiveVol;
                 } else {
                     // PATCH: Cornish-Fisher monotônico com variância unitária preservada
                     const z = generateGaussian(rng);
@@ -953,7 +932,7 @@ export function monteCarloSimulation(
                 }
             } else if (safeResiduals.length > 5 && rng() > 0.3) {
                 const rawEmpirical = safeResiduals[Math.floor(rng() * safeResiduals.length)];
-                shock = (rawEmpirical / standardizer) * adaptiveVol;
+                shock = rawEmpirical * adaptiveVol;
             } else {
                 shock = generateGaussian(rng) * adaptiveVol;
             }
@@ -969,32 +948,15 @@ export function monteCarloSimulation(
             // Clamp de sanidade para evitar divergência explosiva em projeções longas
             currentVolSq = Math.min(currentVolSq, maxVolSqClamp); // ✅ LOTE-01 FIX (A7)
 
-            currentSimScore += driftEffect + meanReversion + clampedShock; // consistente com GARCH
-
-            // Simple clamp to bounds (mean reversion + historical target should keep trajectories reasonable).
-            // Removed complex RBM reflection which was causing boundary piling bias in declining series (scores clustering at minScore, skewing means low).
-            // Fallback de segurança estrito (Clamp final diário)
-            currentSimScore = Number.isNaN(currentSimScore) ? minScore : Math.max(minScore, Math.min(maxScore, currentSimScore));
+            currentSimScore += driftEffect + meanReversion + clampedShock;
         }
 
-        if (simulationDays > 0) {
-            // Ruído observacional do dia da prova (Y_T = X_T + ε_exam): evita queda artificial de variância em T=1
-            const examObsVol = Math.max(dailyVolatility, volatility);
-            let examDayShock = 0;
-            if (safeResiduals.length > 5 && rng() > 0.25) {
-                const rawEmp = safeResiduals[Math.floor(rng() * safeResiduals.length)];
-                examDayShock = (rawEmp / standardizer) * examObsVol;
-            } else {
-                examDayShock = generateGaussian(rng) * examObsVol;
-            }
-            const examShockLim = examObsVol * 3;
-            const clampedExamShock = Math.max(-examShockLim, Math.min(examShockLim, examDayShock));
-            currentSimScore = Math.max(minScore, Math.min(maxScore, currentSimScore + clampedExamShock));
-        }
-
-        // Aplica os limites físicos da prova APENAS no resultado assintótico final
-        // Preservação de sinal estrito: O backend mantém o valor bruto. 
-        // O clamping ocorre apenas na camada de UI (MonteCarloGauge.jsx).
+        // Os limites físicos se aplicam à nota da prova, inclusive quando simulada hoje.
+        const examNoise = safeResiduals.length > 5 && rng() > 0.25
+            ? safeResiduals[Math.floor(rng() * safeResiduals.length)]
+            : generateGaussian(rng);
+        const examScore = currentSimScore + Math.max(-3, Math.min(3, examNoise)) * componentSD;
+        currentSimScore = Math.max(minScore, Math.min(maxScore, examScore));
         results[i] = currentSimScore;
 
         let passedMins = true;
@@ -1016,7 +978,7 @@ export function monteCarloSimulation(
                     const effSd = Math.max(1e-6, safeSubSd * Math.max(0.80, s.immunityFactor || 1.0));
                     const sMeanProjected = Math.max(sMin, Math.min(sMax, Number(s.mean) + trajShiftRatio * (sMax - sMin)));
                     const sMu = solveTruncatedMuProjection(sMeanProjected, effSd, sMin, sMax);
-                    const u = 1 - normalCDF_complement(zCorrStatic[j]);
+                    const u = normalCDF_complement(-zCorrStatic[j]);
                     sampledProjSubj[j] = truncatedNormalFromUniform(sMu, effSd, sMin, sMax, u);
                 }
             } else {
@@ -1077,8 +1039,7 @@ export function monteCarloSimulation(
             .filter(n => Number.isFinite(n) && n >= minScore && n <= maxScore)
         : [];
     const hasHistCutoffs = rawCutoffs.length > 0;
-    const cutoffsMean = hasHistCutoffs ? kahanSum(rawCutoffs) / rawCutoffs.length : targetScore;
-    const cutoffsSD = hasHistCutoffs ? (rawCutoffs.length > 1 ? Math.sqrt(Math.max(1e-6, kahanSum(rawCutoffs.map(v => Math.pow(v - cutoffsMean, 2))) / (rawCutoffs.length - 1))) : Math.max(1e-6, (maxScore - minScore) * 0.025, Math.abs(cutoffsMean) * 0.05)) : 0;
+    const { mean: cutoffsMean, sd: cutoffsSD } = historicalCutoffDistribution(rawCutoffs, targetScore, minScore, maxScore);
     const cutoffsMuProj = hasHistCutoffs ? solveTruncatedMuProjection(cutoffsMean, cutoffsSD, minScore, maxScore) : targetScore;
     let successes = 0;
     let failedGlobalOnly = 0;
@@ -1115,7 +1076,7 @@ export function monteCarloSimulation(
         : 0.05 * ((maxScore - minScore > 0) ? (maxScore - minScore) : maxScore);
     const empiricalProb = (successes / safeSimulations) * 100;
 
-    // FIX BUG 4: Simulações O-U com choques difusos e Clamping diário não formam 
+    // Simulações O-U com choques empíricos e limites na nota final não formam
     // uma Distribuição Normal Truncada perfeita no limite estacionário.
     // Usar a CDF analítica aqui causa divergência drástica e invalida as previsões.
     // Para modelos difusos complexos, a probabilidade empírica convergida é a única fonte da verdade.
@@ -1158,7 +1119,7 @@ export function monteCarloSimulation(
         currentMean: baselineScore,
         drift: (drift * 30),
         volatility,
-        confidence: sortedHistory.length < 5 ? 'low' : sortedHistory.length < 15 ? 'medium' : 'high',
+        confidence: effectiveN < 5 ? 'low' : effectiveN < 15 ? 'medium' : 'high',
         // NEW: non-linear trend availability
         trendType: typeof trendType !== 'undefined' ? trendType : 'linear',
         riskDecomposition: {
@@ -1189,7 +1150,7 @@ export function monteCarloSimulation(
             conformalCoverage: 0.95,
             simulationCount: safeSimulations,
             historicalMean: historicalMean || null,
-            effectiveN: Math.max(1, sortedHistory.length)
+            effectiveN
         }
     };
 }

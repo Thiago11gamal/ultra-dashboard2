@@ -513,9 +513,9 @@ describe('18 Evolution Charts Deep Audit — 2026 Regression Suite', () => {
   it('#17 TRI & Chute & #18 Metacognição/Fadiga: accent-normalized confidence, targetTheta curve, and moderate fatigue tier', () => {
     const irt = estimateIRTAbility(
       [
-        { score: 90, difficulty: 'facil', date: '2026-06-01' },
-        { score: 85, difficulty: 'medio', date: '2026-06-05' },
-        { score: 75, difficulty: 'dificil', date: '2026-06-10' },
+        { score: 90, total: 20, difficulty: 'facil', date: '2026-06-01' },
+        { score: 85, total: 20, difficulty: 'medio', date: '2026-06-05' },
+        { score: 75, total: 20, difficulty: 'dificil', date: '2026-06-10' },
       ],
       { minScore: 0, maxScore: 100, targetTheta: 2.5 }
     );

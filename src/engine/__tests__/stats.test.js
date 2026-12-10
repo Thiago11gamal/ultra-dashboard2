@@ -4,6 +4,14 @@ import { computeBayesianLevel, calculateSlopePerDay, calculateTrend } from '../s
 const day = (i) => new Date(2026, 0, 1 + i).toISOString().slice(0, 10);
 
 describe('computeBayesianLevel', () => {
+  it('centra o intervalo preditivo bruto na média posterior publicada', () => {
+    const history = [{ date: '2026-07-01', total: 20, correct: 17 }];
+    const r = computeBayesianLevel(history, 1, 1, 100, { referenceDate: '2026-07-01' });
+    expect(r.mean).toBeGreaterThan(60);
+    expect((r.unclampedLow + r.unclampedHigh) / 2).toBeCloseTo(r.mean, 10);
+    expect(r.ciHigh).toBeLessThanOrEqual(100);
+  });
+
   it('não produz NaN com histórico vazio', () => {
     const r = computeBayesianLevel([], 1, 1, 100, {});
     expect(Number.isFinite(r.mean)).toBe(true);

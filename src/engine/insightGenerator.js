@@ -1250,7 +1250,7 @@ export function generateEvolutionInsights({
         if (!irt.hasData) {
             return {
                 type: 'info', icon: "🧬", title: "Psicometria TRI & Estratégia de Chute",
-                text: "Aguardando simulados para calibrar sua habilidade θ.",
+                text: "Aguardando simulados com contagem de questões para estimar sua habilidade θ.",
                 details: "A TRI mede sua proficiência descontando se a prova foi fácil ou difícil.",
                 advice: "Configure sua banca (" + examBoard + ") e marque sua confiança no Simulado IA."
             };

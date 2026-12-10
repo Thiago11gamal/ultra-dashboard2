@@ -503,6 +503,10 @@ export function runCoachStrategyBacktest(config = {}) {
       const splitMaxScore = split.maxScore ?? maxScore;
       const splitMinScore = split.minScore ?? minScore;
       const splitTargetScore = split.targetScore ?? targetScore;
+      const futureEndMs = safeArray(split.future).reduce((latest, entry) => {
+        const time = toTime(entry?.date ?? entry?.createdAt);
+        return Number.isFinite(time) ? Math.max(latest, time) : latest;
+      }, -Infinity);
 
       strategies.forEach((strategy) => {
         if (clearCaches) {
@@ -568,16 +572,9 @@ export function runCoachStrategyBacktest(config = {}) {
 
           // Alinha o horizonte de simulação (daysToExam) ao intervalo real coberto por split.future
           let splitHorizonDays = Math.max(7, (split.horizon || 1) * 7);
-          if (Number.isFinite(cutoffMs) && Array.isArray(split.future) && split.future.length > 0) {
-            const futureTimes = split.future
-              .map((s) => toTime(s?.date ?? s?.createdAt))
-              .filter((t) => Number.isFinite(t) && t >= cutoffMs);
-            if (futureTimes.length > 0) {
-              const spanDays = (Math.max(...futureTimes) - cutoffMs) / 86400000;
-              if (Number.isFinite(spanDays) && spanDays > 0) {
-                splitHorizonDays = Math.max(1, Math.min(365, Math.round(spanDays)));
-              }
-            }
+          const spanDays = (futureEndMs - cutoffMs) / 86400000;
+          if (Number.isFinite(spanDays) && spanDays > 0) {
+            splitHorizonDays = Math.max(1, Math.min(365, Math.round(spanDays)));
           }
 
           const isolateSimArrayBefore = (arr) => {
@@ -746,9 +743,6 @@ export function runCoachStrategyBacktest(config = {}) {
             : null;
           const lastTrainScore = lastTrainEntry
             ? getSafeScore(lastTrainEntry, splitMaxScore, splitMinScore)
-            : NaN;
-          const futureEndMs = Array.isArray(split.future) && split.future.length > 0
-            ? Math.max(...split.future.map((f) => toTime(f?.date ?? f?.createdAt)).filter(Number.isFinite))
             : NaN;
           const coachCompletedTasks = [
             ...safeArray(config.coachPlan),

@@ -64,7 +64,7 @@ export function analyzeProgressState(scores, config = {}) {
   const parsedDatesMs = safeScores
     .map(d => (d && typeof d === 'object' ? toDateMs(d.date) : NaN))
     .filter(Number.isFinite);
-  const anchorTime = parsedDatesMs.length > 0 ? Math.min(...parsedDatesMs) : Date.now();
+  const anchorTime = parsedDatesMs.length > 0 ? parsedDatesMs.reduce((earliest, ms) => Math.min(earliest, ms)) : Date.now();
   const sortedScores = safeScores
     .filter(d => d != null)
     .map((d, index) => {

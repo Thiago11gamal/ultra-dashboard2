@@ -251,7 +251,7 @@ export function rankDecisionCandidates(candidates = [], options = {}) {
   const candidateWeights = safeCandidates
     .map((c) => Number(c?.weight))
     .filter((w) => Number.isFinite(w) && w > 0);
-  const inferredMaxWeight = candidateWeights.length > 0 ? Math.max(...candidateWeights) : 10;
+  const inferredMaxWeight = candidateWeights.length > 0 ? candidateWeights.reduce((max, weight) => Math.max(max, weight)) : 10;
   const resolvedDecisionOptions = options.maxWeight !== undefined
     ? options
     : { ...options, maxWeight: inferredMaxWeight };

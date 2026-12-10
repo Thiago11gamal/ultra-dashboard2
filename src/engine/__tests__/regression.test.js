@@ -11,12 +11,13 @@
 //
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { getSafeScore } from '../../utils/scoreHelper.js';
 import { computeBayesianLevel, standardDeviation } from '../stats.js';
 import { calculateVolatility, calculateSlope, monteCarloSimulation, computeAdaptiveDampingBase } from '../projection.js';
 import { simulateNormalDistribution } from '../monteCarlo.js';
 import { normalCDF_complement, sampleTruncatedNormal } from '../math/gaussian.js';
+import * as gaussian from '../math/gaussian.js';
 import { mulberry32 } from '../random.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -379,15 +380,28 @@ describe('BUG-C2 guard: MC_SIMULATIONS deve ser 800 no coach', () => {
 // NOVO: Verificação de Integridade Matemática — Rodada 9
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('NOVO: Processo Estocástico AR(1) — Persistência de Choque', () => {
-    it('deve apresentar decaimento AR(1) correto (persistência > ruído puro)', () => {
-        const history = makeHistory([70, 70, 70, 70, 70]);
-        // Simulamos 30 dias. Em RW puro, SD ≈ Vol * sqrt(30/7) ≈ Vol * 2.
-        // Com AR(1) (phi=0.5), SD aumenta significativamente.
-        const result = monteCarloSimulation(history, 80, 30, 1000);
-        
-        expect(result.sd).toBeGreaterThan(result.volatility * 1.2); 
-        expect(Number.isFinite(result.sd)).toBe(true);
+describe('Processo AR(1) — persistência de um choque no nível latente', () => {
+    it('a diferença entre trajetórias com o mesmo ruído decai geometricamente', () => {
+        const options = { seed: 191, forcedBaseline: 50, forcedVolatility: 4 };
+        const draw = vi.spyOn(gaussian, 'generateGaussian');
+        function finalScore(days, initialShock) {
+            // O primeiro sorteio inicializa o nível latente. A semente mantém iguais os choques seguintes.
+            draw.mockReturnValueOnce(initialShock);
+            return monteCarloSimulation([{ score: 50 }], 50, days, 1, options).mean;
+        }
+        const difference = days => finalScore(days, 1) - finalScore(days, -1);
+        try {
+            const initial = difference(0);
+            expect(initial).toBeCloseTo(2 * options.forcedVolatility / Math.SQRT2, 8);
+            const persistence = difference(1) / initial;
+            expect(persistence).toBeGreaterThan(0);
+            expect(persistence).toBeLessThan(1);
+            for (const days of [7, 30]) {
+                expect(difference(days)).toBeCloseTo(initial * persistence ** days, 8);
+            }
+        } finally {
+            draw.mockRestore();
+        }
     });
 });
 

@@ -88,7 +88,7 @@ export const CorrelationRegimeChart = React.memo(function CorrelationRegimeChart
     const span = Math.max(1e-6, (Number(maxScore) || 100) - (Number(minScore) || 0));
     const minFloor = Math.max(0.2, span * 0.02);
     if (!regimes.length) return span >= 20 ? 5 : Number((minFloor * 2).toFixed(1));
-    const maxAbs = Math.max(minFloor, ...regimes.map((r) => Math.abs(Number(r.velocity) || 0)));
+    const maxAbs = regimes.reduce((max, r) => Math.max(max, Math.abs(Number(r.velocity) || 0)), minFloor);
     const raw = maxAbs * 1.35;
     return raw >= 5 ? Math.ceil(raw) : Number(raw.toFixed(1));
   }, [regimes, maxScore, minScore]);

@@ -1,19 +1,13 @@
-# React + Vite
+# Método Arraia
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Painel de estudos para concursos. Registra simulados, acompanha a evolução por disciplina e projeta a distribuição de notas e a chance de atingir o corte da prova.
 
-Currently, two official plugins are available:
+## Desenvolvimento local
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Com Node.js 22, execute `npm ci` e `npm run dev`. Para trabalhar com dados locais, defina `VITE_LOCAL_MODE=true` em `.env.local`.
 
-## React Compiler
+Use `npm run test:run` para rodar a suíte completa, `npm run test:math` para os testes do motor e `npm run build` para gerar a versão de produção em `dist/`.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
 ## Configuração de Nuvem e Pagamentos
 
 O projeto está configurado para conectar em produção aos serviços na nuvem:
@@ -25,5 +19,8 @@ Para rodar em modo produção/nuvem, certifique-se de que o arquivo `.env` conte
 VITE_LOCAL_MODE=false
 ```
 
----
-**Status de Produção:** Conectado à Nuvem (`VITE_LOCAL_MODE=false`) - Sincronizado em 2026-07-30.  
+## Geração de questões na Vercel
+
+Configure as variáveis do servidor indicadas em `.env.example`. A cota de geração é compartilhada entre instâncias via Redis REST. A integração aceita `KV_REST_API_URL` e `KV_REST_API_TOKEN` ou `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN`. Se o contador estiver indisponível, a API retorna HTTP 503 antes de solicitar questões ao Gemini.
+
+O painel usa o endpoint de IA da própria origem por padrão. Para hospedar essa API em outro domínio, inclua a origem do servidor em `connect-src` no `vercel.json`. Se usar domínio de autenticação Firebase personalizado, inclua-o em `frame-src`.

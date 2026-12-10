@@ -361,7 +361,14 @@ export const IRTPsychometricChart = React.memo(function IRTPsychometricChart({
 
         {irt.hasData && (
           <p className="text-[11px] text-slate-400">
+            Você respondeu {irt.totalItems} questões. O peso efetivo na estimativa de θ equivale a {irt.effectiveItems} questões.
+            {' '}
             Como ler θ (escala −3 a +3): &lt; −0.4 Base inicial · −0.4 a +0.4 Intermediário · +0.4 a +1.2 Competitivo · &gt; +1.2 Alto domínio. A faixa verde (65%–78%) marca sua zona ideal de treino.
+          </p>
+        )}
+        {irt.scoreOnlyEntries > 0 && (
+          <p className="text-[11px] text-slate-400">
+            Registros com nota e sem contagem de questões ficaram fora da estimativa ({irt.scoreOnlyEntries}).
           </p>
         )}
 
@@ -374,7 +381,7 @@ export const IRTPsychometricChart = React.memo(function IRTPsychometricChart({
 
         {!irt.hasData ? (
           <p className="text-xs text-slate-500 py-6 text-center">
-            Cadastre simulados para estimar sua habilidade latente θ e a curva característica por dificuldade.
+            Informe o número de questões e os acertos nos simulados para estimar sua habilidade latente θ.
           </p>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -515,22 +522,32 @@ export const IRTPsychometricChart = React.memo(function IRTPsychometricChart({
                   <span className="font-sans font-bold text-slate-200">{lv.label} <span className="text-slate-400">(n={lv.total})</span></span>
                   <div className="flex items-center gap-3">
                     <span className="text-sky-300">{lv.accuracyPct != null ? `${lv.accuracyPct}%` : '—'}</span>
-                    <span className={`px-2 py-0.5 rounded-lg font-bold ${lv.shouldAnswer ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}`}>
-                      {lv.shouldAnswer ? 'Marcar' : 'Deixar em branco'}
-                    </span>
+                    {lv.shouldAnswer === null ? (
+                      <span className="text-slate-400">Sem indicação</span>
+                    ) : (
+                      <span className={`px-2 py-0.5 rounded-lg font-bold ${lv.shouldAnswer ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}`}>
+                        {lv.shouldAnswer ? 'Marcar' : 'Deixar em branco'}
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
+              {guessing.penaltyPerWrong > 0 && (
+                <p className="text-[11px] text-slate-400">
+                  A indicação exige ao menos 10 respostas no nível e um intervalo de 95% para o acerto inteiramente acima ou abaixo do ponto de equilíbrio.
+                </p>
+              )}
             </div>
             <div className="space-y-2">
-              {guessing.strategies.map((st, idx) => (
+              <p className="text-[11px] text-slate-400">Saldo no histórico por estratégia</p>
+              {guessing.strategies.map((st) => (
                 <div
                   key={st.id}
-                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${idx === 0 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200' : 'border-white/[0.08] bg-slate-900/55 text-slate-300'
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${st.id === guessing.bestStrategy?.id ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200' : 'border-white/[0.08] bg-slate-900/55 text-slate-300'
                     }`}
                 >
                   <span className="font-bold inline-flex items-center gap-1.5">
-                    {idx === 0 && <Star size={12} className="text-emerald-300 fill-emerald-300 shrink-0" />}
+                    {st.id === guessing.bestStrategy?.id && <Star size={12} aria-label="Estratégia recomendada" className="text-emerald-300 fill-emerald-300 shrink-0" />}
                     <span>{st.label}</span>
                   </span>
                   <span className="font-mono font-black tabular-nums">{st.netPoints >= 0 ? '+' : ''}{st.netPoints} pts líq.</span>

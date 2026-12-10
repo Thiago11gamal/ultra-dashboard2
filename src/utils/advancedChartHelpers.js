@@ -1358,8 +1358,8 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
   }
   const cutoffBand = historicalCutoffs.length > 0
     ? {
-      min: Math.min(...historicalCutoffs),
-      max: Math.max(...historicalCutoffs),
+      min: historicalCutoffs.reduce((min, score) => Math.min(min, score)),
+      max: historicalCutoffs.reduce((max, score) => Math.max(max, score)),
       avg: Number((historicalCutoffs.reduce((a, b) => a + b, 0) / historicalCutoffs.length).toFixed(1)),
       count: historicalCutoffs.length,
     }

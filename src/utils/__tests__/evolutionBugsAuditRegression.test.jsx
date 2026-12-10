@@ -581,10 +581,31 @@ describe('Evolution Menu Full Bug Audit Regression Suite', () => {
     expect(container.textContent).not.toContain('48pts');
   });
 
-  it('Bug #19: estimateIRTAbility routes syntheticVolume entries to weight-10 score branch instead of counting 20 real items', () => {
-    const res = estimateIRTAbility([
+  it('excludes score-only and synthetic volumes from IRT while preserving counted topic evidence', () => {
+    const scores = [
       { score: 80, total: 20, correct: 16, syntheticVolume: true, difficulty: 'medio' },
-    ], { minScore: 0, maxScore: 100 });
-    expect(res.totalItems).toBe(10);
+      { score: 90, difficulty: 'dificil' },
+    ];
+    expect(estimateIRTAbility(scores)).toMatchObject({ hasData: false, scoreOnlyEntries: 2, totalItems: 0, effectiveItems: 0 });
+    const counted = { topics: [{ total: 15, correct: 3 }, { total: 20, correct: 17, syntheticVolume: true }] };
+    const mixed = estimateIRTAbility([...scores, counted]);
+    expect(mixed).toMatchObject({ hasData: true, totalItems: 15, effectiveItems: 15, scoreOnlyEntries: 2 });
+    expect(mixed.theta).toBe(estimateIRTAbility([{ total: 15, correct: 3 }]).theta);
+  });
+
+  it('handles incomplete imported topics and counts omissions only once when the header repeats them', () => {
+    const topics = {
+      empty: null,
+      incomplete: { questoes: 10 },
+      totals: { questoes: 10, acertos: 5, blanks: 3 },
+      percentage: { total: 10, isPercentage: true, score: 50, blanks: 2 },
+      allBlank: { total: 2, blanks: 2 },
+      percentageOnly: { score: 85 },
+    };
+    for (const entry of [{ topics }, { topics: Object.values(topics), blanks: 7 }]) {
+      const result = estimateIRTAbility([entry], { minScore: 400, maxScore: 1000 });
+      expect(result.totalItems).toBe(15);
+      expect(result.tierBreakdown.find(t => t.key === 'medio')).toMatchObject({ correct: 10, observedPct: 66.7 });
+    }
   });
 });

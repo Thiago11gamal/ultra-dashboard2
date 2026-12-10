@@ -19,8 +19,8 @@ export function bootstrapPromotionGate(pairedDeltas, {
   }
   const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
   const observed = mean(d);
-  const maxVal = Math.max(...d);
-  const minVal = Math.min(...d);
+  const maxVal = d.reduce((max, value) => Math.max(max, value));
+  const minVal = d.reduce((min, value) => Math.min(min, value));
   // Circular Block Bootstrap garante peso uniforme 1/n para todos os folds (E*[bootMean] === observed)
   const dofScale = Math.sqrt(n / Math.max(1, n - 1));
   const rawMeans = [];

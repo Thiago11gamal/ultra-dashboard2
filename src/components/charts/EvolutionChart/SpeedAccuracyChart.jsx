@@ -131,7 +131,7 @@ export const SpeedAccuracyChart = React.memo(function SpeedAccuracyChart({
 
   const maxX = useMemo(() => {
     if (!data.points.length) return 240;
-    const highest = Math.max(data.benchmarkSeconds * 1.4, ...data.points.map((p) => p.avgSeconds));
+    const highest = data.points.reduce((max, p) => Math.max(max, p.avgSeconds), data.benchmarkSeconds * 1.4);
     return Math.ceil((highest * 1.15) / 15) * 15;
   }, [data]);
 
