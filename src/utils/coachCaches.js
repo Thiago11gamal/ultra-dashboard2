@@ -31,6 +31,9 @@ export function cacheGet(cache, key) {
 }
 
 export function cacheSet(cache, maxSize, key, value) {
+  // Regravar uma chave existente não deve expulsar outra entrada.
+  if (cache.has(key)) cache.delete(key);
+
   if (cache.size >= maxSize) {
     const now = Date.now();
     // BUG: remover chaves durante iteração pode ser instável em alguns engines.

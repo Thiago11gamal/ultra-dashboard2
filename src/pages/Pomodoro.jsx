@@ -1278,7 +1278,7 @@ export default function Pomodoro() {
     const userStats = useMemo(() => {
         if (!contest || contest === EMPTY_OBJECT) {
             return {
-                pomodorosCompleted: countPomodorosToday(studyLogs, settings?.pomodoroWork, 0),
+                pomodorosCompleted: countPomodorosToday(studyLogs, settings?.pomodoroWork, 0, contest?.studySessions),
                 consecutiveMinutes: 0,
                 settings: null
             };
@@ -1324,7 +1324,7 @@ export default function Pomodoro() {
         }
 
         return {
-            pomodorosCompleted: countPomodorosToday(studyLogs, settings?.pomodoroWork, 0),
+            pomodorosCompleted: countPomodorosToday(studyLogs, settings?.pomodoroWork, 0, contest?.studySessions),
             consecutiveMinutes: consecutiveStudyMinutes,
             settings: settings,
             user: user

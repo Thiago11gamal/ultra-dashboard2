@@ -154,7 +154,7 @@ export default function ErrorNotebook({
     const chosenSubject = manualForm.subject || safeCategories[0]?.name || 'Geral';
     const matchedCat = safeCategories.find((c) => c && c.name === chosenSubject);
     onAddManualError({
-      categoryId: matchedCat?.id || null,
+      categoryId: matchedCat?.id ?? null,
       subject: chosenSubject,
       topic: manualForm.topic.trim() || 'Geral',
       statement: manualForm.statement.trim(),

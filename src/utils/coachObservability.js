@@ -87,7 +87,6 @@ export function extractObservabilitySeries(simulados = [], options = {}) {
   };
 
   const maxAllowedFutureMs = Date.now() + 24 * 60 * 60 * 1000;
-  const seenObsSigs = new Set();
   const isGenericOrMixedKey = (key, catId) => {
     const cid = catId != null ? String(catId).trim().toLowerCase() : '';
     if (cid === 'mixed' || cid === 'global' || cid === 'geral') return true;
@@ -121,6 +120,7 @@ export function extractObservabilitySeries(simulados = [], options = {}) {
         .trim()
         .toLowerCase(),
       time: toTime(simulado?.date ?? simulado?.createdAt),
+      updatedMs: toTime(simulado?.lastUpdated ?? simulado?.updatedAt ?? simulado?.createdAt ?? simulado?.date),
       score: resolveSimuladoScoreOnGlobalScale(simulado),
       _idx,
     }));
@@ -139,7 +139,7 @@ export function extractObservabilitySeries(simulados = [], options = {}) {
     }
   });
 
-  const sorted = preMapped
+  const candidates = preMapped
     .filter((entry) => {
       if (!Number.isFinite(entry.score)) return false;
       // Descarta datas corrompidas no futuro (> 24h) que ficariam presas no fim da série distorcendo o drift recente
@@ -150,21 +150,36 @@ export function extractObservabilitySeries(simulados = [], options = {}) {
         if (bId && coveredSpecificBatches.has(bId)) return false;
         if (dayBucket !== null && coveredSpecificDays.has(dayBucket)) return false;
       }
-      const rawId = entry.simulado?.id && !String(entry.simulado.id).startsWith('legacy-')
-        ? `id:${entry.simulado.id}`
-        : null;
-      const normSubjSig = isGenericOrMixedKey(entry.subjectKey, entry.simulado?.categoryId)
-        ? '__global__'
-        : entry.subjectKey;
-      const dsSig = dayBucket !== null
-        ? `ds:${normSubjSig}:${dayBucket}:${Math.round(entry.score * 10)}`
-        : null;
-      if (rawId && seenObsSigs.has(rawId)) return false;
-      if (dsSig && seenObsSigs.has(dsSig)) return false;
-      if (rawId) seenObsSigs.add(rawId);
-      if (dsSig) seenObsSigs.add(dsSig);
       return true;
     })
+    .sort((a, b) => {
+      const aUpdated = Number.isFinite(a.updatedMs) ? a.updatedMs : 0;
+      const bUpdated = Number.isFinite(b.updatedMs) ? b.updatedMs : 0;
+      if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+      return (a._idx || 0) - (b._idx || 0);
+    });
+
+  const seenRawIds = new Set();
+  const seenDayScores = new Set();
+  const deduped = candidates.filter((entry) => {
+    const rawId = entry.simulado?.id && !String(entry.simulado.id).startsWith('legacy-')
+      ? `id:${entry.simulado.id}`
+      : null;
+    const normSubjSig = isGenericOrMixedKey(entry.subjectKey, entry.simulado?.categoryId)
+      ? '__global__'
+      : entry.subjectKey;
+    const dayBucket = Number.isFinite(entry.time) ? Math.floor(entry.time / 86_400_000) : null;
+    const dsSig = dayBucket !== null
+      ? `ds:${normSubjSig}:${dayBucket}:${Math.round(entry.score * 10)}`
+      : null;
+    if (rawId && seenRawIds.has(rawId)) return false;
+    if (dsSig && seenDayScores.has(dsSig)) return false;
+    if (rawId) seenRawIds.add(rawId);
+    if (dsSig) seenDayScores.add(dsSig);
+    return true;
+  });
+
+  const sorted = deduped
     .sort((a, b) => {
       const aFinite = Number.isFinite(a.time);
       const bFinite = Number.isFinite(b.time);

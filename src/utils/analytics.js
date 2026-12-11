@@ -7,6 +7,7 @@ import { format } from 'date-fns';
 import { toFinite } from '../engine/math/safe.js';
 import { toArray } from './normalize.js';
 import { normalizePriority } from './colorHelper.js';
+import { reconcileStudyRecords } from './studyRecords.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -169,15 +170,15 @@ export const getStudyMinutes = (entry) => {
  * Conta pomodoros concluídos hoje a partir dos studyLogs.
  * extraCompletedCycles cobre blocos de foco da sessão ativa ainda não persistidos em log.
  */
-export const countPomodorosToday = (studyLogs, pomodoroWork = 25, extraCompletedCycles = 0) => {
-    const logsArray = toArray(studyLogs);
+export const countPomodorosToday = (studyLogs, pomodoroWork = 25, extraCompletedCycles = 0, studySessions = null) => {
+    const records = reconcileStudyRecords(studyLogs, studySessions);
     const workDuration = Math.max(1, Number(pomodoroWork) || 25);
     const todayKey = getDateKey(new Date());
 
-    const minutesToday = logsArray.reduce((sum, log) => {
-        const d = safeDate(log?.date);
+    const minutesToday = records.reduce((sum, record) => {
+        const d = safeDate(record?.date);
         if (!d) return sum;
-        if (getDateKey(d) === todayKey) return sum + getStudyMinutes(log);
+        if (getDateKey(d) === todayKey) return sum + getStudyMinutes(record);
         return sum;
     }, 0);
 
@@ -191,14 +192,8 @@ export const countPomodorosToday = (studyLogs, pomodoroWork = 25, extraCompleted
 export const countPomodorosTotal = (studyLogs, studySessions, pomodoroWork = 25) => {
     const workDuration = Math.max(1, Number(pomodoroWork) || 25);
 
-    // T-019/T-024 FIX: normalizar entradas
-    const logsArray = toArray(studyLogs);
-    const sessionsArray = toArray(studySessions);
-
-    const logsMinutes = logsArray.reduce((sum, log) => sum + getStudyMinutes(log), 0);
-    const sessionsMinutes = sessionsArray.reduce((sum, s) => sum + getStudyMinutes(s), 0);
-
-    const totalMinutes = Math.max(logsMinutes, sessionsMinutes);
+    const totalMinutes = reconcileStudyRecords(studyLogs, studySessions)
+        .reduce((sum, record) => sum + getStudyMinutes(record), 0);
 
     return Math.floor(totalMinutes / workDuration);
 };
@@ -404,13 +399,13 @@ export const buildAchievementStats = (contestData, options = {}) => {
         hasPerfectScore: hasPerfectScoreFromHistory || hasPerfectScoreFromSimulados || (totalQuestions >= MIN_QUESTIONS_FOR_PERFECT && totalCorrect >= totalQuestions),
         accuracy,
         pomodorosCompleted: countPomodorosTotal(studyLogs, studySessions, pomodoroWork),
-        pomodorosToday: countPomodorosToday(studyLogs, pomodoroWork, extraCompletedCycles),
+        pomodorosToday: countPomodorosToday(studyLogs, pomodoroWork, extraCompletedCycles, studySessions),
         studiedEarly,
         studiedLate,
         // BUG-T10 FIX: Garantir que studiedWeekend está sempre presente
         // no objeto retornado para consumo pelas conquistas.
         studiedWeekend,
-        subjectsStudied: new Set(studyLogs.filter(log => log.categoryId).map(log => log.categoryId)).size,
+        subjectsStudied: new Set(studyLogs.filter(log => log.categoryId != null).map(log => log.categoryId)).size,
         // Flashcard indicators as measures
         flashcardReviews: studyLogs.filter(log => log.type === 'flashcard').length,
         flashcardAccuracy: (() => {
@@ -959,6 +954,7 @@ export const calculateDailyPomodoroGoal = (categories, user) => {
 export const getCompleteReport = (data) => {
     // T-019 FIX: normalização universal antes de todos os motores
     const studyLogs = toArray(data?.studyLogs);
+    const studySessions = toArray(data?.studySessions);
     const categories = toArray(data?.categories);
     const user = data?.user || {};
     const settings = data?.settings || {};
@@ -971,7 +967,7 @@ export const getCompleteReport = (data) => {
 
     const parsedPomodoroWork = Number(settings?.pomodoroWork);
     const pomodoroWork = Number.isFinite(parsedPomodoroWork) && parsedPomodoroWork > 0 ? parsedPomodoroWork : 25;
-    const pomodorosToday = countPomodorosToday(studyLogs, pomodoroWork);
+    const pomodorosToday = countPomodorosToday(studyLogs, pomodoroWork, 0, studySessions);
 
     return {
         performance: {

@@ -11,8 +11,14 @@
 import { getDateKey, toDateMs } from '../../utils/dateHelper.js';
 import { readFlags, writeFlags } from '../../utils/coachFeatureStore.js';
 import { ALL_UNLOCKED_COACH_FLAGS, readManualFlagOverrides } from '../../utils/adminAccess.js';
+import { reconcileStudyRecords } from '../../utils/studyRecords.js';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
+const simuladoKey = (record, categoryId) => {
+  const day = getDateKey(record?.date || record?.createdAt);
+  if (day) return `${String(categoryId ?? record?.categoryId ?? record?.subject ?? '')}:${day}`;
+  return record?.id != null ? `id:${String(record.id)}` : null;
+};
 
 export const ADAPTIVE_STAGES = [
   {
@@ -129,21 +135,24 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     const safeContest = contest && typeof contest === 'object' ? contest : {};
     const categories = safeArr(safeContest.categories);
     const studyLogs = safeArr(safeContest.studyLogs).filter((l) => l && l.type !== 'flashcard');
+    const studySessions = safeArr(safeContest.studySessions).filter((s) => s && s.type !== 'flashcard');
+    const studyRecords = reconcileStudyRecords(studyLogs, studySessions);
     const simuladoRows = safeArr(safeContest.simuladoRows).filter((r) => r && r.valid !== false && r.validated !== false);
     const calibrationEvents = safeArr(safeContest.calibrationEvents);
     const auditLogs = safeArr(safeContest.calibrationAuditLog);
 
-    let historySimCount = 0;
     let categoriesWithSims = 0;
     const activeWeeks = new Set();
+    const simuladoKeys = new Set();
 
     categories.forEach((cat) => {
       const hist = safeArr(cat?.simuladoStats?.history).filter((h) => h && h.valid !== false && h.validated !== false);
       if (hist.length > 0) categoriesWithSims += 1;
-      historySimCount += hist.length;
       hist.forEach((h) => {
         const ms = toDateMs(h.date || h.createdAt);
         if (Number.isFinite(ms)) activeWeeks.add(Math.floor(ms / (7 * 86_400_000)));
+        const key = simuladoKey(h, cat?.id ?? cat?.name);
+        if (key) simuladoKeys.add(key);
       });
     });
 
@@ -151,7 +160,7 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     let studyModeCount = 0;
     let energyLogCount = 0;
     let validStudySessionsCount = 0;
-    studyLogs.forEach((log) => {
+    studyRecords.forEach((log) => {
       // D3 + D5 FIX: fallback minutes=0 -> duration>0, teto 720 min e contagem apenas de sessões válidas
       const minField = Number(log.minutes ?? log.minutos);
       const durField = Number(log.duration);
@@ -184,7 +193,11 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     });
 
     const realSimuladoRows = simuladoRows.filter((r) => r.source !== 'manual-error-notebook');
-    const simuladoCount = Math.max(historySimCount, realSimuladoRows.length);
+    realSimuladoRows.forEach((row) => {
+      const key = simuladoKey(row, row.categoryId ?? row.subject);
+      if (key) simuladoKeys.add(key);
+    });
+    const simuladoCount = simuladoKeys.size;
     const totalStudyHours = Number((totalMinutes / 60).toFixed(1));
     const studySessionsCount = validStudySessionsCount;
     const weeksActive = activeWeeks.size;

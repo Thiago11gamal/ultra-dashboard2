@@ -644,22 +644,31 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       showToast('Cadastre matérias no Dashboard primeiro.', 'warning');
       return;
     }
-    const totalWeight = validCats.reduce((acc, c) => acc + Math.max(1, Number(c.weight) || 10), 0) || 1;
     const maxFullExamQ = isAdmin ? 50 : 20;
     const totalQuestions = Math.min(maxFullExamQ, Math.max(10, validCats.length * 3));
-    const weightedTargets = validCats
+    const selectedCats = validCats
       .sort((a, b) => (Number(b.weight) || 10) - (Number(a.weight) || 10))
-      .slice(0, isAdmin ? 20 : 8)
-      .map((cat) => {
+      .slice(0, isAdmin ? 20 : 8);
+    const selectedWeight = selectedCats.reduce((acc, c) => acc + Math.max(1, Number(c.weight) || 10), 0) || 1;
+    const allocations = selectedCats.map((cat, idx) => {
+      const exact = (Math.max(1, Number(cat.weight) || 10) / selectedWeight) * totalQuestions;
+      return { cat, idx, floor: Math.floor(exact), remainder: exact - Math.floor(exact) };
+    });
+    let remaining = totalQuestions - allocations.reduce((sum, item) => sum + item.floor, 0);
+    [...allocations]
+      .sort((a, b) => b.remainder - a.remainder)
+      .slice(0, remaining)
+      .forEach((item) => { item.floor += 1; });
+    const weightedTargets = allocations
+      .map(({ cat, floor }) => {
         const catTasks = (Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks || {})).filter(Boolean);
         const pickTask = catTasks.find((t) => !t.completed) || catTasks[0];
-        const share = Math.max(1, Math.round(((Number(cat.weight) || 10) / totalWeight) * totalQuestions));
         return {
           catId: cat.id,
           taskId: pickTask?.id || null,
           materia: cat.name,
           assunto: pickTask?.title || pickTask?.text || 'Conteúdo Geral do Edital',
-          share,
+          share: Math.max(1, floor),
         };
       });
 

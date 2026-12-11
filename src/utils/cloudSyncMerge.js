@@ -1143,7 +1143,6 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
   if (!cloud || typeof cloud !== 'object') {
     return rescueAutoTrashedLocal(local);
   }
-  if (!local) return cloud;
 
   const cloudHasContestsTree = !!(
     cloud &&
@@ -1155,6 +1154,7 @@ export const mergeAppStatePure = (local, cloud, options = {}) => {
     logger.warn('[Sync] Payload da nuvem sem `contests` válido. Mantendo estado local.');
     return rescueAutoTrashedLocal(local);
   }
+  if (!local) return cloud;
 
   const localContests =
     local.contests && typeof local.contests === 'object' && !Array.isArray(local.contests) ? local.contests : {};

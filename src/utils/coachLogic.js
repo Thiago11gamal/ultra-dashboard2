@@ -2879,8 +2879,8 @@ const _buildSortedTopicsImpl = (category, _simulados = [], maxScore = 100, minSc
             if (b.total === 0) bScore -= 25;
         }
         // ✅ FIX: Garantir que scores não são NaN/Infinity
-        const finalAScore = Number.isFinite(aScore) ? aScore : 0;
-        const finalBScore = Number.isFinite(bScore) ? bScore : 0;
+        const finalAScore = Number.isFinite(aScore) ? aScore : -Infinity;
+        const finalBScore = Number.isFinite(bScore) ? bScore : -Infinity;
         return finalBScore - finalAScore;
     });
     return topics;

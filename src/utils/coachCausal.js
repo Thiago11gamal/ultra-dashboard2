@@ -5,7 +5,7 @@
  */
 import { getSafeScore } from './scoreHelper.js';
 import { normalizeDate } from './dateHelper.js';
-import { isSubjectMatch } from './normalization.js';
+import { isSubjectMatch, normalize } from './normalization.js';
 import {
   prepareCausalEvents,
   estimateUpliftByAction,
@@ -68,9 +68,12 @@ export function buildStudyVolumeCausalEvents(simulados = [], studyLogs = [], opt
   const maxScore = Number(options.maxScore) > 0 ? Number(options.maxScore) : 100;
   const minScore = isStrictNum(options.minScore) ? Math.min(Number(options.minScore), maxScore) : 0;
   const globalRange = Math.max(1e-6, maxScore - minScore);
-  const minTreatmentMinutes = Number(options.minTreatmentMinutes) || 60;
-  const categoryId = options.categoryId || null;
-  const categoryName = options.categoryName || null;
+  const configuredMinTreatment = Number(options.minTreatmentMinutes);
+  const minTreatmentMinutes = Number.isFinite(configuredMinTreatment) && configuredMinTreatment > 0
+    ? configuredMinTreatment
+    : 60;
+  const categoryId = options.categoryId ?? null;
+  const categoryName = options.categoryName ?? null;
   const categoriesList = safeArray(options.categories);
 
   const resolveCategoryScale = (simulado) => {
@@ -488,23 +491,26 @@ export function buildTaskCausalEvents(categories = [], simulados = [], options =
  * Constrói eventos causais segmentados por modalidade de estudo (`studyMode`: teoria, questoes, revisao, lei_seca, discursiva).
  */
 export function buildStudyModeCausalEvents(simulados = [], studyLogs = [], options = {}) {
-  const safeLogs = safeArray(studyLogs).filter((l) => l && l.type !== 'flashcard' && typeof l.studyMode === 'string' && l.studyMode.trim());
+  const safeLogs = safeArray(studyLogs).filter((l) => l && l.type !== 'flashcard' && typeof l.studyMode === 'string' && normalize(l.studyMode));
   if (safeLogs.length === 0) return [];
-  const modes = Array.from(new Set(safeLogs.map((l) => l.studyMode.trim().toLowerCase())));
+  const modes = Array.from(new Set(safeLogs.map((l) => normalize(l.studyMode)).filter(Boolean)));
   const modeEvents = [];
-  const minModeMins = Math.max(20, Number(options.minTreatmentMinutes) || 30);
+  const configuredMinMode = Number(options.minTreatmentMinutes);
+  const minModeMins = Number.isFinite(configuredMinMode) && configuredMinMode > 0
+    ? configuredMinMode
+    : 30;
 
   // Baseline de todos os logs (independente da modalidade) para identificar intervalos genuinamente sem estudo
   const allVolumeEvents = buildStudyVolumeCausalEvents(simulados, studyLogs, {
     ...options,
-    minTreatmentMinutes: minModeMins,
+    minTreatmentMinutes: 1,
   });
   const unstudiedTimestamps = new Set(
     allVolumeEvents.filter((ev) => ev.treated === 0).map((ev) => ev.timestamp)
   );
 
   modes.forEach((mode) => {
-    const modeLogs = safeLogs.filter((l) => l.studyMode.trim().toLowerCase() === mode);
+    const modeLogs = safeLogs.filter((l) => normalize(l.studyMode) === mode);
     const rawEv = buildStudyVolumeCausalEvents(simulados, modeLogs, {
       ...options,
       minTreatmentMinutes: minModeMins,

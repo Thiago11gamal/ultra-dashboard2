@@ -119,7 +119,9 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
             if (field === 'correct') {
                 const currentTotal = parseInt(rows[index]?.total, 10) || 0;
-                if (val !== '' && currentTotal > 0 && val > currentTotal) finalValue = currentTotal;
+                const currentBlanks = parseInt(rows[index]?.blanks, 10) || 0;
+                const maxCorrect = Math.max(0, currentTotal - currentBlanks);
+                if (val !== '' && currentTotal > 0 && val > maxCorrect) finalValue = maxCorrect;
                 else finalValue = val;
             } else if (field === 'blanks') {
                 const currentTotal = parseInt(rows[index]?.total, 10) || 0;
@@ -129,10 +131,18 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                 else finalValue = val;
             } else if (field === 'total') {
                 const currentCorrect = parseInt(rows[index]?.correct, 10) || 0;
-                if (val !== '' && val < currentCorrect) {
+                const currentBlanks = parseInt(rows[index]?.blanks, 10) || 0;
+                if (val !== '') {
                     const numTotal = Math.max(0, Number(val) || 0);
+                    const nextCorrect = Math.min(currentCorrect, numTotal);
+                    const nextBlanks = Math.min(currentBlanks, Math.max(0, numTotal - nextCorrect));
                     const newRows = rows.map((r, i) => i === index
-                        ? withPctScore({ ...r, total: val, correct: val, blanks: 0 }, numTotal, numTotal, effectivePenalty)
+                        ? withPctScore(
+                            { ...r, total: val, correct: nextCorrect, blanks: nextBlanks },
+                            numTotal,
+                            nextCorrect,
+                            effectivePenalty
+                          )
                         : r);
                     setRows(newRows);
                     return;

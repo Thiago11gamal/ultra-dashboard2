@@ -239,7 +239,6 @@ export const CriticalTopicsAnalysis = React.memo(({
 
     const pointLeakageData = useMemo(() => {
         if (!effectiveCategories || !effectiveCategories.length) return [];
-        let totalCriticidade = 0;
         const PALETTE = ["#ef4444", "#f97316", "#fb923c", "#f59e0b", "#facc15"];
 
         const rawData = effectiveCategories.map(cat => {
@@ -319,16 +318,16 @@ export const CriticalTopicsAnalysis = React.memo(({
         });
 
         const data = rawData.filter(d => Math.round(d.value * 10) > 0).sort((a, b) => b.value - a.value);
-        data.forEach(d => { totalCriticidade += d.value; });
-
-        return data.slice(0, 10).map((item, i, arr) => {
+        const displayedData = data.slice(0, 10);
+        const displayedTotal = displayedData.reduce((sum, item) => sum + item.value, 0);
+        return displayedData.map((item, i, arr) => {
             const isLong = item.name.length > 24;
             return {
                 ...item,
                 fullName: item.name,
                 name: isLong ? item.name.substring(0, 22) + '...' : item.name,
                 color: PALETTE[Math.min(PALETTE.length - 1, Math.floor((i / (arr.length > 1 ? arr.length - 1 : 1)) * (PALETTE.length - 1)))],
-                percentage: totalCriticidade > 0 ? Math.round((item.value / totalCriticidade) * 100) : 0,
+                percentage: displayedTotal > 0 ? Math.round((item.value / displayedTotal) * 100) : 0,
                 displayValue: Math.round(item.value * 10) / 10
             };
         });

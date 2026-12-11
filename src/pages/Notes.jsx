@@ -116,7 +116,7 @@ function NotesContentForContest({ navigate }) {
         navigate?.('/simulados', {
             state: {
                 focusDrill: {
-                    categoryId: matchedCat?.id || null,
+                    categoryId: matchedCat?.id ?? null,
                     subject: matchedCat?.name || categoryName || 'Geral',
                     topic: topicName || 'Geral'
                 }
@@ -129,7 +129,7 @@ function NotesContentForContest({ navigate }) {
         navigate?.('/flashcards', {
             state: {
                 focusSubject: matchedCat?.name || categoryName || 'Geral',
-                focusCategoryId: matchedCat?.id || null,
+                focusCategoryId: matchedCat?.id ?? null,
                 prefillCard: {
                     deckName: `Pontos Cegos — ${matchedCat?.name || categoryName || 'Geral'}`,
                     front: `[PONTO CRÍTICO] ${topicName}: quais são as regras e exceções mais cobradas?`,
@@ -191,7 +191,7 @@ function NotesContentForContest({ navigate }) {
                     ...n,
                     title: noteForm.title.trim() || 'Resumo sem título',
                     subject: chosenSubj,
-                    categoryId: matchedCat?.id || null,
+                    categoryId: matchedCat?.id ?? null,
                     content: noteForm.content.trim(),
                     updatedAt: nowIso
                 } : n);
@@ -201,7 +201,7 @@ function NotesContentForContest({ navigate }) {
                         id: generateId('note'),
                         title: noteForm.title.trim() || 'Resumo sem título',
                         subject: chosenSubj,
-                        categoryId: matchedCat?.id || null,
+                        categoryId: matchedCat?.id ?? null,
                         content: noteForm.content.trim(),
                         createdAt: nowIso,
                         updatedAt: nowIso

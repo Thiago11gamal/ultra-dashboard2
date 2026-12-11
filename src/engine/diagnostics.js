@@ -686,8 +686,9 @@ export function computeStudyEfficiency(studySessions, simulados, maxScore = 100,
 
   let label;
   if (questionsPerHour === 0) label = 'Sem questões registradas';
-  else if (efficiencyRatio >= 1.3 && accuracyRate >= 0.7) label = 'Alta Performance (Acima do seu normal)';
+  else if (efficiencyRatio >= 1.3 && accuracyRate >= 0.7) label = 'Alta Performance (Acima da referência de 15 q/h)';
   else if (efficiencyRatio >= 0.8 && accuracyRate >= 0.6) label = 'Ritmo Sólido';
+  else if (questionsPerHour < (historicalPace * 0.5) && accuracyRate >= 0.85) label = 'Ritmo Deliberado (Alta Precisão)';
   else if (questionsPerHour < (historicalPace * 0.5)) label = 'Fricção Detectada (Muito tempo, pouco processamento)';
   else label = 'Acurácia precisa melhorar';
 

@@ -56,7 +56,12 @@ export function cleanCoachTags(text) {
 
 export function normalizeTaskStatus(task) {
   if (!task) return 'pending';
-  if (task.completed === true) return 'completed';
+  const completed = task.completed;
+  if (
+    completed === true ||
+    completed === 1 ||
+    (typeof completed === 'string' && completed.trim().toLowerCase() === 'true')
+  ) return 'completed';
   const status = String(task.status || '').toLowerCase();
   if (['completed', 'done', 'concluido', 'concluído'].includes(status)) {
     return 'completed';

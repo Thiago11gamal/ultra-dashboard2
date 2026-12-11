@@ -510,13 +510,21 @@ export function computeEvolutionStatuses({
       const effTime = rawTime != null && rawTime > 0
         ? rawTime
         : (avgFallback != null && avgFallback > 0 && timedQ > 0 ? avgFallback * timedQ : 0);
-      return { timedQ, effTime };
+      const accuracyPct = safeNum(d?.accuracyPct, null);
+      return { timedQ, effTime, accuracyPct };
     })
     .filter((d) => d.timedQ > 0 && d.effTime > 0);
 
   if (timedSubjects.length > 0) {
     const totalTime = timedSubjects.reduce((sum, d) => sum + d.effTime, 0);
     const totalTimed = timedSubjects.reduce((sum, d) => sum + d.timedQ, 0);
+    const totalAccWeighted = timedSubjects.reduce(
+      (sum, d) => sum + (d.accuracyPct != null ? d.accuracyPct * d.timedQ : 0),
+      0
+    );
+    const accuracyWithTiming = timedSubjects.some((d) => d.accuracyPct != null)
+      ? totalAccWeighted / timedSubjects.reduce((sum, d) => sum + (d.accuracyPct != null ? d.timedQ : 0), 0)
+      : null;
     const avgSeconds = totalTimed > 0 ? totalTime / totalTimed : null;
 
     if (avgSeconds != null) {
@@ -525,7 +533,12 @@ export function computeEvolutionStatuses({
       const hasExamBudget = durMin != null && durMin > 0 && totalQ != null && totalQ > 0;
       const fastLimit = hasExamBudget ? Math.round((durMin * 60) / totalQ) : 90;
       const warnLimit = hasExamBudget ? Math.round(fastLimit * 1.25) : 180;
-      const timeTone = avgSeconds <= fastLimit ? 'success' : avgSeconds <= warnLimit ? 'warning' : 'danger';
+      const isLowAccuracy = accuracyWithTiming != null && accuracyWithTiming < 65;
+      const timeTone = avgSeconds <= fastLimit
+        ? (isLowAccuracy ? 'warning' : 'success')
+        : avgSeconds <= warnLimit
+          ? (isLowAccuracy ? 'danger' : 'warning')
+          : 'danger';
 
       statuses.push({
         id: 'time',
@@ -533,7 +546,11 @@ export function computeEvolutionStatuses({
         value: `${Math.round(avgSeconds)}s`,
         tone: timeTone,
         icon: '⏱️',
-        statusText: timeTone === 'success' ? 'Ritmo ágil' : timeTone === 'warning' ? 'Ritmo moderado' : 'Ritmo lento',
+        statusText: timeTone === 'success'
+          ? 'Ritmo ágil'
+          : timeTone === 'warning'
+            ? (isLowAccuracy ? 'Rápido, mas com baixa precisão' : 'Ritmo moderado')
+            : 'Ritmo lento',
         scope: showOnlyFocus && hasFocusId ? 'focus' : 'global',
         scopeLabel: showOnlyFocus && hasFocusId ? focusScopeLabel : 'Visão geral',
         howToRead: hasExamBudget

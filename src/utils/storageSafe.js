@@ -1,6 +1,6 @@
 const QUARANTINE_PREFIX = 'quarantine:';
 const QUARANTINE_MAX_ENTRIES = 10;
-const QUARANTINE_MAX_CHARS = 50_000;
+const QUARANTINE_MAX_CHARS = 50_000; // Amostra diagnóstica; não é um backup restaurável.
 
 export function quarantineRaw(key, raw, reason = null) {
   try {
@@ -12,7 +12,7 @@ export function quarantineRaw(key, raw, reason = null) {
       if (k && k.startsWith(QUARANTINE_PREFIX)) existingKeys.push(k);
     }
     if (existingKeys.length >= QUARANTINE_MAX_ENTRIES) {
-      const getTs = (qKey) => Number(qKey.split(':').pop()) || 0;
+      const getTs = (qKey) => Number(qKey.split(':').pop()?.split('-')[0]) || 0;
       existingKeys.sort((a, b) => getTs(a) - getTs(b));
       const toRemove = existingKeys.length - QUARANTINE_MAX_ENTRIES + 1;
       for (let i = 0; i < toRemove; i++) {
@@ -20,7 +20,13 @@ export function quarantineRaw(key, raw, reason = null) {
       }
     }
     const safeRaw = String(raw ?? '').slice(0, QUARANTINE_MAX_CHARS);
-    const qKey = `${QUARANTINE_PREFIX}${key}:${Date.now()}`;
+    const baseKey = `${QUARANTINE_PREFIX}${key}:${Date.now()}`;
+    let qKey = baseKey;
+    let suffix = 1;
+    while (localStorage.getItem(qKey) !== null) {
+      qKey = `${baseKey}-${suffix}`;
+      suffix += 1;
+    }
     localStorage.setItem(qKey, safeRaw);
     console.warn(`[Storage] Dado corrompido em quarentena: ${qKey}`, reason);
   } catch (err) {

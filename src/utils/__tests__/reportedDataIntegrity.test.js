@@ -1,0 +1,88 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mergeAppStatePure } from '../cloudSyncMerge.js';
+import { countPomodorosToday, countPomodorosTotal } from '../analytics.js';
+import { quarantineRaw } from '../storageSafe.js';
+import { normalizeTaskStatus } from '../coachText.js';
+import { extractObservabilitySeries } from '../coachObservability.js';
+import { evaluateContestMaturity } from '../../engine/adaptive/adaptiveMaturityEngine.js';
+
+describe('reported data-integrity regressions', () => {
+  it('does not hydrate malformed cloud state on a first access', () => {
+    expect(mergeAppStatePure(null, {})).toBeNull();
+  });
+
+  it('counts independent study logs and sessions without double-counting linked pairs', () => {
+    const now = new Date().toISOString();
+    const logs = [{ id: 'log-1', date: now, minutes: 30 }];
+    const sessions = [
+      { id: 'session-1', startTime: now, duration: 25, logReferenceId: 'log-1' },
+      { id: 'session-2', startTime: now, duration: 25 },
+    ];
+    expect(countPomodorosTotal(logs, sessions, 25)).toBe(2);
+    expect(countPomodorosToday(logs, 25, 0, sessions)).toBe(2);
+  });
+
+  it('keeps two quarantine entries when Date.now collides', () => {
+    localStorage.clear();
+    vi.spyOn(Date, 'now').mockReturnValue(123456789);
+    quarantineRaw('dados', 'primeiro');
+    quarantineRaw('dados', 'segundo');
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith('quarantine:dados:'));
+    expect(keys).toHaveLength(2);
+    expect(keys).toContain('quarantine:dados:123456789');
+    expect(keys).toContain('quarantine:dados:123456789-1');
+    vi.restoreAllMocks();
+  });
+
+  it('normalizes imported completed boolean/string values', () => {
+    expect(normalizeTaskStatus({ completed: 1 })).toBe('completed');
+    expect(normalizeTaskStatus({ completed: 'true' })).toBe('completed');
+  });
+
+  it('deduplicates observability IDs using the latest update', () => {
+    const rows = [
+      { id: 'same', date: '2026-01-01', score: 80, lastUpdated: '2026-01-02' },
+      { id: 'same', date: '2026-01-01', score: 90, lastUpdated: '2026-01-03' },
+      { id: 'b', date: '2026-01-02', score: 70 },
+      { id: 'c', date: '2026-01-03', score: 75 },
+      { id: 'd', date: '2026-01-04', score: 80 },
+    ];
+    const result = extractObservabilitySeries(rows, {
+      volatilityWindow: 3,
+      demeanBySubject: false,
+    });
+    expect(result.scores).toContain(90);
+    expect(result.scores.filter((score) => score === 90)).toHaveLength(1);
+  });
+
+  it('counts independent study sessions and deduplicates overlapping simulator sources', () => {
+    const categories = [
+      { id: 'c1', simuladoStats: { history: Array.from({ length: 6 }, (_, i) => ({
+        id: `h-${i}`, date: `2026-01-${String(i + 1).padStart(2, '0')}`, score: 60,
+      })) } },
+      { id: 'c2', simuladoStats: { history: [
+        { id: 'h-6', date: '2026-01-07', score: 60 },
+      ] } },
+    ];
+    const simuladoRows = [
+      ...Array.from({ length: 2 }, (_, i) => ({
+        id: `h-${i}`, date: `2026-01-${String(i + 1).padStart(2, '0')}`, score: 60,
+      })),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `r-${i}`, date: `2026-02-${String(i + 1).padStart(2, '0')}`, score: 60,
+      })),
+    ];
+    const studySessions = Array.from({ length: 10 }, (_, i) => ({
+      id: `s-${i}`,
+      startTime: `2026-01-${String(i + 1).padStart(2, '0')}T12:00:00Z`,
+      duration: 30,
+    }));
+
+    const result = evaluateContestMaturity({
+      categories,
+      simuladoRows,
+      studySessions,
+    });
+    expect(result.stage).toBeGreaterThanOrEqual(3);
+  });
+});

@@ -945,12 +945,25 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
 
         // Consolidate for Global Card (M14 FIX: variância pooled ponderada por graus de liberdade n_i - 1)
         if (validCategoryAnalyses.length > 0 && eligibleCategories.length > 0) {
-            const avgDelta = eligibleCategories.reduce((a, b) => a + (Number(b.delta) || 0), 0) / eligibleCategories.length;
+            const finiteDeltas = eligibleCategories
+                .filter(c => c.delta !== null && c.delta !== undefined && c.delta !== '')
+                .map(c => Number(c.delta))
+                .filter(Number.isFinite);
+            const avgDelta = finiteDeltas.length > 0
+                ? finiteDeltas.reduce((sum, delta) => sum + delta, 0) / finiteDeltas.length
+                : 0;
             let dfSum = 0;
             let weightedVarSum = 0;
             validCategoryAnalyses.forEach(a => {
-                const df = Math.max(1, (Number(a.sampleCount) || 2) - 1);
-                weightedVarSum += (Number(a.variance) || 0) * df;
+                const sampleCount = Number(a.sampleCount);
+                const variance = Number(a.variance);
+                if (
+                    a.sampleCount === null || a.sampleCount === undefined || a.sampleCount === '' ||
+                    a.variance === null || a.variance === undefined || a.variance === '' ||
+                    !Number.isFinite(sampleCount) || sampleCount < 2 || !Number.isFinite(variance)
+                ) return;
+                const df = sampleCount - 1;
+                weightedVarSum += variance * df;
                 dfSum += df;
             });
             const avgSD = Math.sqrt(Math.max(0, dfSum > 0 ? weightedVarSum / dfSum : 0));
