@@ -8,6 +8,7 @@ import { evaluateContestMaturity } from '../../engine/adaptive/adaptiveMaturityE
 import { repairContestHistory } from '../../store/schemas.js';
 import { reconcileContestCategoriesHistory } from '../simuladoReconciler.js';
 import { computeCategoryDiagnostics } from '../../engine/diagnostics.js';
+import { shrinkCoreStateForFirestore } from '../../hooks/useCloudSync.js';
 
 describe('reported data-integrity regressions', () => {
   it('does not hydrate malformed cloud state on a first access', () => {
@@ -119,5 +120,25 @@ describe('reported data-integrity regressions', () => {
     });
     expect(result.efficiency.totalMinutes).toBe(60);
     expect(result.efficiency.totalQuestions).toBe(10);
+  });
+
+  it('shrinks oversized root backup documents without dropping sync metadata', () => {
+    const coreState = {
+      activeId: 'c1',
+      contestIds: ['c1'],
+      version: 4,
+      lastUpdated: '2026-12-11T00:00:00Z',
+      _syncVersion: 4,
+      _syncTimestamp: 123,
+      _lastBackup: '2026-12-11T00:00:00Z',
+      trash: [{ id: 'trash-1', data: { payload: 'x'.repeat(1_200_000) } }],
+      dashboardFilter: 'all',
+    };
+    const safeState = shrinkCoreStateForFirestore(coreState);
+    expect(safeState.trash).toEqual([]);
+    expect(safeState.activeId).toBe('c1');
+    expect(safeState.contestIds).toEqual(['c1']);
+    expect(new TextEncoder().encode(JSON.stringify(safeState)).byteLength).toBeLessThan(1_000_000);
+    expect(coreState.trash).toHaveLength(1);
   });
 });

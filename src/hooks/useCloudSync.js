@@ -23,6 +23,70 @@ export {
   mergeAppStatePure
 };
 
+const FIRESTORE_MAX_DOCUMENT_BYTES = 1_048_576;
+const FIRESTORE_SAFE_DOCUMENT_BYTES = 1_000_000;
+const ESSENTIAL_CORE_STATE_KEYS = new Set([
+  'activeId',
+  'contestIds',
+  'version',
+  'lastUpdated',
+  '_syncVersion',
+  '_syncTimestamp',
+  '_lastBackup',
+]);
+
+const firestoreDocumentByteLength = (value) => {
+  const json = JSON.stringify(value);
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(json).byteLength;
+  }
+  return encodeURIComponent(json).replace(/%[0-9A-F]{2}/g, 'x').length;
+};
+
+export const shrinkCoreStateForFirestore = (coreState) => {
+  const safeState = { ...coreState };
+  if (firestoreDocumentByteLength(safeState) <= FIRESTORE_SAFE_DOCUMENT_BYTES) {
+    return safeState;
+  }
+
+  const optionalLargeKeys = [
+    'trash',
+    'dismissedTrashIds',
+    'deletedContestIds',
+    'pomodoro',
+    'history',
+    'lastReviewSummary',
+    'lastReviewTime',
+  ];
+
+  optionalLargeKeys.forEach((key) => {
+    if (!(key in safeState)) return;
+    if (Array.isArray(safeState[key])) safeState[key] = [];
+    else if (safeState[key] && typeof safeState[key] === 'object') safeState[key] = {};
+    else safeState[key] = null;
+  });
+
+  if (firestoreDocumentByteLength(safeState) <= FIRESTORE_SAFE_DOCUMENT_BYTES) {
+    return safeState;
+  }
+
+  const optionalKeys = Object.keys(safeState)
+    .filter((key) => !ESSENTIAL_CORE_STATE_KEYS.has(key))
+    .sort((a, b) => firestoreDocumentByteLength(safeState[b]) - firestoreDocumentByteLength(safeState[a]));
+
+  for (const key of optionalKeys) {
+    delete safeState[key];
+    if (firestoreDocumentByteLength(safeState) <= FIRESTORE_SAFE_DOCUMENT_BYTES) {
+      return safeState;
+    }
+  }
+
+  if (firestoreDocumentByteLength(safeState) >= FIRESTORE_MAX_DOCUMENT_BYTES) {
+    throw new Error('Estado raiz de sincronização excede o limite do Firestore.');
+  }
+  return safeState;
+};
+
 const buildSyncBatch = (dbInstance, uid, stateToSync, knownCloudIds, syncedHashesMap) => {
   const safeContests = stateToSync.contests
     ? Object.fromEntries(Object.entries(stateToSync.contests).map(([id, c]) => [id, safeguardContest(c)]))
@@ -46,7 +110,7 @@ const buildSyncBatch = (dbInstance, uid, stateToSync, knownCloudIds, syncedHashe
   coreState.contestIds = Object.keys(contestsToSave);
   delete coreState.contests;
 
-  batch.set(doc(dbInstance, 'backups', uid), coreState);
+  batch.set(doc(dbInstance, 'backups', uid), shrinkCoreStateForFirestore(coreState));
 
   const committedContestHashes = new Map();
   for (const [cid, cData] of Object.entries(contestsToSave)) {
