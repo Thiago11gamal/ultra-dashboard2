@@ -17,7 +17,7 @@ export function applyAIResultsToDraft(draft, formData, correct, total, timeSpent
   const todayKey = getDateKey(normalizeDate(new Date()));
   const materia = (formData.materia || '').trim();
   const assunto = (formData.assunto || '').trim();
-  const categoryId = formData.categoryId || null;
+  const categoryId = formData.categoryId ?? null;
   const taskId = formData.taskId || null;
   const assignedBatchId = batchId || formData?.batchId || generateId('batch');
   const domain = safeDomain(Number(draft.maxScore) || 100, Number(draft.minScore) || 0);

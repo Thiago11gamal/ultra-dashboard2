@@ -19,6 +19,7 @@ import { syncAdaptiveFeatureFlags } from '../../engine/adaptive/adaptiveMaturity
 import { nextAdaptiveDifficulty, estimateIRTAbility } from '../../engine/adaptive/irtEngine';
 import { useAuth } from '../../context/useAuth';
 import { isAdminUser } from '../../utils/adminAccess';
+import { allocateQuestionShares } from '../../utils/aiQuestionAllocation';
 
 const normalizeAlternative = (value) =>
   String(value ?? '').trim().toUpperCase();
@@ -75,13 +76,13 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
   const isGenericMateria = !rawMateria || /^simulado personalizado$/i.test(rawMateria);
   const isMultilineAssunto = /-\s*Mat[eé]ria:/i.test(rawAssunto);
 
-  const matchedCat = (q?.realCategoryId && catsArray.find(c => c?.id === q.realCategoryId)) || (!isGenericMateria
+  const matchedCat = (q?.realCategoryId != null && catsArray.find(c => c?.id === q.realCategoryId)) || (!isGenericMateria
     ? catsArray.find(c => c && isSubjectMatch(c.name, rawMateria))
     : null);
 
   if (matchedCat) {
     const safeCatTasks = Array.isArray(matchedCat.tasks) ? matchedCat.tasks : Object.values(matchedCat.tasks || {});
-    const matchedTask = (q?.realTaskId && safeCatTasks.find(t => t?.id === q.realTaskId)) || (!isMultilineAssunto
+    const matchedTask = (q?.realTaskId != null && safeCatTasks.find(t => t?.id === q.realTaskId)) || (!isMultilineAssunto
       ? safeCatTasks.find(t => t && normalize(t.title || t.text || '') === normalize(rawAssunto))
       : null);
     const fallbackTarget = safeTargets.find(t => t.catId === matchedCat.id || isSubjectMatch(t.materia, matchedCat.name));
@@ -92,7 +93,7 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
       materia: matchedCat.name,
       assunto: resolvedAssunto,
       realCategoryId: matchedCat.id,
-      realTaskId: matchedTask?.id || fallbackTarget?.taskId || null,
+      realTaskId: matchedTask?.id ?? fallbackTarget?.taskId ?? null,
     };
   }
 
@@ -104,16 +105,16 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
     return {
       materia: chosen.materia || rawMateria || 'Geral',
       assunto: chosen.assunto || (!isMultilineAssunto && rawAssunto ? rawAssunto : 'Geral'),
-      realCategoryId: chosen.catId || null,
-      realTaskId: chosen.taskId || null,
+      realCategoryId: chosen.catId ?? null,
+      realTaskId: chosen.taskId ?? null,
     };
   }
 
   return {
     materia: !isGenericMateria ? rawMateria : 'Geral',
     assunto: !isMultilineAssunto && rawAssunto ? rawAssunto : 'Geral',
-    realCategoryId: q?.realCategoryId || null,
-    realTaskId: q?.realTaskId || null,
+    realCategoryId: q?.realCategoryId ?? null,
+    realTaskId: q?.realTaskId ?? null,
   };
 }
 
@@ -330,7 +331,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
 
           const f = gen.form || {};
           setForm({
-            categoryId: f.categoryId || '', taskId: f.taskId || '',
+            categoryId: f.categoryId ?? '', taskId: f.taskId ?? '',
             materia: f.materia || '', assunto: f.assunto || '',
             dificuldade: f.dificuldade || 'medio', quantidade: f.quantidade || 10,
             ...(Array.isArray(f.targets) ? { targets: f.targets } : {}),
@@ -404,7 +405,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           if (cancelled) return;
           const f = gen.form || {};
           setForm({
-            categoryId: f.categoryId || '', taskId: f.taskId || '',
+            categoryId: f.categoryId ?? '', taskId: f.taskId ?? '',
             materia: f.materia || '', assunto: f.assunto || '',
             dificuldade: f.dificuldade || 'medio', quantidade: f.quantidade || 10,
             ...(Array.isArray(f.targets) ? { targets: f.targets } : {}),
@@ -471,7 +472,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
 
           const f = draft.form || {};
           let restoredForm = {
-            categoryId: f.categoryId || '', taskId: f.taskId || '',
+            categoryId: f.categoryId ?? '', taskId: f.taskId ?? '',
             materia: f.materia || '', assunto: f.assunto || '',
             dificuldade: f.dificuldade || 'medio', quantidade: f.quantidade || 10,
             ...(Array.isArray(f.targets) ? { targets: f.targets } : {}),
@@ -574,7 +575,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     const tri = cat ? computeTriForCategory(cat) : null;
     setForm(prev => ({
       ...prev,
-      categoryId: catId || '',
+      categoryId: catId ?? '',
       materia: cat ? cat.name : '',
       taskId: '',
       assunto: '',
@@ -597,8 +598,8 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       if (seen.has(key)) return;
       seen.add(key);
       targets.push({
-        catId: err.categoryId || null,
-        taskId: err.taskId || null,
+        catId: err.categoryId ?? null,
+        taskId: err.taskId ?? null,
         materia: err.subject || 'Geral',
         assunto: err.topic || 'Geral',
       });
@@ -629,7 +630,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     const safeCatTasks = (Array.isArray(rawCatTasks) ? rawCatTasks : Object.values(rawCatTasks || {})).filter(Boolean);
     const tsk = safeCatTasks.find(t => t && t.id === tskId);
     setForm(prev => ({
-      ...prev, taskId: tskId || '',
+      ...prev, taskId: tskId ?? '',
       assunto: tsk ? (tsk.title || tsk.text || '') : '',
     }));
   };
@@ -649,26 +650,20 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     const selectedCats = validCats
       .sort((a, b) => (Number(b.weight) || 10) - (Number(a.weight) || 10))
       .slice(0, isAdmin ? 20 : 8);
-    const selectedWeight = selectedCats.reduce((acc, c) => acc + Math.max(1, Number(c.weight) || 10), 0) || 1;
-    const allocations = selectedCats.map((cat, idx) => {
-      const exact = (Math.max(1, Number(cat.weight) || 10) / selectedWeight) * totalQuestions;
-      return { cat, idx, floor: Math.floor(exact), remainder: exact - Math.floor(exact) };
-    });
-    let remaining = totalQuestions - allocations.reduce((sum, item) => sum + item.floor, 0);
-    [...allocations]
-      .sort((a, b) => b.remainder - a.remainder)
-      .slice(0, remaining)
-      .forEach((item) => { item.floor += 1; });
-    const weightedTargets = allocations
-      .map(({ cat, floor }) => {
+    const shares = allocateQuestionShares(
+      selectedCats.map((cat) => cat.weight),
+      totalQuestions
+    );
+    const weightedTargets = selectedCats
+      .map((cat, idx) => {
         const catTasks = (Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks || {})).filter(Boolean);
         const pickTask = catTasks.find((t) => !t.completed) || catTasks[0];
         return {
           catId: cat.id,
-          taskId: pickTask?.id || null,
+          taskId: pickTask?.id ?? null,
           materia: cat.name,
           assunto: pickTask?.title || pickTask?.text || 'Conteúdo Geral do Edital',
-          share: Math.max(1, floor),
+          share: shares[idx],
         };
       });
 
@@ -1131,8 +1126,8 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
             groups[key] = {
               materia: effMateria,
               assunto: effAssunto,
-              categoryId: resolved.realCategoryId || null,
-              taskId: resolved.realTaskId || null,
+              categoryId: resolved.realCategoryId ?? null,
+              taskId: resolved.realTaskId ?? null,
               correct: 0,
               total: 0,
               qs: [],
@@ -1470,13 +1465,13 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
         if (form.categoryId === 'mixed') {
           const meta = resolveMixedQuestionMeta(q, idx, form.targets, cats);
           resolvedMateria = meta.materia || 'Geral';
-          const matchedCat = (meta.realCategoryId && cats.find((c) => c && String(c.id) === String(meta.realCategoryId))) ||
+          const matchedCat = (meta.realCategoryId != null && cats.find((c) => c && String(c.id) === String(meta.realCategoryId))) ||
             cats.find((c) => c && isSubjectMatch(c.name, resolvedMateria));
           if (matchedCat) {
             resolvedMateria = matchedCat.name;
             resolvedCatId = matchedCat.id;
           } else {
-            resolvedCatId = meta.realCategoryId || null;
+            resolvedCatId = meta.realCategoryId ?? null;
           }
         }
         const key = normalize(resolvedMateria) || 'geral';
@@ -1531,7 +1526,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
           decks.push({
             id: generateId('deck'),
             name: deckName,
-            categoryId: group.categoryId || null,
+            categoryId: group.categoryId ?? null,
             subject: group.subject,
             cards: newCards,
             createdAt: nowIso,

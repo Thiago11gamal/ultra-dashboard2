@@ -496,7 +496,7 @@ export default function Flashcards() {
         rating,
         studyDeck.subject || studyDeck.name,
         0.5,
-        studyDeck.categoryId || null
+        studyDeck.categoryId ?? null
       );
     }
 

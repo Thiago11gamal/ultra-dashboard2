@@ -58,18 +58,65 @@ function stripTrailingCommasOutsideStrings(jsonText) {
   return out;
 }
 
+function normalizeChoiceLetter(raw) {
+  const trimmed = String(raw ?? '').trim().toUpperCase();
+  if (/^[A-E]$/.test(trimmed)) return trimmed;
+  const match = /^(?:ALTERNATIVA|LETRA|OP[CÇ][AÃ]O|GABARITO|RESPOSTA|ITEM)?\s*[:=.-]*\s*\(?([A-E])\)?(?:\b|[).:-]|$)/i.exec(trimmed);
+  if (match) return match[1].toUpperCase();
+  if (/^CERTO\b/i.test(trimmed)) return 'C';
+  if (/^ERRADO\b/i.test(trimmed)) return 'E';
+  return '';
+}
+
+function normalizeQuestion(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const enunciado = item.enunciado ?? item.statement ?? item.question ?? item.pergunta;
+  if (typeof enunciado !== 'string' || !enunciado.trim()) return null;
+
+  const rawChoices = item.alternativas ?? item.choices ?? item.options ?? item.alternatives;
+  if (!Array.isArray(rawChoices) || rawChoices.length < 2) return null;
+  const seen = new Set();
+  const alternativas = rawChoices
+    .map((choice) => {
+      const letra = normalizeChoiceLetter(choice?.letra ?? choice?.letter ?? choice?.label ?? choice?.key);
+      const texto = choice?.texto ?? choice?.text ?? choice?.content ?? choice?.option ?? choice?.value;
+      return {
+        letra,
+        texto: typeof texto === 'string' ? texto.trim() : '',
+      };
+    })
+    .filter((choice) => {
+      if (!/^[A-E]$/.test(choice.letra) || !choice.texto || seen.has(choice.letra)) return false;
+      seen.add(choice.letra);
+      return true;
+    });
+  if (alternativas.length < 2) return null;
+
+  const correta = normalizeChoiceLetter(
+    item.alternativa_correta ?? item.correctAnswer ?? item.answer ?? item.correct
+  );
+  if (!/^[A-E]$/.test(correta) || !alternativas.some((choice) => choice.letra === correta)) return null;
+
+  const dificuldade = String(item.dificuldade ?? item.difficulty ?? 'medio').trim().toLowerCase();
+  const normalized = {
+    enunciado: enunciado.trim(),
+    alternativas,
+    alternativa_correta: correta,
+    justificativa: String(item.justificativa ?? item.explanation ?? item.rationale ?? '').trim(),
+    materia: String(item.materia ?? item.subject ?? '').trim(),
+    assunto: String(item.assunto ?? item.topic ?? '').trim(),
+    dificuldade: ['facil', 'medio', 'dificil', 'expert'].includes(dificuldade) ? dificuldade : 'medio',
+  };
+  if (typeof item.id === 'string' && item.id.trim()) normalized.id = item.id.trim();
+  return normalized;
+}
+
 function extractValidQuestionsArray(parsed) {
   const list = Array.isArray(parsed)
     ? parsed
     : (parsed && typeof parsed === 'object' ? (parsed.questions || parsed.questoes) : null);
   if (!Array.isArray(list) || list.length === 0) return null;
-  const valid = list.filter((item) =>
-    item &&
-    typeof item === 'object' &&
-    !Array.isArray(item) &&
-    typeof (item.enunciado || item.statement || item.question || item.pergunta) === 'string' &&
-    String(item.enunciado || item.statement || item.question || item.pergunta).trim().length > 0
-  );
+  const valid = list.map(normalizeQuestion).filter(Boolean);
   return valid.length > 0 ? valid : null;
 }
 

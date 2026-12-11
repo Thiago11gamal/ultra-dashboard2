@@ -84,6 +84,10 @@ const isAnalysisEqual = (a, b, seen = new WeakSet(), depth = 0) => {
 
 const getSafeCategoryKey = (value) => {
     if (value === null || value === undefined || value === '') return '';
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    if (value && typeof value === 'object' && value.id != null) {
+        if (typeof value.id === 'number' && Number.isFinite(value.id)) return String(value.id);
+    }
     const id = getSafeId(value);
     if (!id || id === 'task-null-sentinel') return '';
     return String(id).trim();
@@ -288,7 +292,7 @@ export default function Coach() {
 
         // RATE-LIMIT: Evita loops por categoria se métricas forem emitidas em sequência rápida
         const now = Date.now();
-        const normalizedCategoryId = getSafeCategoryKey(metric?.categoryId || metric?.categoryName);
+        const normalizedCategoryId = getSafeCategoryKey(metric?.categoryId ?? metric?.categoryName);
         if (!normalizedCategoryId) return;
         const storageCategoryKey = getCalibrationKey(normalizedCategoryId) || normalizedCategoryId;
 
@@ -570,15 +574,15 @@ export default function Coach() {
 
         categories.forEach(cat => {
             if (!cat) return;
-            const canonicalKey = getSafeCategoryKey(cat.id || cat.name);
+            const canonicalKey = getSafeCategoryKey(cat.id ?? cat.name);
             if (!canonicalKey || seenCanonical.has(canonicalKey)) return;
             seenCanonical.add(canonicalKey);
 
             const candidateKeys = [
-                cat.id && String(cat.id),
-                cat.id && getSafeCategoryKey(cat.id),
-                cat.id && getCalibrationKey(cat.id),
-                cat.id && getCalibrationKey(getSafeCategoryKey(cat.id)),
+                cat.id != null && String(cat.id),
+                cat.id != null && getSafeCategoryKey(cat.id),
+                cat.id != null && getCalibrationKey(cat.id),
+                cat.id != null && getCalibrationKey(getSafeCategoryKey(cat.id)),
                 cat.name && String(cat.name),
                 cat.name && getSafeCategoryKey(cat.name),
                 cat.name && getCalibrationKey(cat.name),
@@ -738,7 +742,7 @@ export default function Coach() {
                     flashcardDecks,
                     flashcardDue,
                     onCalibrationMetric: (metric) => {
-                        const rawKey = getSafeCategoryKey(metric?.categoryId || metric?.categoryName);
+                        const rawKey = getSafeCategoryKey(metric?.categoryId ?? metric?.categoryName);
                         const dedupKey = rawKey ? (getCalibrationKey(rawKey) || rawKey) : '';
                         if (dedupKey && !collectedMetricKeys.has(dedupKey)) {
                             collectedMetricKeys.add(dedupKey);
@@ -864,7 +868,7 @@ export default function Coach() {
                                 const srcId = taskCandidate.sourceTaskId ? String(taskCandidate.sourceTaskId) : '';
                                 const cid = taskCandidate.categoryId;
                                 const matchedCat = categories.find(c => c && (
-                                    (cid && c.id && String(c.id) === String(cid)) ||
+                                    (cid != null && c.id != null && String(c.id) === String(cid)) ||
                                     (taskCandidate.category && c.name && isSubjectMatch(c.name, taskCandidate.category))
                                 ));
                                 if (!matchedCat) return false;
@@ -911,10 +915,10 @@ export default function Coach() {
 
                             const isTaskCategoryValid = (taskItem) => {
                                 const cid = taskItem?.categoryId;
-                                if (!cid || ['geral', 'default'].includes(String(cid))) return true;
+                                if (cid == null || cid === '' || ['geral', 'default'].includes(String(cid))) return true;
                                 const safeCid = getSafeCategoryKey(cid);
                                 return categories.some(c => c && (
-                                    (c.id && String(c.id) === String(cid)) ||
+                                    (c.id != null && String(c.id) === String(cid)) ||
                                     (safeCid && getSafeCategoryKey(c.id) === safeCid) ||
                                     (taskItem?.category && c.name && isSubjectMatch(c.name, taskItem.category))
                                 ));
@@ -1387,13 +1391,13 @@ export function RaioXDashboard({ data }) {
 
     const isActiveCategoryEntry = useCallback((rawCat) => {
         if (activeCategoryIds.size === 0) return true;
-        if (!rawCat) return false;
+        if (rawCat == null || rawCat === '') return false;
         const safeId = getSafeCategoryKey(rawCat);
         return activeCategoryIds.has(String(rawCat)) ||
             (safeId && activeCategoryIds.has(safeId)) ||
             (safeId && activeCategoryIds.has(normalize(safeId))) ||
             categories.some(c => c && (
-                (c.id && (String(c.id) === String(rawCat) || getCalibrationKey(c.id) === getCalibrationKey(rawCat))) ||
+                (c.id != null && (String(c.id) === String(rawCat) || getCalibrationKey(c.id) === getCalibrationKey(rawCat))) ||
                 (c.name && isSubjectMatch(c.name, rawCat))
             ));
     }, [activeCategoryIds, categories]);
@@ -1420,7 +1424,7 @@ export function RaioXDashboard({ data }) {
                     return (cid && (cid === String(categoryId) || cid === safeCatKey || getCalibrationKey(cid) === calCatId || (calSafeCatKey && getCalibrationKey(cid) === calSafeCatKey))) ||
                         (cname && (cname === String(categoryId) || cname === safeCatKey || getCalibrationKey(cname) === calCatId || isSubjectMatch(cname, categoryId)));
                 });
-                const canonicalId = getSafeCategoryKey(matchedCategory?.id || matchedCategory?.name || categoryId) || String(categoryId);
+                const canonicalId = getSafeCategoryKey(matchedCategory?.id ?? matchedCategory?.name ?? categoryId) || String(categoryId);
                 const prev = mergedByCanonical.get(canonicalId) || { categoryId: canonicalId, matchedCategory, rows: [] };
                 prev.rows.push(...rows);
                 mergedByCanonical.set(canonicalId, prev);
@@ -1439,7 +1443,7 @@ export function RaioXDashboard({ data }) {
                     return (cid && (cid === String(opKey) || cid === safeOpKey || getCalibrationKey(cid) === calOpKey)) ||
                         (cname && (cname === String(opKey) || cname === safeOpKey || getCalibrationKey(cname) === calOpKey || isSubjectMatch(cname, opKey)));
                 });
-                const canonicalId = getSafeCategoryKey(matchedCategory?.id || matchedCategory?.name || opKey) || String(opKey);
+                const canonicalId = getSafeCategoryKey(matchedCategory?.id ?? matchedCategory?.name ?? opKey) || String(opKey);
                 if (!mergedByCanonical.has(canonicalId)) {
                     mergedByCanonical.set(canonicalId, {
                         categoryId: canonicalId,
@@ -1522,7 +1526,7 @@ export function RaioXDashboard({ data }) {
     const calibratedCategoryKeys = useMemo(() => {
         const set = new Set();
         calibrationSummary.forEach(row => {
-            if (row.categoryId) {
+            if (row.categoryId != null) {
                 set.add(String(row.categoryId));
                 const sKey = getSafeCategoryKey(row.categoryId);
                 if (sKey) set.add(sKey);

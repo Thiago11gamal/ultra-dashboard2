@@ -114,12 +114,16 @@ const normalizeHistoryEntry = (h, catMax = 100, catMin = 0, options = {}) => {
     syntheticVolume = true;
   }
 
+  const rawBlanks = Math.max(0, Number(h.blanks) || 0);
+  const blanks = total > 0 ? Math.min(Math.max(0, total - correct), rawBlanks) : 0;
+
   const normalizedScore = Number(clampedScore.toFixed(2));
   const out = {
     ...h,
     score: normalizedScore,
     total,
     correct,
+    blanks,
     syntheticVolume,
   };
 

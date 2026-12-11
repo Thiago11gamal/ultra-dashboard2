@@ -19,7 +19,8 @@ export const RX_BOLD = /(\*\*.*?\*\*)/g;
 
 // FIX (C2): Limpeza de ruído sem lookbehind e sem comer espaços em palavras adjacentes.
 export const RX_NOISE_ACTION =
-  /(^|\s)(Revisão Geral Complementar|Revisão Complementar|CRUZEIRO SEGURO|Revisão Necessária|ANOMALIA|TREINO RÁPIDO|Novo|Prioridade|\d+\s*%\s*de acerto)(?=\s|$)/gi;
+  /(^|\s)(Revisão Geral Complementar|Revisão Complementar|CRUZEIRO SEGURO|Revisão Necessária|TREINO RÁPIDO|\d+\s*%\s*de acerto)(?=\s|$)/gi;
+export const RX_NOISE_TAG = /(^|\s)(ANOMALIA|NOVO|PRIORIDADE)(?=\s|$)/g;
 
 export function cleanCoachNoise(text) {
   if (!text) return '';
@@ -31,6 +32,7 @@ export function cleanCoachNoise(text) {
   do {
     prev = cur;
     cur = cur.replace(RX_NOISE_ACTION, ' ');
+    cur = cur.replace(RX_NOISE_TAG, ' ');
     iterations++;
   } while (cur !== prev && iterations < MAX_ITERATIONS);
   const result = cur.replace(/\s{2,}/g, ' ').trim();

@@ -228,8 +228,10 @@ export default function AICoachWidget({ suggestion }) {
 
     // Check if category is degraded from calibrationOps
     const calibrationOps = activeContest?.calibrationOps || {};
-    const safeCatId = suggestion.id || suggestion.categoryId || suggestion.name || suggestion.subject;
-    const canonicalSafeId = getSafeId(safeCatId);
+    const safeCatId = suggestion.id ?? suggestion.categoryId ?? suggestion.name ?? suggestion.subject;
+    const canonicalSafeId = typeof safeCatId === 'number' && Number.isFinite(safeCatId)
+        ? String(safeCatId)
+        : getSafeId(safeCatId);
     const isDegraded = Boolean(
         (suggestion.id && (calibrationOps[suggestion.id]?.degraded || calibrationOps[getSafeId(suggestion.id)]?.degraded)) ||
         (suggestion.categoryId && (calibrationOps[suggestion.categoryId]?.degraded || calibrationOps[getSafeId(suggestion.categoryId)]?.degraded)) ||

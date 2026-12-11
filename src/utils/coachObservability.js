@@ -162,7 +162,7 @@ export function extractObservabilitySeries(simulados = [], options = {}) {
   const seenRawIds = new Set();
   const seenDayScores = new Set();
   const deduped = candidates.filter((entry) => {
-    const rawId = entry.simulado?.id && !String(entry.simulado.id).startsWith('legacy-')
+    const rawId = entry.simulado?.id != null && !String(entry.simulado.id).startsWith('legacy-')
       ? `id:${entry.simulado.id}`
       : null;
     const normSubjSig = isGenericOrMixedKey(entry.subjectKey, entry.simulado?.categoryId)

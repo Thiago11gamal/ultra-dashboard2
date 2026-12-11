@@ -115,7 +115,7 @@ export function validateAIQuestion(question) {
   if (!VALID_LETTERS.includes(correta)) return null;
   if (!alternativas.some((alt) => alt.letra === correta)) return null;
 
-  const rawId = String(question.id || '').trim();
+  const rawId = String(question.id ?? '').trim();
   const safeId = rawId && !/^q\d+$/i.test(rawId) ? rawId : safeRandomId();
 
   return {

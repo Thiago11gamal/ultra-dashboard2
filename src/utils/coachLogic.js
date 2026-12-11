@@ -1612,7 +1612,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
         normalizedScore: normalized,
         recommendation,
         details: {
-            categoryId: metrics.categoryId || metrics.safeCategory?.id || null,
+            categoryId: metrics.categoryId ?? metrics.safeCategory?.id ?? null,
             averageScore: safeFixedNumber(averageScore),
             globalProjectedMean: globalProjectedMean != null ? safeFixedNumber(globalProjectedMean, 1) : null,
             daysSinceLastStudy,
@@ -1753,7 +1753,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
     if (result.details?.monteCarlo && options && typeof options.onCalibrationMetric === 'function') {
         try {
             options.onCalibrationMetric({
-                categoryId: metrics.categoryId || null,
+                categoryId: metrics.categoryId ?? null,
                 categoryName: metrics.safeCategory?.name || metrics.categoryName || 'Disciplina',
                 timestamp: Date.now(),
                 avgBrier: result.details.monteCarlo.avgBrier,
@@ -2128,7 +2128,7 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
             try {
                 options.onCoachEvaluationSnapshot({
                     timestamp: Date.now(),
-                    categoryId: metrics.categoryId || null,
+                    categoryId: metrics.categoryId ?? null,
                     categoryName: metrics.safeCategory?.name || null,
                     normalizedScore: result.normalizedScore,
                     probability: result.details?.monteCarlo?.probability ?? null,
@@ -2157,7 +2157,7 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
                 const mcDetails = result.details?.monteCarlo || null;
                 options.onCoachObservability({
                     timestamp: Date.now(),
-                    categoryId: metrics.categoryId || null,
+                    categoryId: metrics.categoryId ?? null,
                     categoryName: metrics.safeCategory?.name || null,
                     normalizedScore: result.normalizedScore,
                     probability: mcDetails?.probability ?? null,
@@ -3388,7 +3388,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                         activeTask = {
                             id: `${safeCatKey}-syllabus-${safeSlug}-${hashString(`${safeCatKey}|syllabus|${title}`)}`,
                             actionType: 'weak_topic_practice',
-                            sourceTaskId: syllabusTask.id || null,
+                            sourceTaskId: syllabusTask.id ?? null,
                             text: `${cat.name}: ${getPriorityLabel(syllabusPriority)}[Avanço de Edital — ${title}]`,
                             completed: false,
                             status: 'pending',

@@ -66,13 +66,13 @@ const subtopics = useMemo(() => {
             if (!rawName) return;
             const normName = normalizeTopicKey(rawName);
             const key = `${catId}:::${normName}`;
-            if (tsk?.id) {
+            if (tsk?.id != null) {
                 taskIdToKeyMap[`${catId}:::${String(tsk.id).trim()}`] = key;
             }
             if (!topicMap[key]) {
                 topicMap[key] = {
                     id: key,
-                    taskId: tsk?.id || null,
+                    taskId: tsk?.id ?? null,
                     name: rawName,
                     completed: Boolean(tsk?.completed),
                     priority: tsk?.priority || null,

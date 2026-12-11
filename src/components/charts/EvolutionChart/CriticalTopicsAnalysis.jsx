@@ -320,6 +320,15 @@ export const CriticalTopicsAnalysis = React.memo(({
         const data = rawData.filter(d => Math.round(d.value * 10) > 0).sort((a, b) => b.value - a.value);
         const displayedData = data.slice(0, 10);
         const displayedTotal = displayedData.reduce((sum, item) => sum + item.value, 0);
+        const percentageRows = displayedData.map((item, idx) => {
+            const exact = displayedTotal > 0 ? (item.value / displayedTotal) * 100 : 0;
+            return { idx, floor: Math.floor(exact), remainder: exact - Math.floor(exact) };
+        });
+        let percentageDiff = 100 - percentageRows.reduce((sum, row) => sum + row.floor, 0);
+        [...percentageRows]
+            .sort((a, b) => b.remainder - a.remainder)
+            .slice(0, percentageDiff)
+            .forEach((row) => { row.floor += 1; });
         return displayedData.map((item, i, arr) => {
             const isLong = item.name.length > 24;
             return {
@@ -327,7 +336,7 @@ export const CriticalTopicsAnalysis = React.memo(({
                 fullName: item.name,
                 name: isLong ? item.name.substring(0, 22) + '...' : item.name,
                 color: PALETTE[Math.min(PALETTE.length - 1, Math.floor((i / (arr.length > 1 ? arr.length - 1 : 1)) * (PALETTE.length - 1)))],
-                percentage: displayedTotal > 0 ? Math.round((item.value / displayedTotal) * 100) : 0,
+                percentage: percentageRows[i]?.floor || 0,
                 displayValue: Math.round(item.value * 10) / 10
             };
         });

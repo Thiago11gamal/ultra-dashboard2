@@ -66,8 +66,8 @@ export default function ErrorNotebook({
         list.push({
           uid: `${row.id || row.batchId || 'row'}-${q.id || idx}`,
           rowId: row.id,
-          categoryId: row.categoryId || null,
-          taskId: row.taskId || null,
+          categoryId: row.categoryId ?? null,
+          taskId: row.taskId ?? null,
           subject,
           topic,
           date: dateStr,
@@ -131,7 +131,7 @@ export default function ErrorNotebook({
       cardsBySubject[subj].push({
         id: generateId('card'),
         sourceErrorUid: err.uid,
-        categoryId: err.categoryId || null,
+        categoryId: err.categoryId ?? null,
         front: front.slice(0, 260),
         back: back.slice(0, 360),
         interval: 1,

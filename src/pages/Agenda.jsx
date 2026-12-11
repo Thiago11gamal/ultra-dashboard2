@@ -434,7 +434,7 @@ export default function Agenda() {
       time: form.time,
       title: form.title.trim(),
       subject: form.subject,
-      categoryId: categories.find(category => category?.name === form.subject)?.id || null,
+      categoryId: categories.find(category => category?.name === form.subject)?.id ?? null,
       duration: Math.max(1, Math.round(Number(form.duration) || 60)),
       notes: form.notes.trim(),
       createdAt: new Date().toISOString()

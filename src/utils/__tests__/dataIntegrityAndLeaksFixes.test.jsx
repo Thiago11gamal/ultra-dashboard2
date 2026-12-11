@@ -92,6 +92,25 @@ describe('Auditoria de Integridade de Dados & Vazamentos — Regressão', () => 
     expect(lastRows[0].scoreUnit).toBe('pct');
   });
 
+  it('2b. SimuladoAnalysis usa acertos e total na ordem correta ao editar o total', () => {
+    const onRowsChange = vi.fn();
+    render(
+      <SimuladoAnalysis
+        rows={[{ id: 'r1', subject: 'Penal', topic: 'Dolo', correct: 5, total: 10, blanks: 0 }]}
+        onRowsChange={onRowsChange}
+        viewMode="form"
+      />
+    );
+
+    const spinbuttons = screen.getAllByRole('spinbutton');
+    fireEvent.change(spinbuttons[1], { target: { value: '7' } });
+
+    const lastRows = onRowsChange.mock.calls.at(-1)[0];
+    expect(lastRows[0].correct).toBe(5);
+    expect(lastRows[0].total).toBe(7);
+    expect(lastRows[0].scorePct).toBeCloseTo(71.4286, 3);
+  });
+
   it('3. Notes não duplica acertos/totais quando history e simuladoRows compartilham o mesmo dia', () => {
     useAppStore.getState().setAppState({
       activeId: 'c1',

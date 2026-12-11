@@ -214,7 +214,7 @@ export function parseTaskDisplay(rawText, categoryName = '', categoryObj = null)
         targetCategory = categoryObj.find(c => {
             if (!c) return false;
             const cName = String(c.name || '').trim().toLowerCase();
-            const cId = String(c.id || '').trim();
+            const cId = String(c.id ?? '').trim();
             const matchName1 = String(categoryName || '').trim().toLowerCase();
             const matchName2 = String(categoryPart || '').trim().toLowerCase();
             return (matchName1 && cName === matchName1) ||

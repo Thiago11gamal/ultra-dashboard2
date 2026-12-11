@@ -776,7 +776,7 @@ export default function Simulados() {
       setDrillErrors({
         id: location?.key || `${incomingFocusDrill.subject || ''}-${incomingFocusDrill.topic || ''}`,
         items: [{
-          categoryId: incomingFocusDrill.categoryId || null,
+          categoryId: incomingFocusDrill.categoryId ?? null,
           subject: incomingFocusDrill.subject || 'Geral',
           topic: incomingFocusDrill.topic || 'Geral',
         }]
@@ -807,7 +807,7 @@ export default function Simulados() {
       rows.push({
         id: generateId('errrow'),
         batchId: generateId('errbatch'),
-        categoryId: matchedCat?.id || errPayload.categoryId || null,
+        categoryId: matchedCat?.id ?? errPayload.categoryId ?? null,
         subject: matchedCat?.name || errPayload.subject || 'Geral',
         topic: errPayload.topic || 'Geral',
         date: todayKey,

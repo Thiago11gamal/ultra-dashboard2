@@ -23,7 +23,7 @@ export function getSimuladoRowTotal(row) {
 export function isAISimuladoRow(row) {
   if (!row || row.source === 'manual-error-notebook' || row.source === 'manual') return false;
   if (row.source === 'ai-generated' || row.type === 'ai-simulado') return true;
-  if (row.type === 'auto-analyzer' || String(row.id || '').startsWith('manual')) return false;
+  if (row.type === 'auto-analyzer' || String(row.id ?? '').startsWith('manual')) return false;
   return Boolean(row.batchId || row.isAuto === true);
 }
 
@@ -400,10 +400,9 @@ export function reconcileContestCategoriesHistory(
       const dateKey = safeDateKey(h?.date || h?.createdAt);
       if (!dateKey) return;
       const existingBatches = Array.from(new Set([
-        ...(h.batchId ? [String(h.batchId)] : []),
-        ...(Array.isArray(h.batchIds) ? h.batchIds.filter(Boolean).map(String) : [])
+        ...(h.batchId != null ? [String(h.batchId)] : []),
+        ...(Array.isArray(h.batchIds) ? h.batchIds.filter((id) => id != null).map(String) : [])
       ]));
-      const hBlanks = Math.max(0, Number(h.blanks) || 0);
       const hPenalty = Math.max(0, Number(h.penaltyPerWrong ?? contestPenalty) || 0);
       const hTopics = Array.isArray(h.topics) ? h.topics : Object.values(h.topics || {});
       const hTotal = Math.max(0, Number(h.total) || 0);
@@ -411,10 +410,13 @@ export function reconcileContestCategoriesHistory(
       const hasExplicitHCorr = !h.isPercentage && rawHCorr !== undefined && rawHCorr !== null && String(rawHCorr).trim() !== '' && Number.isFinite(Number(rawHCorr));
       const hSafeScore = getSafeScore(h, catMax, catMin);
       const hCorrect = hasExplicitHCorr
-        ? Math.min(hTotal > 0 ? hTotal : Infinity, Math.max(0, Number(rawHCorr) || 0))
+        ? (hTotal > 0 ? Math.min(hTotal, Math.max(0, Number(rawHCorr) || 0)) : 0)
         : (hTotal > 0 && Number.isFinite(hSafeScore) && catRange > 0
           ? Math.round(Math.max(0, Math.min(1, (hSafeScore - catMin) / catRange)) * hTotal)
           : 0);
+      const hBlanks = hTotal > 0
+        ? Math.min(Math.max(0, hTotal - hCorrect), Math.max(0, Number(h.blanks) || 0))
+        : 0;
       const hTime = Math.max(0, Number(h.timeSpent) || 0);
       const hTimedQ = hTime > 0
         ? (Number(h.timedQuestoes) > 0 ? Math.max(0, Number(h.timedQuestoes)) : hTotal)
@@ -424,11 +426,11 @@ export function reconcileContestCategoriesHistory(
       const prev = mergedHistoryMap[dateKey];
       if (!prev) {
         mergedHistoryMap[dateKey] = {
-          ...(h.id ? { id: h.id } : {}),
-          ...(existingBatches.length > 0 ? { batchId: h.batchId || existingBatches[existingBatches.length - 1], batchIds: existingBatches } : {}),
+          ...(h.id != null ? { id: h.id } : {}),
+          ...(existingBatches.length > 0 ? { batchId: h.batchId ?? existingBatches[existingBatches.length - 1], batchIds: existingBatches } : {}),
           date: dateKey,
-          correct: h.correct,
-          total: h.total,
+          correct: hCorrect,
+          total: hTotal,
           ...(hBlanks > 0 ? { blanks: hBlanks } : {}),
           penaltyPerWrong: hPenalty,
           ...(h.netPoints !== undefined ? { netPoints: h.netPoints } : {}),
@@ -705,7 +707,7 @@ export function computeCategorySimCounts(categories = [], rawSimulados = [], raw
     : 0;
 
   return safeCategories.filter(Boolean).map(cat => {
-    const catName = cat.name || cat.id || '';
+    const catName = cat.name ?? cat.id ?? '';
     const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, contestMaxScore, contestMinScore);
     const catStatsHistory = Array.isArray(cat.simuladoStats?.history)
       ? cat.simuladoStats.history
@@ -739,7 +741,7 @@ export function computeCategorySimCounts(categories = [], rawSimulados = [], raw
           if (bid) catAttempts.add(`b_${bid}`);
         }
       } else {
-        catAttempts.add(h.id ? `id_${h.id}` : `hist_${dStr || 'nodate'}_${idx}`);
+        catAttempts.add(h.id != null ? `id_${h.id}` : `hist_${dStr || 'nodate'}_${idx}`);
       }
     });
 

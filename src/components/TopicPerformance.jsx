@@ -21,7 +21,7 @@ export default function TopicPerformance({
             tasks: (Array.isArray(c?.tasks) ? c.tasks : Object.values(c?.tasks || {})).filter(Boolean),
         }));
     }, [categories]);
-    const [selectedCategoryId, setSelectedCategoryId] = useState(() => safeCategories[0]?.id || '');
+    const [selectedCategoryId, setSelectedCategoryId] = useState(() => safeCategories[0]?.id ?? '');
 
     const effectiveCategoryId = (safeCategories.length > 0 && !safeCategories.find(c => c.id === selectedCategoryId))
         ? safeCategories[0].id

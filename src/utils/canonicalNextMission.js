@@ -36,7 +36,7 @@ function matchCategoryAndSyllabusTask(candidate, normalizedCategories, { allowFa
   );
   if (pendingTasks.length === 0) return null;
 
-  const sourceTaskId = candidate.sourceTaskId || candidate.taskId || candidate.id || null;
+  const sourceTaskId = candidate.sourceTaskId ?? candidate.taskId ?? candidate.id ?? null;
   const rawTopic = String(candidate.topicName || parsed.topic || candidate.title || candidate.text || '')
     .replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '')
     .trim();

@@ -27,7 +27,7 @@ export const createMonteCarloSlice = (set) => ({
 
       const targetDateStr = snapshot.date;
       if (!targetDateStr) return;
-      const targetCategoryId = snapshot.categoryId || null;
+      const targetCategoryId = snapshot.categoryId ?? null;
       const existingHistory = Array.isArray(activeData.monteCarloHistory)
         ? activeData.monteCarloHistory
         : Object.values(activeData.monteCarloHistory || {});
@@ -37,7 +37,7 @@ export const createMonteCarloSlice = (set) => ({
         const hDateKey = getDateKey(normalizeDate(h.date));
         if (!hDateKey || !targetDateStr) return false;
         return hDateKey === targetDateStr &&
-          (h.categoryId || null) === targetCategoryId;
+          (h.categoryId ?? null) === targetCategoryId;
       });
 
       let newHistory;

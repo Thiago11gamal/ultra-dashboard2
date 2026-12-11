@@ -700,7 +700,7 @@ export function buildCoachOrchestratorDashboard(result = {}) {
       ],
       focus: focus
         ? {
-          id: focus.id || null,
+          id: focus.id ?? null,
           name: focus.name || focus.categoryName || null,
           normalizedScore: cleanUrgency,
           recommendation: focus.urgency?.recommendation ?? null,
@@ -710,16 +710,16 @@ export function buildCoachOrchestratorDashboard(result = {}) {
         }
         : null,
       tasks: validTasks.slice(0, 12).map((task) => ({
-        id: task?.id || null,
+        id: task?.id ?? null,
         text: task?.text || null,
         priority: ['high', 'medium', 'low'].includes(task?.priority) ? task.priority : 'medium',
-        categoryId: task?.categoryId || null,
+        categoryId: task?.categoryId ?? null,
         categoryName: task?.catName || task?.category || null,
         topicName: task?.topicName || null,
       })),
       bestTask: safeResult.bestTask
         ? {
-          id: safeResult.bestTask.id || null,
+          id: safeResult.bestTask.id ?? null,
           text: safeResult.bestTask.text || null,
           priority: safeResult.bestTask.priority || null,
           catName: safeResult.bestTask.catName || null,

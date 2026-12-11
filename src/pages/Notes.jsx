@@ -436,7 +436,7 @@ function NotesContentForContest({ navigate }) {
                                             onClick={() => navigate?.('/flashcards', {
                                                 state: {
                                                     focusSubject: note.subject || 'Geral',
-                                                    focusCategoryId: note.categoryId || null,
+                                                    focusCategoryId: note.categoryId ?? null,
                                                     prefillCard: {
                                                         deckName: `Resumos — ${note.subject || 'Geral'}`,
                                                         front: note.title || 'Pergunta do resumo',

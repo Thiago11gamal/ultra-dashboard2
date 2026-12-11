@@ -106,7 +106,7 @@ export const displaySubject = (name, categories = []) => {
       const byNormName = catList.find(c => c && normalize(c.name || '') === normName);
       if (byNormName?.name) return byNormName.name;
 
-      const byNormId = catList.find(c => c && normalize(String(c.id || '')) === normName);
+      const byNormId = catList.find(c => c && normalize(String(c.id ?? '')) === normName);
       if (byNormId?.name) return byNormId.name;
     }
     const norm = normalize(nameStr);

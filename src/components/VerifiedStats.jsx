@@ -960,7 +960,8 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
                 if (
                     a.sampleCount === null || a.sampleCount === undefined || a.sampleCount === '' ||
                     a.variance === null || a.variance === undefined || a.variance === '' ||
-                    !Number.isFinite(sampleCount) || sampleCount < 2 || !Number.isFinite(variance)
+                    !Number.isFinite(sampleCount) || sampleCount < 2 ||
+                    !Number.isFinite(variance) || variance < 0
                 ) return;
                 const df = sampleCount - 1;
                 weightedVarSum += variance * df;

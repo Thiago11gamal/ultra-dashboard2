@@ -491,9 +491,10 @@ export function buildTaskCausalEvents(categories = [], simulados = [], options =
  * Constrói eventos causais segmentados por modalidade de estudo (`studyMode`: teoria, questoes, revisao, lei_seca, discursiva).
  */
 export function buildStudyModeCausalEvents(simulados = [], studyLogs = [], options = {}) {
-  const safeLogs = safeArray(studyLogs).filter((l) => l && l.type !== 'flashcard' && typeof l.studyMode === 'string' && normalize(l.studyMode));
+  const normalizeMode = (value) => normalize(value).replace(/\s+/g, '_');
+  const safeLogs = safeArray(studyLogs).filter((l) => l && l.type !== 'flashcard' && typeof l.studyMode === 'string' && normalizeMode(l.studyMode));
   if (safeLogs.length === 0) return [];
-  const modes = Array.from(new Set(safeLogs.map((l) => normalize(l.studyMode)).filter(Boolean)));
+  const modes = Array.from(new Set(safeLogs.map((l) => normalizeMode(l.studyMode)).filter(Boolean)));
   const modeEvents = [];
   const configuredMinMode = Number(options.minTreatmentMinutes);
   const minModeMins = Number.isFinite(configuredMinMode) && configuredMinMode > 0
@@ -510,7 +511,7 @@ export function buildStudyModeCausalEvents(simulados = [], studyLogs = [], optio
   );
 
   modes.forEach((mode) => {
-    const modeLogs = safeLogs.filter((l) => normalize(l.studyMode) === mode);
+    const modeLogs = safeLogs.filter((l) => normalizeMode(l.studyMode) === mode);
     const rawEv = buildStudyVolumeCausalEvents(simulados, modeLogs, {
       ...options,
       minTreatmentMinutes: minModeMins,
@@ -669,13 +670,13 @@ export function buildCausalEventsFromHistory(
     ...options,
     categories,
     categoryName: options.categoryName || null,
-    categoryId: options.categoryId || null,
+    categoryId: options.categoryId ?? null,
   });
   const studyModeEvents = buildStudyModeCausalEvents(effectiveSimuladosForVolume, studyLogs, {
     ...options,
     categories,
     categoryName: options.categoryName || null,
-    categoryId: options.categoryId || null,
+    categoryId: options.categoryId ?? null,
   });
 
   // ✅ FIX: Validar eventos antes de combinar
@@ -748,7 +749,7 @@ export function runCausalPolicyCycle(input = {}) {
 
   let candidates = candidatesFromWeakTopics(topics, category || {}, input.options || {});
   candidates = addSystemActionCandidates(candidates, input.metrics || {}, {
-    categoryId: category?.id || null,
+    categoryId: category?.id ?? null,
     categoryName: category?.name || null,
   });
 
@@ -811,7 +812,7 @@ export function rerankCoachTasksWithCausalPolicy(tasks = [], causalModel = null,
         id: getCandidateKey(task, index),
         type: actionType,
         name: task?.text || task?.topicName || `Tarefa ${index + 1}`,
-        categoryId: task?.categoryId || null,
+        categoryId: task?.categoryId ?? null,
         categoryName: task?.catName || task?.category || null,
         decisionUtility: priorityToUtility(task?.priority, index, safeTasks.length, task),
         features: {

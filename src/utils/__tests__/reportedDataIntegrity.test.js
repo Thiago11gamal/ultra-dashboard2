@@ -5,6 +5,9 @@ import { quarantineRaw } from '../storageSafe.js';
 import { normalizeTaskStatus } from '../coachText.js';
 import { extractObservabilitySeries } from '../coachObservability.js';
 import { evaluateContestMaturity } from '../../engine/adaptive/adaptiveMaturityEngine.js';
+import { repairContestHistory } from '../../store/schemas.js';
+import { reconcileContestCategoriesHistory } from '../simuladoReconciler.js';
+import { computeCategoryDiagnostics } from '../../engine/diagnostics.js';
 
 describe('reported data-integrity regressions', () => {
   it('does not hydrate malformed cloud state on a first access', () => {
@@ -41,8 +44,8 @@ describe('reported data-integrity regressions', () => {
 
   it('deduplicates observability IDs using the latest update', () => {
     const rows = [
-      { id: 'same', date: '2026-01-01', score: 80, lastUpdated: '2026-01-02' },
-      { id: 'same', date: '2026-01-01', score: 90, lastUpdated: '2026-01-03' },
+      { id: 0, date: '2026-01-01', score: 80, lastUpdated: '2026-01-02' },
+      { id: 0, date: '2026-01-01', score: 90, lastUpdated: '2026-01-03' },
       { id: 'b', date: '2026-01-02', score: 70 },
       { id: 'c', date: '2026-01-03', score: 75 },
       { id: 'd', date: '2026-01-04', score: 80 },
@@ -53,6 +56,7 @@ describe('reported data-integrity regressions', () => {
     });
     expect(result.scores).toContain(90);
     expect(result.scores.filter((score) => score === 90)).toHaveLength(1);
+    expect(result.scores.filter((score) => score === 80)).toHaveLength(1);
   });
 
   it('counts independent study sessions and deduplicates overlapping simulator sources', () => {
@@ -84,5 +88,36 @@ describe('reported data-integrity regressions', () => {
       studySessions,
     });
     expect(result.stage).toBeGreaterThanOrEqual(3);
+  });
+
+  it('clamps blanks to the remaining questions in schema and reconciliation paths', () => {
+    const normalized = repairContestHistory([
+      { id: 'r1', date: '2026-01-01', correct: 8, total: 10, blanks: 5, score: 30 },
+    ], 100, 0);
+    expect(normalized[0].blanks).toBe(2);
+
+    const reconciled = reconcileContestCategoriesHistory(
+      [{ id: 'c1', name: 'Direito', simuladoStats: { history: [] } }],
+      [{ id: 'r1', categoryId: 'c1', subject: 'Direito', date: '2026-01-01', correct: 8, total: 10, blanks: 5, score: 30 }],
+      100,
+      0
+    );
+    expect(reconciled[0].simuladoStats.history[0].blanks).toBe(2);
+  });
+
+  it('keeps numeric category id 0 in category diagnostics', () => {
+    const result = computeCategoryDiagnostics({
+      categoryId: 0,
+      studySessions: [
+        { categoryId: 0, duration: 60 },
+        { categoryId: 1, duration: 120 },
+      ],
+      simulados: [
+        { categoryId: 0, total: 10, correct: 8 },
+        { categoryId: 1, total: 10, correct: 5 },
+      ],
+    });
+    expect(result.efficiency.totalMinutes).toBe(60);
+    expect(result.efficiency.totalQuestions).toBe(10);
   });
 });

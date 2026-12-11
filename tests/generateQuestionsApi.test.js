@@ -2,7 +2,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler, { extractJsonText } from '../api/ai/generate-questions.js';
 
-const question = { enunciado: 'Qual é o significado de "]"?' };
+const question = {
+  enunciado: 'Qual é o significado de "]"?',
+  alternativas: [
+    { letra: 'A', texto: 'Uma abertura' },
+    { letra: 'B', texto: 'Um fechamento' },
+  ],
+  alternativa_correta: 'B',
+  justificativa: 'O colchete fecha o bloco.',
+  materia: 'Português',
+  assunto: 'Pontuação',
+  dificuldade: 'medio',
+};
 const success = () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify([question]) }] } }] });
 
 function request() {
@@ -77,6 +88,28 @@ describe('geração de questões', () => {
     vi.stubGlobal('fetch', fetchMock);
     expect((await request()).code).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('normaliza aliases de schema antes de devolver questões ao frontend', async () => {
+    const aliasQuestion = {
+      statement: question.enunciado,
+      options: [
+        { letter: 'A', text: 'Uma abertura' },
+        { letter: 'B', text: 'Um fechamento' },
+      ],
+      answer: 'B',
+      explanation: question.justificativa,
+      subject: question.materia,
+      topic: question.assunto,
+      difficulty: 'medio',
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({
+      candidates: [{ content: { parts: [{ text: JSON.stringify([aliasQuestion]) }] } }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await request();
+    expect(res.code).toBe(200);
+    expect(res.data.questions).toEqual([question]);
   });
 
   it.each([[undefined, 'gemini-3.1-flash-lite'], ['models/reserva-configurado', 'reserva-configurado']])(

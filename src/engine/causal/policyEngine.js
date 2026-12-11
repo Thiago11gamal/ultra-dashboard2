@@ -90,7 +90,7 @@ export function candidatesFromWeakTopics(topics = [], category = {}, options = {
         id: `topic:${category?.id || 'category'}:${topic.name || index}`,
         type: 'weak_topic_practice',
         name: topic.name || `Tópico ${index + 1}`,
-        categoryId: category?.id || null,
+        categoryId: category?.id ?? null,
         categoryName: category?.name || null,
         decisionUtility: Number.isFinite(topic.decisionUtility)
           ? topic.decisionUtility
@@ -114,7 +114,7 @@ export function candidatesFromWeakTopics(topics = [], category = {}, options = {
 export function addSystemActionCandidates(candidates = [], metrics = {}, options = {}) {
   const safeCandidates = Array.isArray(candidates) ? [...candidates] : [];
 
-  const categoryId = options.categoryId || null;
+  const categoryId = options.categoryId ?? null;
   const categoryName = options.categoryName || null;
 
   const hasType = (type) =>
@@ -122,7 +122,7 @@ export function addSystemActionCandidates(candidates = [], metrics = {}, options
 
   if (metrics?.srsLabel && !hasType('srs_review')) {
     safeCandidates.push({
-      id: `system:srs:${categoryId || 'global'}`,
+      id: `system:srs:${categoryId ?? 'global'}`,
       type: 'srs_review',
       name: 'Revisão Espaçada (SRS)',
       categoryId,
@@ -144,7 +144,7 @@ export function addSystemActionCandidates(candidates = [], metrics = {}, options
 
   if (Number.isFinite(avgSeconds) && avgSeconds > 150 && !hasType('agility_training')) {
     safeCandidates.push({
-      id: `system:agility:${categoryId || 'global'}`,
+      id: `system:agility:${categoryId ?? 'global'}`,
       type: 'agility_training',
       name: 'Treino de Agilidade',
       categoryId,
@@ -172,7 +172,7 @@ export function addSystemActionCandidates(candidates = [], metrics = {}, options
     !hasType('mock_exam')
   ) {
     safeCandidates.push({
-      id: `system:critical-mock:${categoryId || 'global'}`,
+      id: `system:critical-mock:${categoryId ?? 'global'}`,
       type: 'mock_exam',
       name: 'Simulado de Intervenção',
       categoryId,
@@ -191,7 +191,7 @@ export function addSystemActionCandidates(candidates = [], metrics = {}, options
 
   if (!hasType('general_review')) {
     safeCandidates.push({
-      id: `system:general-review:${categoryId || 'global'}`,
+      id: `system:general-review:${categoryId ?? 'global'}`,
       type: 'general_review',
       name: 'Revisão Geral',
       categoryId,

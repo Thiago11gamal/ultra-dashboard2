@@ -685,7 +685,9 @@ export function computeStudyEfficiency(studySessions, simulados, maxScore = 100,
   const efficiencyRatio = questionsPerHour / Math.max(1, historicalPace);
 
   let label;
-  if (questionsPerHour === 0) label = 'Sem questões registradas';
+  if (totalQuestions === 0) label = 'Sem questões registradas';
+  else if (totalMinutes === 0) label = 'Sem tempo registrado';
+  else if (questionsPerHour === 0) label = 'Sem questões registradas';
   else if (efficiencyRatio >= 1.3 && accuracyRate >= 0.7) label = 'Alta Performance (Acima da referência de 15 q/h)';
   else if (efficiencyRatio >= 0.8 && accuracyRate >= 0.6) label = 'Ritmo Sólido';
   else if (questionsPerHour < (historicalPace * 0.5) && accuracyRate >= 0.85) label = 'Ritmo Deliberado (Alta Precisão)';
@@ -865,7 +867,10 @@ export function computeCategoryDiagnostics({
   }
 
   const efficiency = computeStudyEfficiency(
-    studySessions.filter((s) => !categoryId || s?.categoryId === categoryId),
+    studySessions.filter((s) =>
+      categoryId == null || categoryId === '' ||
+      (s?.categoryId != null && String(s.categoryId) === String(categoryId))
+    ),
     simulados,
     maxScore,
     categoryId,

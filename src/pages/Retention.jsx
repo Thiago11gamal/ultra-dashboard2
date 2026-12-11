@@ -277,9 +277,9 @@ export default function Retention() {
                                         safeDecks.find(d => getDeckCards(d).length > 0);
                                     navigate('/flashcards', firstDeckWithDue ? {
                                         state: {
-                                            focusDeckId: firstDeckWithDue.id || null,
+                                            focusDeckId: firstDeckWithDue.id ?? null,
                                             focusSubject: firstDeckWithDue.subject || firstDeckWithDue.name,
-                                            focusCategoryId: firstDeckWithDue.categoryId || null,
+                                            focusCategoryId: firstDeckWithDue.categoryId ?? null,
                                             autoStartReview: srsIndicators.dueToday > 0
                                         }
                                     } : { state: { autoStartReview: srsIndicators.dueToday > 0 } });

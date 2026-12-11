@@ -59,7 +59,11 @@ export const createStudySlice = (set, get) => ({
         )
       );
 
-      const resolvedSubject = category?.name || (categoryId === 'geral' || !categoryId ? 'Geral' : String(categoryId));
+      const resolvedSubject = category?.name || (
+        categoryId === 'geral' || categoryId == null || categoryId === ''
+          ? 'Geral'
+          : String(categoryId)
+      );
 
       let initialTitle = '';
       if (taskTitleOverride && typeof taskTitleOverride === 'string') {
@@ -77,7 +81,7 @@ export const createStudySlice = (set, get) => ({
         id: logId,
         date: now,
         createdAt: now,
-        categoryId: category?.id || categoryId || 'geral',
+        categoryId: category?.id ?? categoryId ?? 'geral',
         subject: resolvedSubject,
         categoryName: resolvedSubject,
         taskId,
@@ -99,7 +103,7 @@ export const createStudySlice = (set, get) => ({
         endTime: now,
         createdAt: now,
         duration: safeMinutes,
-        categoryId: category?.id || categoryId || 'geral',
+        categoryId: category?.id ?? categoryId ?? 'geral',
         subject: resolvedSubject,
         categoryName: resolvedSubject,
         taskId,
@@ -303,7 +307,7 @@ export const createStudySlice = (set, get) => ({
         : (Number.isFinite(Number(deckIdOrObj.durationSeconds)) ? Math.max(0.1, Number(deckIdOrObj.durationSeconds) / 60) : 0.5))
       : minutesArg;
     const explicitCategoryId = isObjPayload
-      ? (deckIdOrObj.explicitCategoryId || deckIdOrObj.categoryId || null)
+      ? (deckIdOrObj.explicitCategoryId ?? deckIdOrObj.categoryId ?? null)
       : explicitCategoryIdArg;
 
     set((state) => {
@@ -351,7 +355,7 @@ export const createStudySlice = (set, get) => ({
         id: logId,
         date: now,
         createdAt: now,
-        categoryId: categoryId || null,
+        categoryId: categoryId ?? null,
         subject: subject || '',
         categoryName: subject || '',
         taskId: deckId,

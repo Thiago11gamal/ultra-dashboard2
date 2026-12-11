@@ -139,8 +139,8 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                     const newRows = rows.map((r, i) => i === index
                         ? withPctScore(
                             { ...r, total: val, correct: nextCorrect, blanks: nextBlanks },
-                            numTotal,
                             nextCorrect,
+                            numTotal,
                             effectivePenalty
                           )
                         : r);
@@ -206,6 +206,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
         const newRows = rows.map(row => {
             let currentTotal = parseInt(row.total, 10) || 0;
             let newCorrect = (parseInt(row.correct, 10) || 0) + 10;
+            const currentBlanks = Math.max(0, parseInt(row.blanks, 10) || 0);
 
             if (newCorrect > currentTotal) {
                 if (currentTotal === 0) {
@@ -215,7 +216,13 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                 }
             }
 
-            return withPctScore({ ...row, correct: newCorrect, total: currentTotal }, newCorrect, currentTotal, effectivePenalty);
+            const safeBlanks = Math.min(Math.max(0, currentTotal - newCorrect), currentBlanks);
+            return withPctScore(
+                { ...row, correct: newCorrect, total: currentTotal, blanks: safeBlanks },
+                newCorrect,
+                currentTotal,
+                effectivePenalty
+            );
         });
         setRows(newRows);
     };

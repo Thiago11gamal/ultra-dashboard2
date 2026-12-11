@@ -471,11 +471,13 @@ describe('Closed-Loop Self-Adapting Study OS (2026)', () => {
       const logs = [
         { date: '2026-03-04', categoryId: 'cat-dir', minutes: 60, studyMode: 'questoes' },
         { date: '2026-03-14', categoryId: 'cat-dir', minutes: 90, studyMode: 'revisao' },
+        { date: '2026-03-24', categoryId: 'cat-dir', minutes: 60, studyMode: 'lei_seca' },
       ];
       const events = buildStudyModeCausalEvents(simulados, logs);
       expect(events.length).toBeGreaterThanOrEqual(2);
       expect(events.some((e) => e.actionType === 'mode_questoes')).toBe(true);
       expect(events.some((e) => e.actionType === 'mode_revisao')).toBe(true);
+      expect(events.some((e) => e.actionType === 'mode_lei_seca')).toBe(true);
 
       // Test createStudySlice metadata persistence directly
       let mockState = {

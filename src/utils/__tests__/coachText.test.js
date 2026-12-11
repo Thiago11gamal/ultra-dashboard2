@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSystemAlertTask, cleanCoachTags, parseCoachTask } from '../coachText.js';
+import { isSystemAlertTask, cleanCoachTags, cleanCoachNoise, parseCoachTask } from '../coachText.js';
 
 describe('coachText — especificidade de alertas (regressão C1)', () => {
   it('não classifica tarefa comum como alerta de sistema', () => {
@@ -26,5 +26,11 @@ describe('coachText — especificidade de alertas (regressão C1)', () => {
   it('RX_NOISE_ACTION não destrói substrings (regressão C2)', () => {
     const parsed = parseCoachTask({ text: 'Direito: [Inovação Legislativa]' }, []);
     expect(parsed.topic).toContain('Inovação');
+  });
+
+  it('cleanCoachNoise preserva palavras legítimas com capitalização normal', () => {
+    expect(cleanCoachNoise('Novo CPC')).toBe('Novo CPC');
+    expect(cleanCoachNoise('Ano novo')).toBe('Ano novo');
+    expect(cleanCoachNoise('PRIORIDADE Revisão')).toBe('Revisão');
   });
 });
