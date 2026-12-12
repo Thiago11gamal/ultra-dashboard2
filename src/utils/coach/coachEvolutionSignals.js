@@ -13,7 +13,7 @@
  */
 
 import { syllabusWeight, relativeWeight } from './studyPlanRules.js';
-import { sanitizeWeightUnit } from '../weightedSubjectScore.js';
+import { resolveExamWeight, sanitizeWeightUnit } from '../weightedSubjectScore.js';
 import { isSubjectMatch, normalize } from '../normalization.js';
 import { getSafeScore } from '../scoreHelper.js';
 import { estimateEmpiricalHalfLife } from '../../engine/adaptive/empiricalRetention.js';
@@ -43,13 +43,8 @@ export function resolveCoachEffectiveWeight(category, allCategories = [], option
 
   const pickRawFor = (c) => {
     if (!c) return 1;
-    if (useCustomMcWeights) {
-      const stored = mcWeights[c.id] ?? mcWeights[c.name];
-      if (isStrictNum(stored)) {
-        return sanitizeWeightUnit(stored);
-      }
-    }
-    if (isStrictNum(c.weight) && Number(c.weight) === 0) {
+    if (useCustomMcWeights) return resolveExamWeight(c, mcWeights);
+    if (sanitizeWeightUnit(c.weight, null) === 0) {
       return 0;
     }
     return syllabusWeight(c.weight);
@@ -67,7 +62,7 @@ export function resolveCoachEffectiveWeight(category, allCategories = [], option
   return {
     rawWeight,
     boundedWeight,
-    usedCustomMcWeight: Boolean(useCustomMcWeights && isStrictNum(mcWeights?.[safeCat.id] ?? mcWeights?.[safeCat.name])),
+    usedCustomMcWeight: useCustomMcWeights && sanitizeWeightUnit(mcWeights?.[safeCat.id] ?? mcWeights?.[safeCat.name], null) !== null,
   };
 }
 
@@ -488,8 +483,9 @@ export function computeMaturityGatedPsychometrics({
   const rows = safeArray(simuladoRows);
   if (cats.length >= 2 && rows.length >= 8) {
     try {
-      const catNames = cats.map((c) => c?.name || c?.id).filter(Boolean);
-      const rho = getAdaptiveInterSubjectCorrelation([], rows, catNames, INTER_SUBJECT_CORRELATION, globalMax, globalMin);
+      const subjects = cats.filter(c => c?.name || c?.id != null);
+      const catNames = subjects.map(c => c.name || String(c.id));
+      const rho = getAdaptiveInterSubjectCorrelation(subjects, rows, catNames, INTER_SUBJECT_CORRELATION, globalMax, globalMin);
       if (Number.isFinite(rho)) {
         correlationRegime = {
           rho: Number(rho.toFixed(3)),

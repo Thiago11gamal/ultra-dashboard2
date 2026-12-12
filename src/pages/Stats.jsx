@@ -14,6 +14,8 @@ import { normalizeDate } from '../utils/dateHelper';
 import { buildSyllabusBurndownData } from '../utils/advancedChartHelpers';
 import { reconcileStudyRecords } from '../utils/studyRecords';
 import { useStudyDay, useExamHistory } from '../hooks/useExamHistory';
+import { usePlanningSettings } from '../hooks/usePlanningSettings';
+import { applyPlanningWeights } from '../utils/weightedSubjectScore';
 import { formatValue, getSafeScore, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { getCombinedHistory } from '../utils/coach/coachHistory';
 import { isScoredAttempt } from '../utils/simuladoReconciler';
@@ -51,6 +53,9 @@ export default function Stats() {
         rawCategories, rawSimuladoRows, rawContestMaxScore, rawContestMinScore, contestPenalty, dayTick
     );
 
+    const { mcWeights, mcEqualWeights } = usePlanningSettings();
+    const allocationCategories = useMemo(() => applyPlanningWeights(categories, mcWeights, mcEqualWeights),
+        [categories, mcWeights, mcEqualWeights]);
     const allocationTargetScore = useMemo(
         () => resolveUserTargetScorePoints(user, minScore, maxScore, 0.8, historicalCutoffs),
         [user, minScore, maxScore, historicalCutoffs]
@@ -185,7 +190,7 @@ export default function Stats() {
                         )}
                         {(hasStudyLogs || hasSimuladoHistory) && (
                             <EfficientAllocationChart
-                                categories={categories}
+                                categories={allocationCategories}
                                 studyLogs={studyLogs}
                                 targetScore={allocationTargetScore}
                                 minScore={minScore}

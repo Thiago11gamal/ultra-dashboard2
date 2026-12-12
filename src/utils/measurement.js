@@ -300,7 +300,11 @@ export function normalizeScoreValue(row, maxScore, minScore = 0) {
 
   const withDerivedCorrect = (res) => {
     if (total > 0 && Number.isFinite(res.ratio)) {
-      const derivedC = Math.max(0, Math.min(total, Math.round(res.ratio * total)));
+      // Resumos manuais podem ter nota ponderada ou líquida sem informar os acertos.
+      if (!hasExplicitCorrect && (r.source === 'manual' || r.type === 'auto-analyzer' || res.source === 'scorePoints')) {
+        return { ...res, total, correct: undefined, totalValid: true };
+      }
+      const derivedC = hasExplicitCorrect ? correct : Math.max(0, Math.min(total, Math.round(res.ratio * total)));
       return { ...res, total, correct: derivedC, totalValid: true };
     }
     return res;
@@ -539,6 +543,11 @@ export function getSafeScore(row, maxScore, minScore = 0) {
     score = row;
   } else if (isStrictNumericInput(row.scorePoints)) {
     score = rescaleFromRecordDomain(Number(row.scorePoints), row);
+  } else if (isManualCountPercentage(row)) {
+    // A versão antiga do formulário gravava percentuais com piso zero até em provas de nota negativa.
+    score = safeMin + computeEffectiveScoreRatio(row.correct, row.total, {
+      penaltyPerWrong: row.penaltyPerWrong, blanks: row.blanks, minScore: safeMin, maxScore: safeMax,
+    }).ratio * range;
   } else if (isStrictNumericInput(row.scorePct)) {
     score = safeMin + (Math.max(0, Math.min(100, Number(row.scorePct))) / 100) * range;
   } else if (row.score != null && typeof row.score !== "boolean" && String(row.score).trim() !== "") {
@@ -612,6 +621,11 @@ export function getSafeScore(row, maxScore, minScore = 0) {
   // (evita tratar dado corrompido como "nota zero")
   if (!Number.isFinite(score)) return NaN;
   return Math.max(safeMin, Math.min(safeMax, score));
+}
+
+export function isManualCountPercentage(row) {
+  return row?.source === 'manual' && row.scoreUnit === 'pct' && row.isPercentage === true &&
+    !isStrictNumericInput(row.scorePoints) && isStrictNumericInput(row.correct) && isStrictNumericInput(row.total) && Number(row.total) > 0;
 }
 
 export function clampCorrectToTotal(correct, total) {
@@ -727,15 +741,15 @@ export function sanitizeSimuladoRow(row, maxScore = 100, minScore = 0) {
     );
   }
 
-  const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, ...cleanRow } = r;
+  const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, correct: _dropCorrect, ...cleanRow } = r;
 
   return {
     ...cleanRow,
     date: hasValidDate ? rawDate : null,
     createdAt: hasValidDate ? (r.createdAt || rawDate) : null,
-    valid: hasValidDate,
+    valid: hasValidDate && r.valid !== false,
     total: norm.total,
-    correct: norm.correct,
+    ...(norm.correct != null ? { correct: norm.correct } : {}),
     minScore: domain.min,
     maxScore: domain.max,
     scorePoints: norm.points,
@@ -859,12 +873,14 @@ export function mergeQuestionResult(row, delta, maxScore, minScore = 0) {
       .slice(-60);
   }
 
+  const { netPoints: _oldNet, blanks: _oldBlanks, ...original } = r;
   return {
-    ...r,
+    ...original,
     correct: newCorrect,
     total: newTotal,
     ...(newBlanks > 0 ? { blanks: eff.blanks } : {}),
-    ...(eff.penaltyApplied ? { netPoints: eff.netPoints, penaltyPerWrong: effPenalty } : {}),
+    penaltyPerWrong: effPenalty,
+    ...(eff.penaltyApplied ? { netPoints: eff.netPoints } : {}),
     scorePoints: points,
     scorePct: ratio * 100,
     score: points,
@@ -901,8 +917,8 @@ export function deduplicateSimulados(simulados, options = {}) {
     const dateKey = getDateKey(s?.date || s?.createdAt) || "sem-data";
 
     // BUG: correct: 0 era colapsado com correct: undefined.
-    const hasTotal = Number.isFinite(Number(s?.total));
-    const hasCorrect = Number.isFinite(Number(s?.correct));
+    const hasTotal = isStrictNumericInput(s?.total);
+    const hasCorrect = isStrictNumericInput(s?.correct);
 
     const idPart = s?.id || [
       subjectKey,
@@ -911,6 +927,8 @@ export function deduplicateSimulados(simulados, options = {}) {
     ].join(':');
     const key = [
       idPart,
+      s?.batchId ?? '',
+      s?.categoryId ?? '',
       subjectKey,
       dateKey,
       norm.points.toFixed(2),
@@ -919,11 +937,11 @@ export function deduplicateSimulados(simulados, options = {}) {
     ].join("|");
 
     if (!map.has(key)) {
-      const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, ...cleanSim } = s || {};
+      const { sourceMinScore: _dropSrcMin, sourceMaxScore: _dropSrcMax, correct: _dropCorrect, ...cleanSim } = s || {};
       map.set(key, {
         ...cleanSim,
         total: norm.total,
-        correct: norm.correct,
+        ...(norm.correct != null ? { correct: norm.correct } : {}),
         minScore: norm.domain.min,
         maxScore: norm.domain.max,
         scorePoints: norm.points,

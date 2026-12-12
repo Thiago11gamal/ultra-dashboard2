@@ -61,7 +61,7 @@ const isStrictNum = (val) => (
 
 export const buildSubjectsOpts = (statsObj, subjectImmunityMap, { isFuture, minScoreVal, maxScoreVal }) => {
   const cats = Array.isArray(statsObj?.categoryStats) ? statsObj.categoryStats : [];
-  const baseSubjects = cats.map(c => {
+  const baseSubjects = cats.filter(c => c && (!isStrictNum(c.weight) || Number(c.weight) > 0)).map(c => {
     const subjName = c.name || c.key || '';
     const immunity = subjectImmunityMap[(subjName || '').toLowerCase().trim()] || 1.0;
     const catMin = isStrictNum(c.minScore) ? Number(c.minScore) : minScoreVal;
@@ -76,6 +76,7 @@ export const buildSubjectsOpts = (statsObj, subjectImmunityMap, { isFuture, minS
       ? (c.volatility ?? c.temporalBayesianSd ?? c.bayesianSd ?? c.sd)
       : (c.temporalBayesianSd ?? c.bayesianSd ?? c.sd);
     return {
+      id: c.id ?? c.key,
       name: subjName,
       mean: rawMean,
       sd: rawSd,

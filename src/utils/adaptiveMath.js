@@ -248,34 +248,29 @@ export const calcSlopeWithSignificance = (dados) => {
     return { slope, se: seSlope, tStat };
 };
 
-export function computeAdaptiveSignal(historyOrScores = []) {
-    const validTimesMs = historyOrScores
-        .map(item => (item && typeof item === 'object' ? safeDateParse(item.date || item.createdAt)?.getTime() : NaN))
-        .filter(Number.isFinite);
-    const anchorMs = validTimesMs.length > 0 ? validTimesMs.reduce((earliest, ms) => Math.min(earliest, ms)) : Date.now();
-
-    // Extrai scores e datas por elemento sem fabricar 0 quando score/value estiver ausente ou nulo
-    const parsedData = historyOrScores.map((item, i) => {
-        if (item !== null && item !== undefined && typeof item === 'object') {
-            const rawScore = item.score ?? item.value;
-            const numScore = (rawScore === null || rawScore === undefined || String(rawScore).trim() === '' || typeof rawScore === 'boolean')
-                ? NaN
-                : Number(rawScore);
-            const rawDate = safeDateParse(item.date || item.createdAt);
-            const rawTime = rawDate ? rawDate.getTime() : NaN;
-            return {
-                score: numScore,
-                time: Number.isFinite(rawTime) ? rawTime : anchorMs - (historyOrScores.length - i) * 86400000
-            };
-        }
-        // Fallback legado para elementos numéricos sem data
-        const numScore = (item === null || item === undefined || String(item).trim() === '' || typeof item === 'boolean')
-            ? NaN
-            : Number(item);
-        return { score: numScore, time: anchorMs - (historyOrScores.length - i) * 86400000 };
-    }).filter(d => Number.isFinite(d.score));
-    
-    // ADAPT-SORT: Força ordenação cronológica para garantir que ages (referenceNow - time) sejam sempre >= 0.
+export function computeAdaptiveSignal(historyOrScores = [], maxScore = 100, minScore = 0) {
+    const min = Number.isFinite(Number(minScore)) ? Number(minScore) : 0;
+    const range = Number.isFinite(Number(maxScore)) && Number(maxScore) > min ? Number(maxScore) - min : 100;
+    const parsedData = [];
+    let earliestTime = Infinity;
+    for (const item of Object.values(historyOrScores || {})) {
+        if (item?.valid === false || item?.validated === false || item?.source === 'manual-error-notebook') continue;
+        const raw = typeof item === 'object' ? item?.score ?? item?.value : item;
+        if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim())) continue;
+        // Dispersion thresholds and MAD floors use percentage points on every exam scale.
+        const score = ((Number(raw) - min) * 100) / range;
+        if (!Number.isFinite(score)) continue;
+        const time = safeDateParse(item?.date ?? item?.createdAt)?.getTime();
+        if (Number.isFinite(time)) earliestTime = Math.min(earliestTime, time);
+        parsedData.push({ score, time });
+    }
+    // Legacy scores precede dated results. Missing observations have no weight or age.
+    let cursor = Number.isFinite(earliestTime) ? earliestTime : 0;
+    for (let i = parsedData.length - 1; i >= 0; i--) {
+        if (Number.isFinite(parsedData[i].time)) continue;
+        cursor -= 86400000;
+        parsedData[i].time = cursor;
+    }
     parsedData.sort((a, b) => a.time - b.time);
 
     if (parsedData.length === 0) {
@@ -452,8 +447,8 @@ export function adaptiveConfidenceShrinkage(options = {}) {
 // ─────────────────────────────────────────────────────────────────
 // IMP-MATH-07: Ponte entre computeAdaptiveSignal e o pipeline do Coach
 // ─────────────────────────────────────────────────────────────────
-export function computeAdaptiveCoachWeight(scores = []) {
-    const signal = computeAdaptiveSignal(scores);
+export function computeAdaptiveCoachWeight(scores = [], maxScore = 100, minScore = 0) {
+    const signal = computeAdaptiveSignal(scores, maxScore, minScore);
     
     // Rampa contínua C⁰ a partir de effectiveN = 1 (elimina salto 0 → 0.37 em effectiveN = 1.5)
     if (signal.effectiveN <= 1.05) {

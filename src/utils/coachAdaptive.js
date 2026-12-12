@@ -8,7 +8,7 @@ import { adaptiveMcCache as mcCache } from './coachCaches.js';
 export { clearMcCache } from './coachCaches.js';
 import { getSafeScore } from './scoreHelper.js';
 import {
-  computeBrierScore, computeLogLoss, summarizeCalibration, shrinkProbabilityLogistic,
+  computeBrierScore, computeLogLoss, summarizeCalibration, shrinkProbabilityLogistic, parseBinaryOutcome,
   computeCalibrationDiagnostics, fitIsotonicCalibration, predictIsotonicProbability,
   calibrateWithBBQ, conformalizedCalibrationInterval, computeStackingWeights
 } from './calibration.js';
@@ -16,7 +16,9 @@ import { getDateKey, safeDateParse, normalizeDate } from './dateHelper.js';
 import { kahanSum } from '../engine/math/kahan.js';
 import { detectDataAnomalies } from '../engine/diagnostics.js';
 import { pruneHistoryForMemory } from '../engine/stats.js';
-import { safeArray, safeClone, toFiniteNumber, hashString } from './coachSafe.js';
+import { safeArray, safeClone, toFiniteNumber, toFiniteStrict, hashString } from './coachSafe.js';
+
+const finiteScore = value => typeof value === 'number' || typeof value === 'string' ? toFiniteStrict(value) : null;
 
 const clampProbForLoss = (p) => {
   const n = Number(p);
@@ -27,10 +29,10 @@ export function deriveAdaptiveRiskThresholds(scores = [], volatility = null, cfg
   const fallbackDanger = Number(cfg.MC_PROB_DANGER) || 30;
   const fallbackSafe = Number(cfg.MC_PROB_SAFE) || 90;
   // FIX: safeArray protege contra não-arrays (objetos do store)
-  const rawScores = safeArray(scores).map(Number).filter(Number.isFinite);
-  const cleanPairs = safeArray(backtestPairs).filter(p =>
-    Number.isFinite(Number(p?.probability)) && Number.isFinite(Number(p?.observed))
-  );
+  const rawScores = safeArray(scores).map(finiteScore).filter(Number.isFinite);
+  const cleanPairs = safeArray(backtestPairs).map(pair => ({
+    probability: finiteScore(pair?.probability), observed: parseBinaryOutcome(pair?.observed),
+  })).filter(pair => pair.probability !== null && pair.probability >= 0 && pair.probability <= 1 && pair.observed !== null);
 
   if (cleanPairs.length >= 6) {
     const sorted = [...cleanPairs].sort((a, b) => Number(a.probability) - Number(b.probability));
@@ -92,7 +94,8 @@ export function deriveAdaptiveRiskThresholds(scores = [], volatility = null, cfg
   let safe = Math.max(75, Math.min(97, fallbackSafe));
 
   // Estima volatilidade empírica caso não seja fornecida
-  let effectiveVol = Number.isFinite(Number(volatility)) ? Math.max(0, Number(volatility)) : null;
+  const providedVol = finiteScore(volatility);
+  let effectiveVol = providedVol === null ? null : Math.max(0, providedVol);
   if (effectiveVol === null && rawScores.length >= 2) {
     const mean = kahanSum(rawScores) / rawScores.length;
     const variance = kahanSum(rawScores.map(s => (s - mean) ** 2)) / (rawScores.length - 1);
@@ -174,7 +177,7 @@ export function computeContinuousMcBoost(probability, dangerThreshold, safeThres
 }
 
 export function deriveBacktestWeights(rawScores = [], maxScore = 100, minScore = 0) {
-  const scores = safeArray(rawScores).map(Number).filter(Number.isFinite);
+  const scores = safeArray(rawScores).map(finiteScore).filter(Number.isFinite);
   const n = scores.length;
   if (n < 2) return { scoreWeight: 1, recencyWeight: 1, instabilityWeight: 1, rankQuality: 1, uplift: 0, effectiveN: n };
 
@@ -266,7 +269,8 @@ export function deriveCoachAdaptiveParams(history = [], maxScore = 100, cfg = {}
   const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;
   const safeMin = Number.isFinite(Number(minScore)) ? Math.min(Number(minScore), safeMax) : 0;
   const safeRange = Math.max(1e-9, safeMax - safeMin);
-  const scores = safeArray(history).map(h => Number(h?.score)).filter(Number.isFinite);
+  const validHistory = safeArray(history).filter(h => finiteScore(h?.score) !== null);
+  const scores = validHistory.map(h => finiteScore(h.score));
   const n = scores.length;
   if (n === 0) {
     return { decayK: 0.07, minWeight: 0.03, scoreClampDelta: safeRange * 0.3, mcSimulations: cfg.MC_SIMULATIONS || 800 };
@@ -276,13 +280,13 @@ export function deriveCoachAdaptiveParams(history = [], maxScore = 100, cfg = {}
   const devs = scores.map(s => (s - mean) ** 2);
   const variance = n > 1 ? kahanSum(devs) / (n - 1) : 0;
   const sd = Math.sqrt(Math.max(0, variance));
-  const denom = Math.max(10, safeRange * 0.35, Math.abs(mean));
+  const denom = Math.max(safeRange * 0.35, Math.abs(mean - safeMin));
   const cv = Math.min(2, sd / denom);
 
   let medianGapDays = 7;
-  if (history.length >= 2) {
-    const sortedDates = history
-      .map(h => h?.date ? (safeDateParse(h.date)?.getTime() || 0) : 0)
+  if (validHistory.length >= 2) {
+    const sortedDates = validHistory
+      .map(h => safeDateParse(h.date ?? h.createdAt)?.getTime() || 0)
       .filter(t => t > 0)
       .sort((a, b) => a - b);
 

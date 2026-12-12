@@ -47,7 +47,7 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
     const subjects = safeArr(categories)
       .map((cat) => {
         const weight = isStrictNum(cat.weight)
-          ? (Number(cat.weight) <= 0 ? 0 : Math.max(0.5, Number(cat.weight)))
+          ? Math.max(0, Number(cat.weight))
           : 10;
         if (weight <= 0) return null;
         const cMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : safeGlobalMin;

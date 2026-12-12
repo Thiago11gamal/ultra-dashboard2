@@ -3,7 +3,7 @@ import { syllabusWeight, relativeWeight, forecastText, rotateTiedSubjects } from
 import { calculateMSSD, calculateSlope } from '../engine/projection.js';
 import { useAppStore } from '../store/useAppStore.js';
 import { computeForgettingRisk } from '../engine/diagnostics.js';
-import { getSafeScore, getSyntheticTotal, resolveEffectiveCorrect, formatValue, formatPercent } from './scoreHelper.js';
+import { categoryMinimum, getSafeScore, getSyntheticTotal, resolveEffectiveCorrect, formatValue, formatPercent } from './scoreHelper.js';
 import { safeDateParse as _safeDateParse, normalizeDate, getDateKey, isFlashcardDue } from './dateHelper.js';
 import { normalize, isSubjectMatch } from './normalization.js';
 import { normalizePriority } from './colorHelper.js';
@@ -167,6 +167,21 @@ function _getSRSBoost(history, daysSince, maxScore, cfg, mssdVolatility = null, 
     return { boost: 0, label: null };
 }
 
+// O peso bruto é independente das demais matérias. A consulta individual
+// continua disponível mesmo quando a disciplina não recebe metas automáticas.
+function automaticCategories(categories, options) {
+    return safeArray(categories).filter(cat => cat && resolveCoachEffectiveWeight(cat, [], options).rawWeight > 0);
+}
+
+function belongsToCategory(record, category) {
+    if (!record || !category) return false;
+    if (category.id != null && category.id !== '' && record.categoryId != null && record.categoryId !== '') {
+        return String(record.categoryId) === String(category.id);
+    }
+    const name = category.name || category.id;
+    return Boolean(name && isSubjectMatch(record.subject || record.categoryName || record.materia || record.disciplina || '', name));
+}
+
 // ==================== FUNÇÃO PRINCIPAL ====================
 export const extractMetrics = (category, simulados = [], studyLogs = [], options = {}) => {
     // ✅ FIX: Garantir que options é objeto
@@ -194,10 +209,8 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         ? rawCatMax
         : ((rawOptMax !== null && rawOptMax > 0) ? rawOptMax : 100);
 
-    const rawCatMin = parseOptionalFinite(safeCategory.minScore);
     const rawOptMin = parseOptionalFinite(safeOptions.minScore);
-    const rawMinScore = rawCatMin ?? rawOptMin ?? 0;
-    const minScore = Math.min(rawMinScore, maxScore);
+    const minScore = categoryMinimum(safeCategory.minScore, rawOptMin, maxScore);
 
     const domain = Math.max(1e-9, maxScore - minScore);
     const globalMaxScore = (rawOptMax !== null && rawOptMax > 0)
@@ -218,7 +231,8 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     };
 
     const fallbackTarget = minScore + domain * 0.8;
-    const catMinCutoff = parseOptionalFinite(safeCategory.minCutoff);
+    const rawCutoff = parseOptionalFinite(safeCategory.minCutoff);
+    const catMinCutoff = rawCutoff !== null && rawCutoff > minScore ? rawCutoff : null;
     const optTargetScore = parseOptionalFinite(safeOptions.targetScore);
     const historicalCutoffStats = resolveHistoricalCutoffStats(safeOptions, globalMinScore, globalMaxScore);
     const mappedHistoricalTarget = catMinCutoff === null && optTargetScore === null && historicalCutoffStats.hasHistoricalCutoffs
@@ -313,9 +327,7 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         const stageDates = new Set();
         safeArray(list).forEach(s => {
             if (!s || s.valid === false || s.validated === false || s.source === 'manual-error-notebook') return;
-            const matches = (safeCategory.id && s.categoryId && String(s.categoryId) === String(safeCategory.id)) ||
-                (catName && isSubjectMatch(s.subject || s.categoryName || s.materia || s.disciplina || '', catName));
-            if (!matches) return;
+            if (!belongsToCategory(s, safeCategory)) return;
             const score = getSafeScore(s, maxScore, minScore);
             if (!Number.isFinite(score)) return;
             const realDateKey = getDateKey(s.date || s.createdAt);
@@ -346,10 +358,8 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
 
     // 3. Linhas de simuladoRows (agrupadas por batchId ou data)
     const rawRows = safeArray(safeOptions.simuladoRows || safeOptions.history);
-    const rowsForCat = rawRows.filter(r => r && r.valid !== false && r.validated !== false && r.source !== 'manual-error-notebook' && (
-        (safeCategory.id && r.categoryId && String(r.categoryId) === String(safeCategory.id)) ||
-        (catName && isSubjectMatch(r.subject || r.categoryName || r.materia || r.disciplina || '', catName))
-    ));
+    const rowsForCat = rawRows.filter(r => r && r.valid !== false && r.validated !== false &&
+        r.source !== 'manual-error-notebook' && belongsToCategory(r, safeCategory));
     if (rowsForCat.length > 0) {
         const grouped = {};
         rowsForCat.forEach(r => {
@@ -411,8 +421,8 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     }
 
     const relevantAllPreSort = catSims.length > 0 ? catSims : (
-        catName
-            ? safeSimulados.filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook' && isSubjectMatch(s.subject || s.categoryName || s.materia || s.disciplina || "", catName))
+        catName || safeCategory.id != null
+            ? safeSimulados.filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook' && belongsToCategory(s, safeCategory))
             : safeSimulados.filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook')
     );
 
@@ -439,7 +449,7 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     let allSimsForBaseline = (validCatNorms.size > 0 || validCatIds.size > 0)
         ? safeSimulados.filter(s => {
             if (!s || s.valid === false || s.validated === false || s.source === 'manual-error-notebook') return false;
-            if (s.categoryId != null && validCatIds.has(String(s.categoryId))) return true;
+            if (s.categoryId != null && s.categoryId !== '' && validCatIds.size > 0) return validCatIds.has(String(s.categoryId));
             const rawSub = s.subject || s.categoryName || s.materia || s.disciplina || "";
             if (!rawSub) return false;
             return validCatNorms.has(normalize(rawSub)) || validCatNames.some(cn => isSubjectMatch(rawSub, cn));
@@ -461,20 +471,20 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const catMap = new Map();
     safeAllCats.forEach(c => {
         if (c?.name) catMap.set(normalize(c.name), c);
-        if (c?.id) catMap.set(String(c.id), c);
+        if (c?.id != null) catMap.set(String(c.id), c);
     });
 
     const validGlobalRatios = allSimsForBaseline
         .map((s) => {
             const sSub = s?.subject || s?.categoryName || s?.materia || s?.disciplina;
-            const sCat = (sSub && catMap.get(normalize(sSub))) ||
-                (s?.categoryId != null && catMap.get(String(s.categoryId))) ||
+            const sCat = (s?.categoryId != null && catMap.get(String(s.categoryId))) ||
+                (sSub && catMap.get(normalize(sSub))) ||
                 (sSub ? safeAllCats.find(c => c?.name && isSubjectMatch(sSub, c.name)) : null) ||
                 null;
             const rawSMax = parseOptionalFinite(sCat?.maxScore) ?? parseOptionalFinite(s?.maxScore);
             const sMax = (rawSMax !== null && rawSMax > 0) ? rawSMax : globalMaxScore;
             const rawSMin = parseOptionalFinite(sCat?.minScore) ?? parseOptionalFinite(s?.minScore);
-            const sMin = rawSMin !== null ? Math.min(rawSMin, sMax) : Math.min(globalMinScore, sMax);
+            const sMin = categoryMinimum(rawSMin, globalMinScore, sMax);
             const sRange = Math.max(1e-9, sMax - sMin);
 
             const score = getSafeScore(s, sMax, sMin);
@@ -581,11 +591,9 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
 
     const categoryStudyLogs = safeStudyLogs.filter(log => {
         if (!log) return false;
-        const matchesId = categoryId && (log?.categoryId === categoryId || String(log?.categoryId) === String(categoryId));
-        const matchesName = catName && isSubjectMatch(log?.subject || log?.categoryName || log?.materia || '', catName);
         const logDate = normalizeDate(log.date || log.createdAt);
         const validTime = logDate && logDate.getTime() > 0 && getDateKey(logDate) <= getDateKey(referenceDate);
-        return (matchesId || matchesName) && validTime;
+        return belongsToCategory(log, safeCategory) && validTime;
     });
 
     const MIN_MINUTES_VALID_STUDY = 15;
@@ -1117,12 +1125,8 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         ? mssdVolatility
         : 0;
     const volatilityRiskPct = clamp((safeMssdVolatility / domain) * 100, 0, 35);
-    const hasExplicitMinCutoff =
-        safeCategory?.minCutoff !== undefined &&
-        safeCategory?.minCutoff !== null &&
-        typeof safeCategory.minCutoff !== 'boolean' &&
-        String(safeCategory.minCutoff).trim() !== '' &&
-        Number.isFinite(Number(safeCategory.minCutoff));
+    const cutoff = parseOptionalFinite(safeCategory?.minCutoff);
+    const hasExplicitMinCutoff = cutoff !== null && cutoff > minScore;
     const weightMultiplier = Number(metrics.rawWeight) === 0
         ? (hasExplicitMinCutoff ? 0.68 : 0.20)
         : (1 + ((boundedWeight - 5) / 5) * 0.40);
@@ -1286,8 +1290,9 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
         : (recentBaselineLogs.length > 0 ? Math.min(8.33, recentBaselineHours / activeWeeks) : 5.0);
     const dynamicBurnoutThreshold = Math.max(15.0, baselineHoursPerWeek * 1.8);
     // Balance bridge boost
-    const allCategoriesSafe = safeArray(options.allCategories);
+    const allCategoriesSafe = automaticCategories(options.allCategories, options);
     const activeCount = allCategoriesSafe.length > 0 ? allCategoriesSafe.length : 1;
+    const activeIds = new Set(allCategoriesSafe.filter(cat => cat.id != null && cat.id !== '').map(cat => String(cat.id)));
     // ✅ PATCH-11 & 29: Validação explícita de decayK
     const rawLambda = metrics.mcAdaptive?.decayK;
     const currentLambda = (Number.isFinite(rawLambda) && rawLambda > 1e-6) ? rawLambda : 0.03;
@@ -1297,28 +1302,27 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
     const safeGlobalLogs = Array.isArray(safeGlobalLogsInput)
         ? safeGlobalLogsInput
         : Object.values(safeGlobalLogsInput || {});
+    // O histórico de carga total inclui tudo. A cota do plano compara apenas
+    // minutos das disciplinas que entram no denominador dos pesos.
+    const referenceDay = getDateKey(new Date(nowMs));
     const recentAllLogs = safeGlobalLogs.filter(log => {
-        const t = getLogDate(log).getTime();
-        return t >= windowStart && (nowMs - t) >= -MS_PER_DAY;
+        if (!log) return false;
+        const date = getLogDate(log);
+        if (date.getTime() < windowStart || getDateKey(date) > referenceDay) return false;
+        if (!allCategoriesSafe.length) return true;
+        if (activeIds.size && log.categoryId != null && log.categoryId !== '') return activeIds.has(String(log.categoryId));
+        return allCategoriesSafe.some(cat => belongsToCategory(log, cat));
     });
-    const catNameForMatch = safeCategory?.name || safeCategory?.id || '';
     const totalRecentMinutesAll = recentAllLogs.reduce((acc, log) => acc + getLogMinutes(log), 0);
     const totalRecentMinutesCat = recentAllLogs
-        .filter(log => {
-            if (!log) return false;
-            const matchesId = metrics.categoryId !== undefined && metrics.categoryId !== null && log?.categoryId !== undefined && log?.categoryId !== null && (
-                log.categoryId === metrics.categoryId || String(log.categoryId) === String(metrics.categoryId)
-            );
-            const matchesName = Boolean(catNameForMatch) && isSubjectMatch(log?.subject || log?.categoryName || log?.materia || '', catNameForMatch);
-            return matchesId || matchesName;
-        })
+        .filter(log => belongsToCategory(log, safeCategory))
         .reduce((acc, log) => acc + getLogMinutes(log), 0);
     const observedShare = totalRecentMinutesAll > 0
         ? totalRecentMinutesCat / totalRecentMinutesAll
         : (1 / activeCount);
     // Usa pesos brutos positivos reais para idealShare (evita clamp [1..10] que distorcia editais com pesos 10..50)
     const totalSyllabusWeight = allCategoriesSafe.reduce((sum, category) =>
-        category ? sum + resolveCoachEffectiveWeight(category, allCategoriesSafe, options).rawWeight : sum, 0);
+        sum + resolveCoachEffectiveWeight(category, [], options).rawWeight, 0);
     const isExplicitZeroWeight = Number.isFinite(Number(metrics.rawWeight)) && Number(metrics.rawWeight) === 0;
     const rawCatWeight = isExplicitZeroWeight
         ? 0
@@ -1327,10 +1331,9 @@ export const calculateUrgencyScore = (metrics = {}, options = {}) => {
             : (Number.isFinite(Number(metrics.boundedWeight)) && Number(metrics.boundedWeight) > 0
                 ? Number(metrics.boundedWeight)
                 : (Number.isFinite(Number(metrics.weight)) && Number(metrics.weight) > 0 ? Number(metrics.weight) : 5)));
-    const safeRawWeight = isExplicitZeroWeight ? 0 : Math.max(1e-6, rawCatWeight);
     const idealShare = isExplicitZeroWeight
         ? 0
-        : (totalSyllabusWeight > 0 ? safeRawWeight / totalSyllabusWeight : (1 / activeCount));
+        : (totalSyllabusWeight > 0 ? rawCatWeight / totalSyllabusWeight : (1 / activeCount));
     // FIX-C04: tolerance relativa (30% do ideal ou 5%, o que for menor).
     // Antes, tolerance=0.05 fixo impedia boost para idealShare < 0.05
     // (ex: 15 matérias com pesos iguais → idealShare ≈ 0.067).
@@ -1914,7 +1917,7 @@ function buildSharedUrgencyContext(simulados, studyLogs, allCategories, options 
 export const calculateUrgency = (category, simulados = [], studyLogs = [], options = {}) => {
     try {
         const safeCat = category || {};
-        const catId = safeCat.id || safeCat.name || 'unknown';
+        const catId = safeCat.id ?? safeCat.name ?? 'unknown';
         const sharedCtx = options?.[SHARED_URGENCY_CTX] || null;
         const safeSims = sharedCtx
             ? sharedCtx.safeSims
@@ -1937,11 +1940,7 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
         const catMax = (urgencyCatMax !== null && urgencyCatMax > 0)
             ? urgencyCatMax
             : ((urgencyOptMax !== null && urgencyOptMax > 0) ? urgencyOptMax : 100);
-        const urgencyCatMin = parseOptionalFinite(safeCat.minScore);
-        const urgencyOptMin = parseOptionalFinite(options?.minScore);
-        const catMin = urgencyCatMin !== null
-            ? Math.min(urgencyCatMin, catMax)
-            : (urgencyOptMin !== null ? Math.min(urgencyOptMin, catMax) : 0);
+        const catMin = categoryMinimum(safeCat.minScore, options?.minScore, catMax);
         const scoreChecksum = simsForChecksum.reduce((acc, s, index) => {
             if (!s) return acc;
             const parsed = getSafeScore(s, catMax, catMin);
@@ -2207,11 +2206,10 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
     }
 };
 
-export const getSuggestedFocus = (categories, simulados, studyLogs = [], options = {}) => {
-    if (!categories || (Array.isArray(categories) && categories.length === 0)) return null;
-    const safeCategories = Array.isArray(categories) ? categories : Object.values(categories || {});
-    if (safeCategories.length === 0) return null;
-    const callerAllCategories = safeArray(options?.allCategories);
+function rankAutomaticCategories(categories, simulados, studyLogs, options) {
+    const safeCategories = automaticCategories(categories, options);
+    if (!safeCategories.length) return [];
+    const callerAllCategories = automaticCategories(options?.allCategories, options);
     const effectiveAllCategories = callerAllCategories.length > 0 ? callerAllCategories : safeCategories;
     const sharedCtx = buildSharedUrgencyContext(simulados, studyLogs, effectiveAllCategories, options);
     const batchOptions = { ...options, allCategories: effectiveAllCategories, [SHARED_URGENCY_CTX]: sharedCtx };
@@ -2225,9 +2223,13 @@ export const getSuggestedFocus = (categories, simulados, studyLogs = [], options
         const rawA = Number.isFinite(a.urgency?.score) ? a.urgency.score : -Infinity;
         const rawB = Number.isFinite(b.urgency?.score) ? b.urgency.score : -Infinity;
         if (rawA !== rawB) return rawB - rawA;
-        return String(a.id || '').localeCompare(String(b.id || ''));
+        return String(a.id ?? '').localeCompare(String(b.id ?? ''));
     });
-    const top = rotateTiedSubjects(ranked, getDateKey(options.now || new Date()))[0];
+    return rotateTiedSubjects(ranked, getDateKey(options.now || new Date()));
+}
+
+export const getSuggestedFocus = (categories, simulados, studyLogs = [], options = {}) => {
+    const [top] = rankAutomaticCategories(categories, simulados, studyLogs, options);
     if (!top) return null;
     const maxScore = options.maxScore ?? top.maxScore ?? 100;
     const minScore = options.minScore ?? top.minScore ?? 0;
@@ -2270,17 +2272,13 @@ export const getSuggestedFocus = (categories, simulados, studyLogs = [], options
 
 function _buildSortedTopics(category, simulados = [], maxScore = 100, minScore = 0, options = {}) {
     const safeCat = category || {};
-    const catId = safeCat.id || safeCat.name || 'unknown';
+    const catId = safeCat.id ?? safeCat.name ?? 'unknown';
     const optCatMax = parseOptionalFinite(safeCat.maxScore);
     const optParamMax = parseOptionalFinite(maxScore);
     const catMax = (optCatMax !== null && optCatMax > 0)
         ? optCatMax
         : ((optParamMax !== null && optParamMax > 0) ? optParamMax : 100);
-    const passedMin = parseOptionalFinite(minScore) ?? 0;
-    const optCatMin = parseOptionalFinite(safeCat.minScore);
-    const catMin = optCatMin !== null
-        ? Math.min(optCatMin, catMax)
-        : passedMin;
+    const catMin = categoryMinimum(safeCat.minScore, minScore, catMax);
     const safeTasks = Array.isArray(safeCat.tasks)
         ? safeCat.tasks
         : Object.values(safeCat.tasks || {});
@@ -2295,10 +2293,8 @@ function _buildSortedTopics(category, simulados = [], maxScore = 100, minScore =
         ? options.simuladoRows
         : Object.values(options?.simuladoRows || {});
     const catNameForSims = safeCat.name || safeCat.id || '';
-    const matchesCatSim = (s) => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook' && (
-        (safeCat.id && s.categoryId && String(s.categoryId) === String(safeCat.id)) ||
-        (catNameForSims && isSubjectMatch(s.subject || s.categoryName || s.materia || s.disciplina || '', catNameForSims))
-    );
+    const matchesCatSim = (s) => s && s.valid !== false && s.validated !== false &&
+        s.source !== 'manual-error-notebook' && belongsToCategory(s, safeCat);
     const safeSims = catNameForSims ? allSafeSims.filter(matchesCatSim) : allSafeSims.filter(s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook');
     const optAllSims = catNameForSims ? optAllSimsRaw.filter(matchesCatSim) : [];
     const optSimRows = catNameForSims ? optSimRowsRaw.filter(matchesCatSim) : [];
@@ -2362,20 +2358,14 @@ const _buildSortedTopicsImpl = (category, _simulados = [], maxScore = 100, minSc
     const catMax = (optCatMax !== null && optCatMax > 0)
         ? optCatMax
         : ((optParamMax !== null && optParamMax > 0) ? optParamMax : 100);
-    const optCatMin = parseOptionalFinite(safeCat.minScore);
-    const optParamMin = parseOptionalFinite(minScore);
-    const catMin = optCatMin !== null
-        ? Math.min(optCatMin, catMax)
-        : (optParamMin !== null ? Math.min(optParamMin, catMax) : 0);
+    const catMin = categoryMinimum(safeCat.minScore, minScore, catMax);
     const catRange = Math.max(1e-9, catMax - catMin);
     const tasks = Array.isArray(safeCat.tasks) ? safeCat.tasks : Object.values(safeCat.tasks || {});
     const topicMap = {};
     const rawCatHistory = safeArray(safeCat.simuladoStats?.history);
     const catNameForSims = safeCat.name || safeCat.id || '';
-    const matchesCatSim = (s) => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook' && (
-        (safeCat.id && s.categoryId && String(s.categoryId) === String(safeCat.id)) ||
-        (catNameForSims && isSubjectMatch(s.subject || s.categoryName || s.materia || s.disciplina || '', catNameForSims))
-    );
+    const matchesCatSim = (s) => s && s.valid !== false && s.validated !== false &&
+        s.source !== 'manual-error-notebook' && belongsToCategory(s, safeCat);
     const optAllSims = catNameForSims ? safeArray(options?.allSimulados).filter(matchesCatSim) : [];
     const optSimRows = catNameForSims ? safeArray(options?.simuladoRows).filter(matchesCatSim) : [];
 
@@ -2905,27 +2895,10 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
     const domain = Math.max(1e-9, maxScore - minScore);
     const targetScore = optTarget !== null ? optTarget : (minScore + domain * 0.8);
     const cfg = { ...DEFAULT_CONFIG, ...(options.config || {}) };
-    const safeCategories = Array.isArray(categories) ? categories : Object.values(categories || {});
-    if (safeCategories.length === 0) return [];
     const safeSimulados = safeArray(simulados);
     const safeStudyLogs = safeArray(studyLogs);
-    const callerAllCategories = safeArray(options?.allCategories);
-    const effectiveAllCategories = callerAllCategories.length > 0 ? callerAllCategories : safeCategories;
-    const sharedCtx = buildSharedUrgencyContext(safeSimulados, safeStudyLogs, effectiveAllCategories, options);
-    const batchOptions = { ...options, allCategories: effectiveAllCategories, minScore, maxScore, targetScore, [SHARED_URGENCY_CTX]: sharedCtx };
-    const ranked = safeCategories.map(cat => ({
-        ...cat,
-        urgency: calculateUrgency(cat, safeSimulados, safeStudyLogs, batchOptions)
-    })).sort((a, b) => {
-        const valA = Number.isFinite(a.urgency.normalizedScore) ? a.urgency.normalizedScore : -Infinity;
-        const valB = Number.isFinite(b.urgency.normalizedScore) ? b.urgency.normalizedScore : -Infinity;
-        if (valA !== valB) return valB - valA;
-        const rawA = Number.isFinite(a.urgency.score) ? a.urgency.score : -Infinity;
-        const rawB = Number.isFinite(b.urgency.score) ? b.urgency.score : -Infinity;
-        if (rawA !== rawB) return rawB - rawA;
-        return String(a.id || '').localeCompare(String(b.id || ''));
-    });
-    const topCategories = rotateTiedSubjects(ranked, getDateKey(options.now || new Date())).slice(0, 10);
+    const topCategories = rankAutomaticCategories(categories, safeSimulados, safeStudyLogs, options).slice(0, 10);
+    if (!topCategories.length) return [];
     const shouldReviewPracticePace = (category, averageScore) => {
         const baseDate = options.now ? (normalizeDate(options.now) || new Date()) : new Date();
         const thirtyDaysAgo = new Date(baseDate.getTime() - 30 * 24 * 60 * 60 * 1000);
@@ -2934,38 +2907,14 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
             return date && date >= thirtyDaysAgo && getDateKey(date) <= getDateKey(baseDate);
         };
 
-        // ✅ FIX: Permitir filtro por categoryId OU nome da disciplina (mesmo quando category.id estiver ausente)
-        const categoryId = category?.id;
-        const catName = category?.name || category?.id || '';
-        const recentLogs = (categoryId || catName)
-            ? safeStudyLogs.filter(l => {
-                const matchesId = categoryId !== undefined && categoryId !== null && l?.categoryId !== undefined && l?.categoryId !== null && (
-                    l.categoryId === categoryId || String(l.categoryId) === String(categoryId)
-                );
-                // FIX C-02: logs antigos podem ter só categoryName/subject.
-                const matchesName = catName && (l?.categoryName || l?.subject || l?.materia)
-                    ? isSubjectMatch(l?.categoryName || l?.subject || l?.materia, catName)
-                    : false;
-                return (matchesId || matchesName) &&
-                    inWindow(l);
-            })
-            : [];
+        const recentLogs = safeStudyLogs.filter(l => belongsToCategory(l, category) && inWindow(l));
 
         // ✅ FIX: Incluir simulados de safeSimulados E category.simuladoStats.history (com deduplicação e isSubjectMatch)
         const catHistorySims = safeArray(category?.simuladoStats?.history).filter(h =>
-            h && h.valid !== false && h.validated !== false && inWindow(h)
+            h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook' && inWindow(h)
         );
-        const globalMatchingSims = (categoryId || catName)
-            ? safeSimulados.filter(s => {
-                if (!s || s.valid === false || s.validated === false) return false;
-                const matchesId = categoryId !== undefined && categoryId !== null && s?.categoryId !== undefined && s?.categoryId !== null && (
-                    s.categoryId === categoryId || String(s.categoryId) === String(categoryId)
-                );
-                const matchesSubj = catName && isSubjectMatch(s?.subject || s?.categoryName || s?.materia || s?.disciplina || '', catName);
-                return (matchesId || matchesSubj) &&
-                    inWindow(s);
-            })
-            : [];
+        const globalMatchingSims = safeSimulados.filter(s => s && s.valid !== false && s.validated !== false &&
+            s.source !== 'manual-error-notebook' && belongsToCategory(s, category) && inWindow(s));
         const seenDeepCheckKeys = new Set();
         const recentSims = [];
         [...catHistorySims, ...globalMatchingSims].forEach((s, idx) => {
@@ -2977,13 +2926,10 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
         });
 
         const deepCatMax = parseOptionalFinite(category?.maxScore);
-        const deepCatMin = parseOptionalFinite(category?.minScore);
         const catMax = (deepCatMax !== null && deepCatMax > 0)
             ? deepCatMax
             : (maxScore > minScore ? maxScore : minScore + 100);
-        const catMin = deepCatMin !== null
-            ? Math.min(deepCatMin, catMax)
-            : minScore;
+        const catMin = categoryMinimum(category?.minScore, minScore, catMax);
         const catRange = Math.max(1e-9, catMax - catMin);
         let minutes = 0;
         let questions = 0;
@@ -3014,12 +2960,11 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
     const tasksPerCategory = topCategories.length < 5 ? 3 : (topCategories.length < 8 ? 2 : 1);
     topCategories.forEach((cat) => {
         let localPriorityCounter = 0;
-        const safeCatKey = cat.id || normalize(cat.name) || 'cat';
-        const safeCategoryId = cat.id || safeCatKey;
+        const safeCatKey = cat.id ?? (normalize(cat.name) || 'cat');
+        const safeCategoryId = cat.id ?? safeCatKey;
         const optCatMax = parseOptionalFinite(cat?.maxScore);
-        const optCatMin = parseOptionalFinite(cat?.minScore);
         const catMax = (optCatMax !== null && optCatMax > 0) ? optCatMax : maxScore;
-        const catMin = optCatMin !== null ? Math.min(optCatMin, catMax) : minScore;
+        const catMin = categoryMinimum(cat?.minScore, minScore, catMax);
         const catRange = Math.max(1e-9, catMax - catMin);
         const mc = cat.urgency?.details?.monteCarlo;
         const topicOptionsForCat = {
@@ -3419,9 +3364,7 @@ export const generateDailyGoals = (categories, simulados, studyLogs = [], option
                         // FIX: agregar TODOS os decks correspondentes à matéria (não só o primeiro)
                         const matchingDecks = flashcardDecks.filter(d => {
                             if (!d) return false;
-                            const matchId = d.categoryId && cat.id && (d.categoryId === cat.id || String(d.categoryId) === String(cat.id));
-                            const matchName = (d.subject || d.name) && isSubjectMatch(d.subject || d.name, cat.name);
-                            return matchId || matchName;
+                            return belongsToCategory({ categoryId: d.categoryId, subject: d.subject || d.name }, cat);
                         });
 
                         if (matchingDecks.length > 0) {
@@ -3621,10 +3564,7 @@ export const getCoachInsight = (category, simulados = [], studyLogs = [], option
         const safeMaxScore = (rawCatMax !== null && rawCatMax > 0)
             ? rawCatMax
             : ((rawOptMax !== null && rawOptMax > 0) ? rawOptMax : 100);
-        const rawCatMin = parseOptionalFinite(category?.minScore);
-        const rawOptMin = parseOptionalFinite(options?.minScore);
-        const rawMin = rawCatMin ?? rawOptMin;
-        const safeMinScore = rawMin !== null ? Math.min(rawMin, safeMaxScore) : 0;
+        const safeMinScore = categoryMinimum(category?.minScore, options?.minScore, safeMaxScore);
         const safeDomain = Math.max(1e-9, safeMaxScore - safeMinScore);
         const trendScaleThreshold = 0.5 * (safeDomain / 100);
         parts.push(trend > trendScaleThreshold ? "tendência positiva" : trend < -trendScaleThreshold ? "tendência negativa" : "estável");

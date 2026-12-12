@@ -1,10 +1,13 @@
 import { useMemo } from 'react';
 import { getDateKey, normalizeDate } from '../utils/dateHelper';
 import { computeCategoryStats, computeBayesianLevel } from '../engine/stats';
-import { getSafeScore, getSyntheticTotal, resolveEffectiveCorrect, extractTopicsTotals } from '../utils/scoreHelper';
+import { getSafeScore, getSyntheticTotal, resolveEffectiveCorrect, extractTopicsTotals, resolveCategoryScoreDomain } from '../utils/scoreHelper';
+import { sanitizeWeightUnit } from '../utils/weightedSubjectScore';
 
 const EMPTY_OBJECT = Object.freeze({});
 const EMPTY_ARRAY = Object.freeze([]);
+const resolveCatGlobalWeight = (cat, weights) =>
+    sanitizeWeightUnit(weights?.[cat.id] ?? weights?.[cat.name] ?? cat.weight, 1);
 const isStrictNum = (v) =>
     v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
 
@@ -260,8 +263,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
         };
         const volMap = new Map();
         const valid = categories.filter(c => {
-            const catMax = isStrictNum(c?.maxScore) && Number(c.maxScore) > 0 ? Number(c.maxScore) : safeMax;
-            const catMin = isStrictNum(c?.minScore) ? Number(c.minScore) : safeMin;
+            const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(c, safeMax, safeMin);
             const history = getHistoryArray(c);
             const hasValidEntry = history.some(entry => {
                 if (!entry || typeof entry !== 'object') return false;
@@ -316,8 +318,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
                 return (dA?.getTime() || 0) - (dB?.getTime() || 0);
             });
             if (!history.length) return;
-            const catMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMax;
-            const catMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : safeMin;
+            const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, safeMax, safeMin);
             const catRange = Math.max(1e-9, catMax - catMin);
             const toCatRatio = (score) => {
                 const n = Number(score);
@@ -325,12 +326,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
                 return Math.max(0, Math.min(1, (n - catMin) / catRange));
             };
 
-            const rawOverrideW = isStrictNum(weights?.[cat.id])
-                ? Number(weights[cat.id])
-                : (isStrictNum(weights?.[cat.name]) ? Number(weights[cat.name]) : NaN);
-            const catWeight = Number.isFinite(rawOverrideW)
-                ? rawOverrideW
-                : (isStrictNum(cat?.weight) ? Number(cat.weight) : 1);
+            const catWeight = resolveCatGlobalWeight(cat, weights);
             const cumulativeByDate = buildCumulativeStatsPerDate(history, dates, catMax, catMin, catWeight);
             const exactByDate = {};
             history.forEach(h => {
@@ -424,18 +420,11 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
                     [`stats_${cat.id}`]: statsVal,
                     [`trend_${cat.id}`]: stats ? (Number.isFinite(Number(stats.trendValue)) ? Number(stats.trendValue) : 0) : 0,
                     [`trend_status_${cat.id}`]: stats ? stats.trend : 'stable',
-                    global_total: (Number(dataByDate[date].global_total) || 0) + displayTotal
+                    global_total: (Number(dataByDate[date].global_total) || 0) + (catWeight > 0 ? displayTotal : 0)
                 };
             });
         });
 
-        const resolveCatGlobalWeight = (cat) => {
-            if (isStrictNum(weights?.[cat?.id])) return Math.max(0, Number(weights[cat.id]));
-            if (isStrictNum(weights?.[cat?.name])) return Math.max(0, Number(weights[cat.name]));
-            if (isStrictNum(cat?.weight)) return Math.max(0, Number(cat.weight));
-            return 1;
-        };
-        const hasAnyPositiveWeight = activeCategories.some((cat) => resolveCatGlobalWeight(cat) > 0);
 
         dates.forEach(date => {
             const pt = dataByDate[date];
@@ -443,11 +432,9 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
             let emaW = 0, emaSum = 0;
             let rawW = 0, rawSum = 0;
             activeCategories.forEach(cat => {
-                const catMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMax;
-                const catMin = isStrictNum(cat.minScore) ? Math.min(Number(cat.minScore), catMax) : safeMin;
+                const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, safeMax, safeMin);
                 const catRange = Math.max(1e-9, catMax - catMin);
-                const rawWVal = resolveCatGlobalWeight(cat);
-                const w = hasAnyPositiveWeight ? rawWVal : 1;
+                const w = resolveCatGlobalWeight(cat, weights);
                 if (w <= 0) return;
                 const toGlobal = (val) => safeMin + Math.max(0, Math.min(1, (val - catMin) / catRange)) * safeGlobalRange;
                 const b = pt[`bay_${cat.id}`];
@@ -517,8 +504,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
         });
 
         const rows = activeCategories.map(cat => {
-            const catMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMax;
-            const catMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : safeMin;
+            const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, safeMax, safeMin);
             const catRange = Math.max(1e-9, catMax - catMin);
             const toCatRatio = (score) => {
                 const n = Number(score);
@@ -621,8 +607,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
             }
         }
         activeCategories.forEach(cat => {
-            const catMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMax;
-            const catMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : safeMin;
+            const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, safeMax, safeMin);
             const catRange = Math.max(1e-9, catMax - catMin);
             const toCatRatio = (score) => {
                 const n = Number(score);

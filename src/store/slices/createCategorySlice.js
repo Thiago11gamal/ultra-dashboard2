@@ -2,6 +2,7 @@ import { generateId, getSafeId } from '../../utils/idGenerator.js';
 import { normalize } from '../../utils/normalization.js';
 import { safeClone } from '../../utils/safeClone.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
+import { sanitizeWeightUnit, updateExamWeight } from '../../utils/weightedSubjectScore.js';
 import { addCategoryTombstones, removeCategoryTombstone, simuladoRecordKey } from '../../utils/tombstones.js';
 import { getCalibrationKey } from '../../utils/coachSafe.js';
 import { PRESET_CATEGORY_COLORS } from '../../utils/colorHelper.js';
@@ -432,10 +433,10 @@ export const createCategorySlice = (set, get) => ({
                     sanitizedFields.weight !== null &&
                     typeof sanitizedFields.weight !== 'boolean' &&
                     String(sanitizedFields.weight).trim() !== '';
-                const parsedWeight = hasWeightVal ? Number(sanitizedFields.weight) : NaN;
+                const parsedWeight = hasWeightVal ? Number(String(sanitizedFields.weight).trim().replace(',', '.')) : NaN;
                 if (Number.isFinite(parsedWeight) && parsedWeight >= 0) {
-                    sanitizedFields.weight = parsedWeight;
-                    validParsedWeight = parsedWeight;
+                    validParsedWeight = sanitizeWeightUnit(parsedWeight);
+                    sanitizedFields.weight = validParsedWeight;
                 } else {
                     delete sanitizedFields.weight;
                 }
@@ -444,14 +445,10 @@ export const createCategorySlice = (set, get) => ({
             if (validParsedWeight !== null) {
                 const isEqualMode = typeof activeData.mcEqualWeights === 'boolean'
                     ? activeData.mcEqualWeights
-                    : Boolean(state.appState?.mcEqualWeights);
-                if (!isEqualMode && activeData.mcWeights && typeof activeData.mcWeights === 'object') {
-                    if (targetId && activeData.mcWeights[targetId] !== undefined) {
-                        activeData.mcWeights[targetId] = validParsedWeight;
-                    }
-                    if (category.name && activeData.mcWeights[category.name] !== undefined) {
-                        activeData.mcWeights[category.name] = validParsedWeight;
-                    }
+                    : (state.appState?.mcEqualWeights ?? !activeData.mcWeights);
+                if (!isEqualMode) {
+                    activeData.mcWeights = updateExamWeight(activeData.categories, activeData.mcWeights,
+                        targetId ?? category.name, validParsedWeight);
                 }
             }
             if (sanitizedFields.name) {
@@ -636,18 +633,15 @@ export const createCategorySlice = (set, get) => ({
         // com 1 — evita destruir os pesos reais consumidos pelo Markowitz e pelo Coach.
         const isEqualMode = typeof activeData.mcEqualWeights === 'boolean'
             ? activeData.mcEqualWeights
-            : Boolean(state.appState?.mcEqualWeights);
+            : (state.appState?.mcEqualWeights ?? true);
         const shouldSyncCategoryWeights = options?.skipCategorySync !== true && !isEqualMode;
         if (shouldSyncCategoryWeights && activeData.categories) {
             const catsList = Array.isArray(activeData.categories)
                 ? activeData.categories
                 : Object.values(activeData.categories || {});
             catsList.filter(Boolean).forEach(cat => {
-                if (nextWeights[cat.id] !== undefined) {
-                    cat.weight = nextWeights[cat.id];
-                } else if (nextWeights[cat.name] !== undefined) {
-                    cat.weight = nextWeights[cat.name];
-                }
+                const value = sanitizeWeightUnit(nextWeights[cat.id] ?? nextWeights[cat.name], null);
+                if (value !== null) cat.weight = value;
             });
         }
         const nowIso = new Date().toISOString();
@@ -663,11 +657,8 @@ export const createCategorySlice = (set, get) => ({
         if (!activeId || !activeData || !activeData.categories || !weights) return;
 
         activeData.categories.forEach(cat => {
-            if (weights[cat.id] !== undefined) {
-                cat.weight = weights[cat.id];
-            } else if (weights[cat.name] !== undefined) {
-                cat.weight = weights[cat.name];
-            }
+            const value = sanitizeWeightUnit(weights[cat.id] ?? weights[cat.name], null);
+            if (value !== null) cat.weight = value;
         });
 
         const nowIso = new Date().toISOString();

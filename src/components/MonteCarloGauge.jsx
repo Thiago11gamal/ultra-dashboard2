@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { buildExamWeights, resolveExamWeight, updateExamWeight } from '../utils/weightedSubjectScore';
 import { Gauge, TrendingUp, TrendingDown, Settings2, ChevronDown, AlertTriangle, Activity } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { GaussianPlot } from './charts/GaussianPlot';
@@ -64,9 +65,7 @@ const MonteCarloGaugeBase = ({
         safeCategoriesList.forEach(cat => {
             // B2 FIX: filtrar datas com as mesmas regras de validade/peso do motor para não travar a Máquina do Tempo
             if (!storeEqualWeightsMode) {
-                const rawW = weights?.[cat.id] ?? weights?.[cat.name];
-                const parsedW = (rawW === undefined || rawW === null || rawW === '') ? 1 : Number(rawW);
-                if (!Number.isFinite(parsedW) || parsedW <= 0) return;
+                if (resolveExamWeight(cat, weights) <= 0) return;
             }
             if (cat.simuladoStats?.history) {
                 const catMax = Number(cat.maxScore) > 0 ? Number(cat.maxScore) : maxScore;
@@ -208,22 +207,11 @@ const MonteCarloGaugeBase = ({
     }, [categories]);
 
     const stableUpdateWeight = useCallback((nameOrId, p) => {
-        const numeric = Number(p);
-        const sanitized = Number.isFinite(numeric) ? Math.max(0, Math.min(999, numeric)) : 0;
-        const matched = safeCategories.find(c => c.id === nameOrId || c.name === nameOrId);
-        const next = { ...(weights || {}), [nameOrId]: sanitized };
-        if (matched?.id) next[matched.id] = sanitized;
-        if (matched?.name) next[matched.name] = sanitized;
-        setWeights(next);
+        setWeights(updateExamWeight(safeCategories, weights, nameOrId, p));
     }, [setWeights, weights, safeCategories]);
 
     const getEqualWeights = useCallback(() => {
-        const newWeights = {};
-        safeCategories.forEach(cat => {
-            if (cat.id) newWeights[cat.id] = 1;
-            if (cat.name) newWeights[cat.name] = 1;
-        });
-        return newWeights;
+        return buildExamWeights(safeCategories, null, true);
     }, [safeCategories]);
 
     const { hasHistory, hasValidHistory } = useMemo(() => {
@@ -266,14 +254,7 @@ const MonteCarloGaugeBase = ({
 
             if (hLen === 0) return sum;
 
-            const rawW = weights?.[cat.id] ?? weights?.[cat.name];
-
-            // Se o peso não foi definido, o motor assume 1.
-            const w = (rawW === undefined || rawW === null)
-                ? 1
-                : Number(rawW);
-
-            return sum + Math.max(0, Number.isFinite(w) ? w : 0);
+            return sum + resolveExamWeight(cat, weights);
         }, 0);
     }, [equalWeightsMode, safeCategories, weights]);
 

@@ -1,48 +1,41 @@
 import { getDateKey, normalizeDate } from '../../utils/dateHelper.js';
-import { combinedPenaltyPerWrong, getSimuladoRowTotal, getSimuladoRowCorrect, isAISimuladoRow, isRealSimuladoRow } from '../../utils/simuladoReconciler.js';
-import { computeEffectiveScoreRatio } from '../../utils/scoreHelper.js';
+import { isAISimuladoRow, isRealSimuladoRow, resolveCategoryScoreDomain, summarizeExamRows } from '../../utils/simuladoReconciler.js';
+import { resolveExamScoreDomain } from '../../utils/scoreHelper.js';
 import { simuladoRecordKey } from '../../utils/tombstones.js';
 import { isSubjectMatch } from '../../utils/normalization.js';
-import { sanitizeWeightUnit, weightedSubjectScore } from '../../utils/weightedSubjectScore.js';
+import { resolveExamWeight, weightedSubjectScore } from '../../utils/weightedSubjectScore.js';
 
 export const simuladoDay = row => getDateKey(normalizeDate(row?.date || row?.createdAt));
 const manualRow = row => isRealSimuladoRow(row) && !isAISimuladoRow(row);
 export const manualDays = rows => new Set(rows.filter(manualRow).map(simuladoDay).filter(Boolean));
 
 export function computeDailySummaryMetrics(group, contest, min, max) {
-  const total = group.reduce((n, r) => n + getSimuladoRowTotal(r), 0);
-  const correct = group.reduce((n, r) => n + getSimuladoRowCorrect(r), 0);
-  const blanks = group.reduce((n, r) => n + Math.min(getSimuladoRowTotal(r) - getSimuladoRowCorrect(r), Math.max(0, Number(r.blanks) || 0)), 0);
-  const penaltyPerWrong = combinedPenaltyPerWrong(group, contest?.penaltyPerWrong);
-  const eff = computeEffectiveScoreRatio(correct, total, { blanks, penaltyPerWrong, minScore: min, maxScore: max });
-  let ratio = eff.ratio;
+  const result = summarizeExamRows(group, max, min, contest?.penaltyPerWrong);
+  const { total = 0, correct, blanks = 0, penaltyPerWrong = 0, netPoints } = result || {};
+  const range = Math.max(1e-9, max - min);
+  let ratio = result ? (result.score - min) / range : 0;
 
   if (contest?.mcEqualWeights === false) {
     const cats = (Array.isArray(contest?.categories) ? contest.categories : Object.values(contest?.categories || {})).filter(Boolean);
     if (cats.length > 0) {
       const byCat = new Map();
       for (const r of group) {
-        const cat = r?.categoryId
+        const cat = r?.categoryId != null
           ? cats.find(c => String(c.id) === String(r.categoryId))
           : cats.find(c => isSubjectMatch(r?.subject || r?.categoryName || '', c.name));
         if (!cat) continue;
-        const key = cat.id || cat.name;
-        const storedW = contest.mcWeights?.[cat.id] ?? contest.mcWeights?.[cat.name] ?? cat.weight;
-        const w = storedW == null || storedW === '' ? 1 : sanitizeWeightUnit(storedW);
+        const key = cat.id ?? cat.name;
+        const w = resolveExamWeight(cat, contest.mcWeights);
         if (w <= 0) continue;
-        const entry = byCat.get(key) || { rows: [], weight: w };
+        const entry = byCat.get(key) || { rows: [], weight: w, cat };
         entry.rows.push(r);
         byCat.set(key, entry);
       }
       const subjects = [];
-      for (const { rows: catRows, weight } of byCat.values()) {
-        const cT = catRows.reduce((n, r) => n + getSimuladoRowTotal(r), 0);
-        if (cT <= 0) continue;
-        const cC = catRows.reduce((n, r) => n + getSimuladoRowCorrect(r), 0);
-        const cB = catRows.reduce((n, r) => n + Math.min(getSimuladoRowTotal(r) - getSimuladoRowCorrect(r), Math.max(0, Number(r.blanks) || 0)), 0);
-        const cPen = combinedPenaltyPerWrong(catRows, contest?.penaltyPerWrong);
-        const cEff = computeEffectiveScoreRatio(cC, cT, { blanks: cB, penaltyPerWrong: cPen, minScore: 0, maxScore: 100 });
-        subjects.push({ ratio: cEff.ratio, weight });
+      for (const { rows: catRows, weight, cat } of byCat.values()) {
+        const domain = resolveCategoryScoreDomain(cat, max, min);
+        const subject = summarizeExamRows(catRows, domain.maxScore, domain.minScore, contest?.penaltyPerWrong);
+        if (subject) subjects.push({ ratio: (subject.score - domain.minScore) / domain.range, weight });
       }
       const weightedPts = weightedSubjectScore(subjects, min, max);
       if (weightedPts !== null && max > min) {
@@ -53,20 +46,24 @@ export function computeDailySummaryMetrics(group, contest, min, max) {
 
   const score = Number((min + ratio * (max - min)).toFixed(2));
   const scorePct = Number((100 * ratio).toFixed(2));
-  return { total, correct, blanks, penaltyPerWrong, eff, score, scorePct };
+  const eff = { ratio, blanks, penaltyApplied: netPoints != null, netPoints };
+  return { total, correct, blanks, penaltyPerWrong, eff, score, scorePct, hasScore: Boolean(result) };
 }
 
 // The editor keeps one auto-analyzer report per day, even for several manual batches.
 export function refreshDailySummaries(sims, rows, days, contest, stamp) {
-  const min = Number(contest.minScore) || 0;
-  const max = Number(contest.maxScore) > 0 ? Number(contest.maxScore) : 100;
+  const { minScore: min, maxScore: max } = resolveExamScoreDomain(
+    contest.categories, contest.maxScore ?? contest.settings?.maxScore, contest.minScore ?? contest.settings?.minScore
+  );
   return sims.flatMap(sim => {
     const day = simuladoDay(sim);
     if (sim?.type !== 'auto-analyzer' || !days.has(day)) return [sim];
     const group = rows.filter(r => manualRow(r) && simuladoDay(r) === day);
-    const { total, correct, penaltyPerWrong, eff, score, scorePct } = computeDailySummaryMetrics(group, contest, min, max);
-    if (!total) return [];
-    const next = {...sim, total, correct, score, scorePoints: score, scorePct, lastUpdated:stamp};
+    const { total, correct, penaltyPerWrong, eff, score, scorePct, hasScore } = computeDailySummaryMetrics(group, contest, min, max);
+    if (!hasScore) return [];
+    const next = { ...sim, total, score, scorePoints: score, scorePct, lastUpdated: stamp, sourceMaxScore: max, sourceMinScore: min };
+    if (correct == null) delete next.correct;
+    else next.correct = correct;
     if (eff.blanks) next.blanks = eff.blanks;
     else delete next.blanks;
     if (eff.penaltyApplied) Object.assign(next, {penaltyPerWrong, netPoints:eff.netPoints});

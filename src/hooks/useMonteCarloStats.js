@@ -1,5 +1,5 @@
 // ✅ LOTE-04 FIX: default import React removido (não há JSX neste hook)
-import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useMonteCarloWorker } from './useMonteCarloWorker';
@@ -20,10 +20,10 @@ import {
   humanizeVolatility,
   validatePrediction
 } from '../utils/explanationEngine.js';
+import { buildExamWeights } from '../utils/weightedSubjectScore';
 import { getFlashcardImmunity } from '../utils/analytics.js';
 import {
   MAX_CALIBRATION_PENALTY,
-  sanitizeWeightUnit,
   regularizeVolatility,
   computeCalibrationPenalty,
   generateAnalyticsStats
@@ -285,45 +285,9 @@ export function useMonteCarloStats({
       : Object.values(categories || {});
   }, [categories]);
 
-  const categoriesIdentityKey = useMemo(
-    () => safeCategories.map(c => `${c?.id || ''}:${c?.name || ''}`).join('|'),
-    [safeCategories]
-  );
-
-  const getEqualWeights = useCallback(() => {
-    if (safeCategories.length === 0) return {};
-
-    const newWeights = {};
-    safeCategories.forEach(cat => {
-      if (cat?.id) newWeights[cat.id] = 1;
-      if (cat?.name) newWeights[cat.name] = 1;
-    });
-
-    return newWeights;
-  }, [safeCategories]);
-
-  const weightsKey = useMemo(() => {
-    if (equalWeightsMode) return JSON.stringify(getEqualWeights());
-    return JSON.stringify(weights || {});
-  }, [equalWeightsMode, weights, getEqualWeights]);
-
-  const effectiveWeights = useMemo(() => {
-    if (equalWeightsMode) return getEqualWeights();
-    if (!weights) return getEqualWeights();
-
-    const weightsMap = {};
-
-    safeCategories.forEach(cat => {
-      const stored = weights[cat.id] ?? weights[cat.name];
-      const hasStored = stored !== undefined && stored !== null && stored !== '';
-      const w = hasStored ? Math.max(0, sanitizeWeightUnit(stored)) : 1;
-      if (cat?.id) weightsMap[cat.id] = w;
-      if (cat?.name) weightsMap[cat.name] = w;
-    });
-
-    return weightsMap;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [weightsKey, categoriesIdentityKey]);
+  // Keep the debounced input stable when history changes but subject identities do not.
+  const selectWeights = useShallow(list => buildExamWeights(list, weights, equalWeightsMode));
+  const effectiveWeights = selectWeights(safeCategories);
 
   const [debouncedTarget, setDebouncedTarget] = useState(targetScore);
   const [debouncedWeights, setDebouncedWeights] = useState(() => effectiveWeights);

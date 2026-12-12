@@ -1,5 +1,5 @@
 import { getXPProgress } from './gamification.js';
-import { normalizeDate, getDateKey, getFlashcardTodayKey, getFlashcardNextDueKey, getManausDayRange, getStreakDateKey } from './dateHelper.js';
+import { normalizeDate, getDateKey, getFlashcardTodayKey, getFlashcardNextDueKey, getManausDayRange } from './dateHelper.js';
 import { parseNoonLocal } from './parseNoonLocal.js';
 import { getSafeScore, getSyntheticTotal } from './scoreHelper.js';
 import { safeDate } from '../engine/math/date.js';
@@ -7,7 +7,7 @@ import { format } from 'date-fns';
 import { toFinite } from '../engine/math/safe.js';
 import { toArray } from './normalize.js';
 import { normalizePriority } from './colorHelper.js';
-import { reconcileStudyRecords } from './studyRecords.js';
+import { collectStudyActivity, reconcileStudyRecords, studyEntries } from './studyRecords.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -80,14 +80,11 @@ export const calculateStudyStreak = (studyLogs) => {
     }
     const todayStr = getDateKey(new Date());
     const t = parseNoonLocal(todayStr);
-    // FIX-STREAK-01: validar data atual e filtrar datas futuras corrompidas (> +1 dia de fuso)
+    // getDateKey já converte cada instante em dia civil no fuso do aplicativo.
     if (!t || Number.isNaN(t.getTime())) {
         return { current: 0, best: 0, longest: 0, isActive: false };
     }
-    const validSortedDays = sortedDays.filter(day => {
-        const d = parseNoonLocal(day);
-        return d && !Number.isNaN(d.getTime()) && (d.getTime() - t.getTime()) <= 86_400_000;
-    });
+    const validSortedDays = sortedDays.filter(day => day <= todayStr);
     if (validSortedDays.length === 0) {
         return { current: 0, best: 0, longest: 0, isActive: false };
     }
@@ -109,7 +106,7 @@ export const calculateStudyStreak = (studyLogs) => {
     // BUG-FIX: proteger contra loop quase-infinito com datas inválidas
     const maxIterations = Math.min(validSortedDays.length + 2, 3660);
     for (let i = 0; i < maxIterations; i++) {
-        const cursorKey = getStreakDateKey(cursor);
+        const cursorKey = cursor.toISOString().slice(0, 10);
         if (!cursorKey || !daySet.has(cursorKey)) break;
         streak++;
         cursor.setUTCDate(cursor.getUTCDate() - 1);
@@ -176,9 +173,7 @@ export const countPomodorosToday = (studyLogs, pomodoroWork = 25, extraCompleted
     const todayKey = getDateKey(new Date());
 
     const minutesToday = records.reduce((sum, record) => {
-        const d = safeDate(record?.date);
-        if (!d) return sum;
-        if (getDateKey(d) === todayKey) return sum + getStudyMinutes(record);
+        if (getDateKey(record.date) === todayKey) return sum + getStudyMinutes(record);
         return sum;
     }, 0);
 
@@ -310,8 +305,10 @@ export const buildAchievementStats = (contestData, options = {}) => {
         : 0;
 
     // T-019 FIX: normalizar dados de forma consistente e filtrar estritamente por timestamp >= resetAt
+    const today = getDateKey(new Date());
     const filterByReset = (item) => {
         if (!item || typeof item !== 'object') return false;
+        if (getDateKey(item.date || item.startTime || item.timestamp || item.createdAt) > today) return false;
         if (!resetAt) return true;
         const rawTs = item.lastUpdated || item.createdAt || item.endTime || item.startTime || item.date;
         if (!rawTs) return false;
@@ -328,8 +325,11 @@ export const buildAchievementStats = (contestData, options = {}) => {
         return time >= resetAt;
     };
 
-    const studyLogs = toArray(contestData?.studyLogs).filter(filterByReset);
-    const studySessions = toArray(contestData?.studySessions).filter(filterByReset);
+    const studyLogs = collectStudyActivity(
+        studyEntries(contestData.studyLogs).filter(filterByReset),
+        studyEntries(contestData.studySessions).filter(filterByReset),
+        today
+    );
 
     const { totalQuestions, totalCorrect, accuracy } = aggregateQuestionAccuracy(contestData, filterByReset);
 
@@ -398,14 +398,14 @@ export const buildAchievementStats = (contestData, options = {}) => {
         totalQuestions,
         hasPerfectScore: hasPerfectScoreFromHistory || hasPerfectScoreFromSimulados || (totalQuestions >= MIN_QUESTIONS_FOR_PERFECT && totalCorrect >= totalQuestions),
         accuracy,
-        pomodorosCompleted: countPomodorosTotal(studyLogs, studySessions, pomodoroWork),
-        pomodorosToday: countPomodorosToday(studyLogs, pomodoroWork, extraCompletedCycles, studySessions),
+        pomodorosCompleted: countPomodorosTotal(studyLogs, [], pomodoroWork),
+        pomodorosToday: countPomodorosToday(studyLogs, pomodoroWork, extraCompletedCycles),
         studiedEarly,
         studiedLate,
         // BUG-T10 FIX: Garantir que studiedWeekend está sempre presente
         // no objeto retornado para consumo pelas conquistas.
         studiedWeekend,
-        subjectsStudied: new Set(studyLogs.filter(log => log.categoryId != null).map(log => log.categoryId)).size,
+        subjectsStudied: new Set(studyLogs.filter(log => log.categoryId != null).map(log => String(log.categoryId))).size,
         // Flashcard indicators as measures
         flashcardReviews: studyLogs.filter(log => log.type === 'flashcard').length,
         flashcardAccuracy: (() => {

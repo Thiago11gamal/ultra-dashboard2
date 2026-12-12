@@ -3,6 +3,7 @@ import { generateAIQuestions } from '../../services/aiQuestionService';
 import { useAppStore } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from '../../hooks/useToast';
+import { usePlanningSettings } from '../../hooks/usePlanningSettings';
 import { getDateKey } from '../../utils/dateHelper';
 import { generateId } from '../../utils/idGenerator';
 import { isSubjectMatch, normalize } from '../../utils/normalization';
@@ -20,6 +21,7 @@ import { nextAdaptiveDifficulty, estimateIRTAbility } from '../../engine/adaptiv
 import { useAuth } from '../../context/useAuth';
 import { isAdminUser } from '../../utils/adminAccess';
 import { allocateQuestionShares } from '../../utils/aiQuestionAllocation';
+import { applyPlanningWeights, sanitizeWeightUnit } from '../../utils/weightedSubjectScore';
 
 const normalizeAlternative = (value) =>
   String(value ?? '').trim().toUpperCase();
@@ -69,7 +71,7 @@ const safeLocalRemove = (key) => {
   }
 };
 
-function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
+function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = [], fallbackByIndex = true) {
   const safeTargets = Array.isArray(targets) ? targets.filter(Boolean) : [];
   const rawMateria = String(q?.materia || '').trim();
   const rawAssunto = String(q?.assunto || '').replace(/\s*\(Nível:.*?\)\s*$/i, '').trim();
@@ -98,10 +100,11 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
   }
 
   if (safeTargets.length > 0) {
-    const targetByAssunto = !isMultilineAssunto && rawAssunto
-      ? safeTargets.find(t => normalize(t.assunto) === normalize(rawAssunto))
-      : null;
-    const chosen = targetByAssunto || safeTargets[idx % safeTargets.length];
+    const byAssunto = !isMultilineAssunto && rawAssunto
+      ? safeTargets.filter(t => normalize(t.assunto) === normalize(rawAssunto))
+      : [];
+    if (!fallbackByIndex && byAssunto.length !== 1) return null;
+    const chosen = byAssunto[0] || safeTargets[idx % safeTargets.length];
     return {
       materia: chosen.materia || rawMateria || 'Geral',
       assunto: chosen.assunto || (!isMultilineAssunto && rawAssunto ? rawAssunto : 'Geral'),
@@ -116,6 +119,34 @@ function resolveMixedQuestionMeta(q, idx, targets = [], catsArray = []) {
     realCategoryId: q?.realCategoryId ?? null,
     realTaskId: q?.realTaskId ?? null,
   };
+}
+
+function resolveFullExamQuestions(questions, targets, categories) {
+  // Primeiro respeita as matérias identificadas pela IA. Só as questões sem
+  // identificação usam as cotas restantes, sem redistribuir as demais por igual.
+  const remaining = new Map(targets.map(target => [target, target.share]));
+  const mapped = [];
+  for (const question of questions) {
+    const meta = resolveMixedQuestionMeta(question, 0, targets, categories, false);
+    if (meta) {
+      const target = targets.find(t => meta.realCategoryId != null
+        ? t.catId === meta.realCategoryId : t.materia === meta.materia);
+      if (!target) continue; // A IA retornou uma matéria excluída do edital selecionado.
+      remaining.set(target, Math.max(0, remaining.get(target) - 1));
+    }
+    mapped.push({ question, meta });
+  }
+  const missing = mapped.filter(item => !item.meta).length;
+  const shares = allocateQuestionShares(targets.map(target => remaining.get(target)), missing);
+  const pending = targets.flatMap((target, i) => Array(shares[i]).fill(target));
+  let next = 0;
+  return mapped.map(({ question, meta }) => ({
+    ...question,
+    ...(meta ?? resolveMixedQuestionMeta(question, 0, [pending[next++]], [])),
+    id: question.id || nextAiId('ai-exam'),
+    categoryId: 'mixed',
+    taskId: 'mixed',
+  }));
 }
 
 const LOADING_MESSAGES = [
@@ -148,6 +179,7 @@ const EMPTY_CATEGORIES = Object.freeze([]);
 export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsumed = null, onMenu } = {}) {
   const setData = useAppStore(state => state.setData);
   const activeId = useAppStore(state => state.appState?.activeId || 'default');
+  const { mcWeights, mcEqualWeights } = usePlanningSettings(activeId);
   const { rawCategories, contestPenalty, contestBoard, contestSimuladoRows, contestExamDuration } = useAppStore(useShallow(state => {
     const active = state.appState?.contests?.[state.appState?.activeId];
     return {
@@ -645,11 +677,17 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       showToast('Cadastre matérias no Dashboard primeiro.', 'warning');
       return;
     }
-    const maxFullExamQ = isAdmin ? 50 : 20;
-    const totalQuestions = Math.min(maxFullExamQ, Math.max(10, validCats.length * 3));
-    const selectedCats = validCats
-      .sort((a, b) => (Number(b.weight) || 10) - (Number(a.weight) || 10))
+    const selectedCats = applyPlanningWeights(validCats, mcWeights, mcEqualWeights)
+      .map(cat => ({ ...cat, weight: sanitizeWeightUnit(cat.weight, 10) }))
+      .filter(cat => cat.weight > 0)
+      .sort((a, b) => b.weight - a.weight)
       .slice(0, isAdmin ? 20 : 8);
+    if (!selectedCats.length) {
+      showToast('Todas as matérias estão com peso zero. Defina pelo menos um peso positivo para gerar a prova.', 'warning');
+      return;
+    }
+    const maxFullExamQ = isAdmin ? 50 : 20;
+    const totalQuestions = Math.min(maxFullExamQ, Math.max(10, selectedCats.length * 3));
     const shares = allocateQuestionShares(
       selectedCats.map((cat) => cat.weight),
       totalQuestions
@@ -668,10 +706,8 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       });
 
     const assuntoString = weightedTargets
-      .map((t) => `- Matéria: ${t.materia} (~${t.share} questões) | Assunto: ${t.assunto}`)
+      .map((t) => `- Matéria: ${t.materia} | Assunto: ${t.assunto} | Questões: ${t.share}`)
       .join('\n');
-    const serializedTargets = weightedTargets.map(({ catId, taskId, materia, assunto }) => ({ catId, taskId, materia, assunto }));
-    const currentCategoriesSnapshot = [...categories];
     const previousForm = { ...form };
     const genForm = {
       categoryId: 'mixed',
@@ -680,7 +716,7 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
       assunto: assuntoString,
       dificuldade: form.dificuldade || 'dificil',
       quantidade: totalQuestions,
-      targets: serializedTargets,
+      targets: weightedTargets,
       fullExamMode: true,
     };
 
@@ -708,19 +744,9 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
         });
         if (signal.aborted) return null;
         if (!Array.isArray(generated) || generated.length === 0) throw new Error('A IA não gerou questões válidas.');
-        return generated.map((q, idx) => {
-          const resolved = resolveMixedQuestionMeta(q, idx, serializedTargets, currentCategoriesSnapshot);
-          return {
-            ...q,
-            id: q.id || nextAiId('ai-exam'),
-            categoryId: 'mixed',
-            taskId: 'mixed',
-            realCategoryId: resolved.realCategoryId,
-            realTaskId: resolved.realTaskId,
-            materia: resolved.materia,
-            assunto: resolved.assunto,
-          };
-        });
+        const normalized = resolveFullExamQuestions(generated.slice(0, totalQuestions), weightedTargets, validCats);
+        if (!normalized.length) throw new Error('A IA retornou apenas matérias fora da seleção da prova.');
+        return normalized;
       } catch (err) {
         if (signal.aborted) return null;
         throw err;

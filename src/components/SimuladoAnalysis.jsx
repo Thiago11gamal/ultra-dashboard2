@@ -2,7 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { normalize, isSubjectMatch } from '../utils/normalization';
 import ConfirmModal from './ConfirmModal';
 import { useAppStore } from '../store/useAppStore';
-import { combinedPenaltyPerWrong } from '../utils/simuladoReconciler';
+import { resolveCategoryScoreDomain } from '../utils/simuladoReconciler';
+import { computeDailySummaryMetrics } from '../store/slices/simuladoLifecycle';
 
 import { BrainCircuit, Play, FileText, AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
 
@@ -31,7 +32,7 @@ const withPctScore = (row, correct, total, penaltyPerWrong = 0) => {
     };
 };
 
-export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnalysisComplete, categories = [], viewMode = 'both', penaltyPerWrong: propPenalty, examBoard: propBoard }) {
+export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnalysisComplete, categories = [], scoring, viewMode = 'both', penaltyPerWrong: propPenalty, examBoard: propBoard }) {
     const storePenalty = useAppStore(state => {
         const id = state.appState?.activeId;
         return Number(state.appState?.contests?.[id]?.penaltyPerWrong) || 0;
@@ -40,7 +41,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
         const id = state.appState?.activeId;
         return state.appState?.contests?.[id]?.examBoard || '';
     });
-    const effectivePenalty = propPenalty !== undefined ? Math.max(0, Number(propPenalty) || 0) : storePenalty;
+    const effectivePenalty = Math.max(0, Number(propPenalty ?? scoring?.penaltyPerWrong ?? storePenalty) || 0);
     const effectiveBoard = propBoard !== undefined ? propBoard : storeBoard;
     const categoriesArray = useMemo(
         () => (Array.isArray(categories) ? categories : Object.values(categories || {})),
@@ -72,11 +73,18 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
     // ✅ NOVO: Resetta analysisData quando as rows mudam (novo simulado salvo)
     const rowsSignature = React.useMemo(
-      () => JSON.stringify(rows.map(r => [r.id, r.subject, r.topic, r.total, r.correct, r.blanks, r.penaltyPerWrong ?? effectivePenalty, r.difficulty])),
-      [rows, effectivePenalty]
+      () => JSON.stringify([
+          rows.map(r => [r.id, r.categoryId, r.subject, r.topic, r.total, r.correct, r.blanks,
+              r.penaltyPerWrong ?? effectivePenalty, r.difficulty, r.scorePoints, r.scorePct, r.score,
+              r.scoreUnit, r.isPercentage, r.minScore, r.maxScore, r.sourceMinScore, r.sourceMaxScore]),
+          categoriesArray.map(c => [c?.id, c?.name, c?.minScore, c?.maxScore]),
+          scoring?.minScore, scoring?.maxScore, scoring?.mcEqualWeights, scoring?.mcWeights
+      ]),
+      [rows, effectivePenalty, categoriesArray, scoring]
     );
 
     const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
     const prevSignatureRef = React.useRef(rowsSignature);
     React.useEffect(() => {
         if (prevSignatureRef.current !== rowsSignature) {
@@ -86,15 +94,16 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                 analysisTimeoutRef.current = null;
             }
             setAnalysisData(null);
+            setError(null);
             setLoading(false);
         }
     }, [rowsSignature]);
-    const [error, setError] = useState(null);
     const [errorIndices, setErrorIndices] = useState(() => ({ subjects: new Set(), topics: new Set() }));
 
     // Bug Fix: track mount status for async operations
     const isMounted = React.useRef(true);
     React.useEffect(() => {
+        isMounted.current = true;
         return () => {
             isMounted.current = false;
             if (analysisTimeoutRef.current) clearTimeout(analysisTimeoutRef.current);
@@ -171,6 +180,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         : requestedBlanks;
                 }
 
+                if (field === 'difficulty') return updatedRow;
                 return withPctScore(updatedRow, c, t, effectivePenalty);
             }
             return row;
@@ -236,7 +246,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                 if (!cat?.name) return;
                 const tasks = Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks || {});
                 const topics = new Set(tasks.map(t => normalize(t?.title || t?.text || '')).filter(Boolean));
-                validCategories.push({ name: cat.name, topics });
+                validCategories.push({ id: cat.id, name: cat.name, topics });
             });
 
             const invalidSubjects = new Set();
@@ -250,7 +260,8 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
                 const topNorm = normalize(r.topic);
                 const matchedCat = r.subject
-                    ? validCategories.find(vc => isSubjectMatch(vc.name, r.subject))
+                    ? validCategories.find(vc => r.categoryId != null
+                        ? String(vc.id) === String(r.categoryId) : isSubjectMatch(vc.name, r.subject))
                     : null;
 
                 const isSubValid = r.subject ? Boolean(matchedCat) : true;
@@ -352,35 +363,28 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
         analysisTimeoutRef.current = setTimeout(() => {
             if (!isMounted.current) return;
             try {
-                // Local Analysis Logic
-                const disciplinesMap = {};
-
-                // 1. Group and Calculate
+                const min = scoring?.minScore ?? 0;
+                const max = scoring?.maxScore ?? 100;
+                const marking = { penaltyPerWrong: effectivePenalty };
+                const disciplinesMap = new Map();
                 validRows.forEach(row => {
-                    const subj = String(row.subject || "").trim();
+                    const subj = String(row.subject || '').trim();
                     if (!subj) return;
-
-                    if (!disciplinesMap[subj]) {
-                        disciplinesMap[subj] = {
-                            name: subj,
-                            topics: [],
-                            totalCorrect: 0,
-                            totalQuestions: 0,
-                            totalBlanks: 0
-                        };
+                    const category = categoriesArray.find(cat => cat && (row.categoryId != null
+                        ? String(cat.id) === String(row.categoryId) : isSubjectMatch(cat.name, subj)));
+                    const key = String(category?.id ?? row.categoryId ?? normalize(subj));
+                    if (!disciplinesMap.has(key)) {
+                        disciplinesMap.set(key, {
+                            name: subj, categoryId: category?.id ?? row.categoryId, topics: [], rows: [],
+                            domain: resolveCategoryScoreDomain(category, max, min)
+                        });
                     }
-
-                    const total = Math.max(0, parseInt(row.total, 10) || 0);
-                    let correct = Math.max(0, parseInt(row.correct, 10) || 0);
-
-                    if (total > 0) {
-                        correct = Math.min(correct, total);
-                    }
-                    const blanks = total > 0 ? Math.min(Math.max(0, total - correct), Math.max(0, parseInt(row.blanks, 10) || 0)) : 0;
+                    const discipline = disciplinesMap.get(key);
+                    discipline.rows.push(row);
+                    const { minScore, maxScore } = discipline.domain;
+                    const { total, correct, blanks, scorePct } = computeDailySummaryMetrics([row], marking, minScore, maxScore);
                     const penalty = row.penaltyPerWrong ?? effectivePenalty;
-                    const pct = (total > 0 && Number.isFinite(correct) && Number.isFinite(total))
-                      ? Math.round(computeRowPercentage(correct, total, blanks, penalty))
-                      : 0;
+                    const pct = Math.round(scorePct);
 
                     let status = 'ATENÇÃO';
                     let action = 'Treino Prático';
@@ -396,7 +400,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         action = 'Revisão Teórica + Questões';
                     }
 
-                    disciplinesMap[subj].topics.push({
+                    discipline.topics.push({
                         name: String(row.topic || ""),
                         correct,
                         total,
@@ -408,19 +412,12 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                         action
                     });
 
-                    disciplinesMap[subj].totalCorrect += correct;
-                    disciplinesMap[subj].totalQuestions += total;
-                    disciplinesMap[subj].totalBlanks += blanks;
                 });
 
-                // 2. Format Output
-                const disciplines = Object.values(disciplinesMap).map(d => {
-                    // Sort topics by lowest percentage (worst first)
-                    d.topics.sort((a, b) => (a.percentage || 0) - (b.percentage || 0));
-
-                    const discPct = d.totalQuestions > 0
-                      ? Math.round(computeRowPercentage(d.totalCorrect, d.totalQuestions, d.totalBlanks, combinedPenaltyPerWrong(d.topics, effectivePenalty)))
-                      : 0;
+                const disciplines = Array.from(disciplinesMap.values(), d => {
+                    d.topics.sort((a, b) => a.percentage - b.percentage);
+                    const result = computeDailySummaryMetrics(d.rows, marking, d.domain.minScore, d.domain.maxScore);
+                    const discPct = Math.round(result.scorePct);
 
                     let overview = "";
                     if (discPct >= 80) overview = `Excelente (${discPct}%). Continue assim!`;
@@ -430,12 +427,13 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
                     return {
                         name: d.name,
+                        categoryId: d.categoryId,
                         overview,
                         topics: d.topics,
                         percentage: discPct,
-                        totalCorrect: d.totalCorrect,
-                        totalQuestions: d.totalQuestions,
-                        ...(d.totalBlanks > 0 ? { totalBlanks: d.totalBlanks } : {})
+                        totalCorrect: result.correct,
+                        totalQuestions: result.total,
+                        ...(result.blanks > 0 ? { totalBlanks: result.blanks } : {})
                     };
                 });
 
@@ -443,20 +441,12 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                 disciplines.sort((a, b) => (a.percentage || 0) - (b.percentage || 0));
 
                 // 3. General Insight
-                let totalQ = 0;
-                let totalC = 0;
-                let totalB = 0;
-                validRows.forEach(r => {
-                    const rowT = Math.max(0, parseInt(r.total, 10) || 0);
-                    const rowC = rowT > 0 ? Math.min(Math.max(0, parseInt(r.correct, 10) || 0), rowT) : 0;
-                    const rowB = rowT > 0 ? Math.min(Math.max(0, rowT - rowC), Math.max(0, parseInt(r.blanks, 10) || 0)) : 0;
-                    totalQ += rowT;
-                    totalC += rowC;
-                    totalB += rowB;
-                });
-                const globalPct = totalQ > 0 ? Math.round(computeRowPercentage(totalC, totalQ, totalB, combinedPenaltyPerWrong(validRows, effectivePenalty))) : 0;
+                const { total: totalQ, scorePct } = computeDailySummaryMetrics(
+                    validRows, { ...scoring, ...marking, categories: categoriesArray }, min, max
+                );
+                const globalPct = Math.round(scorePct);
                 const analyzedTopics = validRows.length;
-                const analyzedSubjects = new Set(validRows.map(r => String(r.subject || '').trim()).filter(Boolean)).size;
+                const analyzedSubjects = disciplines.length;
                 const rowCoverage = rows.length > 0 ? (analyzedTopics / rows.length) * 100 : 0;
 
                 const confidenceScore = Math.max(0, Math.min(100,
@@ -515,7 +505,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
             }
         }, viewMode === 'report' ? 0 : 100);
 
-    }, [categoriesArray, rows, viewMode, onAnalysisComplete, effectivePenalty]);
+    }, [categoriesArray, rows, viewMode, onAnalysisComplete, effectivePenalty, scoring]);
 
     React.useEffect(() => {
         if (viewMode === 'report' && rows.length > 0 && !analysisData && !loading && !error) {
@@ -636,7 +626,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
 
                                             <div className="flex gap-2 w-full md:contents items-center justify-between md:justify-center mt-2 md:mt-0 pt-2 md:pt-0 border-t border-slate-700/50 md:border-t-0">
                                                 <div className="md:hidden text-[10px] font-black text-slate-500 uppercase tracking-widest mr-auto">Acertos / Total / Classificação</div>
-                                                <input type="number" min="0" value={row.correct}
+                                                <input type="number" min="0" value={row.correct ?? ''}
                                                     disabled={loading}
                                                     onChange={(e) => updateRow(index, 'correct', e.target.value)}
                                                     className={`bg-slate-950 border border-slate-700/80 rounded-md outline-none text-xs sm:text-sm text-green-400 font-mono font-bold text-center w-14 md:w-full h-8 focus:border-green-500 focus:ring-1 focus:ring-green-500/50 focus:bg-slate-900 transition-all shadow-inner ${loading ? 'opacity-50 cursor-not-allowed' : 'hover:border-slate-600'}`} />
@@ -801,7 +791,8 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                                 {/* Cards por disciplina */}
                                 {analysisData.disciplines.map((disc, idx) => {
                                     const discPct = disc.percentage || 0;
-                                    const category = categoriesArray.find(c => c && (c.name === disc.name || isSubjectMatch(c.name, disc.name)));
+                                    const category = categoriesArray.find(c => c && (disc.categoryId != null
+                                        ? String(c.id) === String(disc.categoryId) : isSubjectMatch(c.name, disc.name)));
                                     const subjectColor = category?.color || '#3b82f6';
 
                                     const discCfg =
@@ -831,7 +822,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                                                         {disc.overview}
                                                     </span>
                                                     <span className="text-xs text-slate-400 font-mono font-bold tracking-widest bg-slate-950/50 px-2 py-1 rounded-md border border-slate-800">
-                                                        {disc.totalCorrect}/{disc.totalQuestions} acertos
+                                                        {disc.totalCorrect ?? '\u2014'}/{disc.totalQuestions} acertos
                                                     </span>
                                                 </div>
                                                 {/* Barra geral da matéria - Agora usando a cor da matéria do Dashboard */}
@@ -861,7 +852,7 @@ export default function SimuladoAnalysis({ rows: propRows, onRowsChange, onAnaly
                                                             <div className="flex items-center justify-between gap-3 mb-2">
                                                                 <span className={`text-sm font-bold truncate flex-1 ${cfg.text} group-hover/topic:translate-x-1 transition-transform`}>{topic.name}</span>
                                                                 <div className="flex items-center gap-3 shrink-0">
-                                                                    <span className="text-[11px] font-mono font-bold text-slate-500 bg-slate-900/50 px-2 py-0.5 rounded-md">{topic.correct}/{topic.total}</span>
+                                                                    <span className="text-[11px] font-mono font-bold text-slate-500 bg-slate-900/50 px-2 py-0.5 rounded-md">{topic.correct ?? '\u2014'}/{topic.total}</span>
                                                                     <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-wider border ${cfg.badge}`}>
                                                                         {cfg.icon} {cfg.label}
                                                                     </span>

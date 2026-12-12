@@ -6,6 +6,8 @@ import { normalizePriority, getPriorityConfig } from '../utils/colorHelper';
 import { isSubjectMatch } from '../utils/normalization';
 import { parseNoonLocal } from '../utils/dateHelper';
 import { useAppStore } from '../store/useAppStore';
+import { usePlanningSettings } from '../hooks/usePlanningSettings';
+import { applyPlanningWeights, sanitizeWeightUnit } from '../utils/weightedSubjectScore';
 import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 
 const EMPTY_SIMULADOS = Object.freeze([]);
@@ -42,6 +44,7 @@ function NextGoalCard({
     );
 
     const effectiveContestId = propContestId ?? storeActiveId ?? 'default';
+    const planningSettings = usePlanningSettings(effectiveContestId);
     const effectiveUser = propUser ?? storeContest?.user;
     const { minScore: effectiveMinScore, maxScore: effectiveMaxScore } = resolveExamScoreDomain(
         categories, propMaxScore ?? storeContest?.maxScore ?? storeContest?.settings?.maxScore,
@@ -110,6 +113,7 @@ function NextGoalCard({
                     return;
                 }
                 const resolvedMission = resolveCanonicalNextMission({
+                    ...planningSettings,
                     categories: normalizedCategories,
                     simulados: effectiveAllSimulados,
                     simuladoRows: effectiveSimuladoRows,
@@ -176,6 +180,7 @@ function NextGoalCard({
         hasAnyTasks,
         studyLogs,
         effectiveContestId,
+        planningSettings,
         effectiveUser,
         effectiveTargetScore,
         effectiveMaxScore,
@@ -212,6 +217,9 @@ function NextGoalCard({
     }
 
     if (!suggestion) {
+        const complete = taskTotals.total > 0 && taskTotals.completed >= taskTotals.total;
+        const activeTasks = applyPlanningWeights(rawCategories, planningSettings.mcWeights, planningSettings.mcEqualWeights)
+            .some(cat => sanitizeWeightUnit(cat?.weight, 1) > 0 && toArray(cat?.tasks).some(task => task && !task.completed));
         return (
             <div
                 role="status"
@@ -223,12 +231,12 @@ function NextGoalCard({
 
                 <div className="flex-1">
                     <h3 className="text-base font-semibold text-green-400">
-                        Tudo em dia! 🎉
+                        {complete ? 'Tudo em dia! 🎉' : 'Sem sugestão automática'}
                     </h3>
                     <p className="text-sm text-slate-400">
-                        {taskTotals.completed > 0 && taskTotals.completed >= taskTotals.total
+                        {complete
                             ? `Todos os ${taskTotals.total} ${taskTotals.total === 1 ? 'assunto cadastrado foi concluído' : 'assuntos cadastrados foram concluídos'}! Aproveite para revisar Flashcards ou fazer um Simulado.`
-                            : 'Nenhuma tarefa urgente.'}
+                            : activeTasks ? 'Nenhuma tarefa urgente.' : 'As tarefas pendentes estão em disciplinas de peso zero. Ajuste os pesos para incluí-las nas sugestões.'}
                     </p>
                 </div>
             </div>

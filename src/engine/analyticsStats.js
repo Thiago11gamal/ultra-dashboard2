@@ -6,7 +6,7 @@ import {
     getAdaptiveInterSubjectCorrelation,
     computeHierarchicalAdjustment
 } from './index.js';
-import { getSafeScore, getSyntheticTotal, isPhantomZeroTimeAttempt } from '../utils/scoreHelper.js';
+import { getSafeScore, getSyntheticTotal, isPhantomZeroTimeAttempt, resolveCategoryScoreDomain } from '../utils/scoreHelper.js';
 import { getDateKey, normalizeDate } from '../utils/dateHelper.js';
 import { sanitizeWeightUnit, weightedSubjectScore } from '../utils/weightedSubjectScore.js';
 export { sanitizeWeightUnit };
@@ -99,7 +99,7 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
         ? maxScore
         : 100;
     const safeMinScore = Number.isFinite(minScore) ? Math.min(minScore, safeMaxScore) : 0;
-    const globalDomain = Math.max(1, safeMaxScore - safeMinScore);
+    const globalDomain = Math.max(1e-6, safeMaxScore - safeMinScore);
 
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
     const LAMBDA = Math.log(2) / (CALIBRATION_LAMBDA_DAYS * MS_PER_DAY);
@@ -110,15 +110,25 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
     let residualWeightSum = 0;
     let residualSum = 0;
 
-    const todayKey = getDateKey(new Date());
+    const todayKey = getDateKey(new Date(now));
+    const observations = globalHistory
+        .filter(h => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook')
+        .map(h => ({
+            day: getDateKey(getHistoryDate(h)),
+            score: getSafeScore(h, safeMaxScore, safeMinScore),
+            available: !h.includesLaterScores && (h.weightCoverage === undefined || Number(h.weightCoverage) >= 0.5),
+        }))
+        .filter(h => h.day && h.day <= todayKey && h.available && Number.isFinite(h.score))
+        .map(h => ({ ...h, time: normalizeDate(h.day).getTime() }))
+        .sort((a, b) => a.time - b.time);
 
     let resolvedSnapshotCount = 0;
 
     mcHistory.forEach(snapshot => {
-        if (!snapshot || snapshot.categoryId) return;
+        if (!snapshot || (snapshot.categoryId != null && snapshot.categoryId !== '')) return;
 
         const snapshotKey = getDateKey(snapshot.date || snapshot.timestamp);
-        if (snapshotKey === todayKey) return;
+        if (!snapshotKey || snapshotKey >= todayKey) return;
 
         const snapTime = normalizeDate(snapshot.date || snapshot.timestamp)?.getTime() || NaN;
         if (isNaN(snapTime)) return;
@@ -127,26 +137,15 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
 
         let actual = null;
 
-        const isRepresentativeGlobalObs = (h) =>
-            h && (h.weightCoverage === undefined || Number(h.weightCoverage) >= 0.5);
-        const candidateGlobalHistory = globalHistory.some((h) => {
-            const hTime = normalizeDate(h?.date)?.getTime() || NaN;
-            return hTime > snapTime && isRepresentativeGlobalObs(h);
-        })
-            ? globalHistory.filter(isRepresentativeGlobalObs)
-            : globalHistory;
-
         if (targetTime && !isNaN(targetTime)) {
             // M8 FIX: não avaliar prematuramente projeções cuja data-alvo ainda está longe no futuro.
             if (targetTime > now + 7 * MS_PER_DAY) return;
             const maxToleranceMs = Math.max(14 * MS_PER_DAY, Math.abs(targetTime - snapTime) * 0.4);
             let minDiff = Infinity;
 
-            candidateGlobalHistory.forEach(h => {
-                const hTime = normalizeDate(h.date)?.getTime() || NaN;
-
-                if (hTime > snapTime) {
-                    const diff = Math.abs(hTime - targetTime);
+            observations.forEach(h => {
+                if (h.day > snapshotKey) {
+                    const diff = Math.abs(h.time - targetTime);
                     if (diff <= maxToleranceMs && diff < minDiff) {
                         minDiff = diff;
                         actual = h;
@@ -154,14 +153,13 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
                 }
             });
         } else {
-            actual = candidateGlobalHistory.find(h => (normalizeDate(h.date)?.getTime() || NaN) > snapTime);
+            actual = observations.find(h => h.day > snapshotKey);
         }
 
         if (!actual) return;
 
         // FIX: blindagem contra resultado real inválido (suporte a scorePct, value, correct/total)
-        const actualScore = getSafeScore(actual, safeMaxScore, safeMinScore);
-        if (!Number.isFinite(actualScore)) return;
+        const actualScore = actual.score;
 
         resolvedSnapshotCount++;
 
@@ -172,20 +170,17 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
         // não contra a média corrente do dia do snapshot.
         // O campo mean era "onde estou", projectedMean era "onde projetei chegar".
         const rawMeanPred = snapshot.projectedMean ?? snapshot.mean;
-        const meanPrediction = Number.isFinite(Number(rawMeanPred)) ? Number(rawMeanPred) : NaN;
-
-        const targetVal = Number(snapshot.target);
-        if (Number.isFinite(meanPrediction) && meanPrediction >= safeMinScore && Number.isFinite(targetVal) && targetVal >= safeMinScore && globalDomain > 0) {
+        const meanPrediction = isStrictNum(rawMeanPred) ? Number(rawMeanPred) : NaN;
+        if (meanPrediction >= safeMinScore && meanPrediction <= safeMaxScore) {
             const err = Math.abs(meanPrediction - actualScore) / globalDomain;
             residualSum += err * weight;
             residualWeightSum += weight;
         }
 
-        const rawProb = Number(snapshot.probability);
-        const p = Number.isFinite(rawProb) ? Math.max(0, Math.min(1, rawProb / 100)) : 0;
-        const target = Number(snapshot.target);
-
-        if (Number.isFinite(target) && target >= safeMinScore) {
+        const rawProb = isStrictNum(snapshot.probability) ? Number(snapshot.probability) : NaN;
+        const target = isStrictNum(snapshot.target) ? Number(snapshot.target) : NaN;
+        if (rawProb >= 0 && rawProb <= 100 && target >= safeMinScore && target <= safeMaxScore) {
+            const p = rawProb / 100;
             const observed = actualScore >= target ? 1 : 0;
             const brierScore = (p - observed) ** 2;
             brierSum += brierScore * weight;
@@ -205,8 +200,8 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
          residualWeightSum >= CALIBRATION_MIN_EFFECTIVE_SAMPLES);
 
     if (hasEffectiveSample && (brierWeightSum > 0 || residualWeightSum > 0)) {
-        const avgBrier = brierWeightSum > 0 ? brierSum / brierWeightSum : 0;
-        const avgResidual = residualWeightSum > 0 ? residualSum / residualWeightSum : 0;
+        const avgBrier = brierWeightSum >= CALIBRATION_MIN_EFFECTIVE_SAMPLES ? brierSum / brierWeightSum : 0;
+        const avgResidual = residualWeightSum >= CALIBRATION_MIN_EFFECTIVE_SAMPLES ? residualSum / residualWeightSum : 0;
 
         const rawBrierPenalty = Math.max(0, avgBrier - 0.18);
         const combinedPenalty = (rawBrierPenalty * 0.7) + (avgResidual * 0.3);
@@ -224,9 +219,9 @@ export function computeCalibrationPenalty(mcHistory, globalHistory, maxScore, su
 
 export function generateAnalyticsStats({
     categories,
-    debouncedWeights,
+    debouncedWeights = {},
     timeIndex,
-    timelineDates,
+    timelineDates = [],
     minScore,
     maxScore,
     simuladoRows = [],
@@ -250,23 +245,18 @@ export function generateAnalyticsStats({
     const bayesianStats = [];
 
     const todayKey = getDateKey(new Date());
-    const cutoffDate = (timeIndex >= 0 && timeIndex < timelineDates.length)
-        ? timelineDates[timeIndex]
-        : todayKey;
+    const selectedDate = timeIndex >= 0 ? getDateKey(timelineDates?.[timeIndex]) : null;
+    const cutoffDate = selectedDate && selectedDate < todayKey ? selectedDate : todayKey;
 
     const safeCategories = Array.isArray(categories) ? categories : Object.values(categories || {});
 
     safeCategories.forEach(cat => {
+        if (!cat) return;
         const historyRaw = cat.simuladoStats?.history || [];
         const historyArray = Array.isArray(historyRaw) ? historyRaw : Object.values(historyRaw || {});
 
         if (historyArray.length > 0) {
-            const catMaxScore = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0
-                ? Number(cat.maxScore)
-                : safeMaxScore;
-            const catMinScore = isStrictNum(cat.minScore)
-                ? Number(cat.minScore)
-                : safeMinScore;
+            const { maxScore: catMaxScore, minScore: catMinScore } = resolveCategoryScoreDomain(cat, safeMaxScore, safeMinScore);
             const rawMinCutoff = cat.minCutoff;
             const hasValidMinCutoff = isStrictNum(rawMinCutoff);
             const catMinCutoff = hasValidMinCutoff ? Number(rawMinCutoff) : null;
@@ -274,10 +264,9 @@ export function generateAnalyticsStats({
 
             const history = [...historyArray]
                 .filter(h => {
-                    if (!h || h.valid === false || h.validated === false) return false;
+                    if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return false;
                     const currentScore = getSafeScore(h, catMaxScore, catMinScore);
-                    if (Number.isFinite(currentScore) && isPhantomZeroTimeAttempt(h, currentScore)) return false;
-                    if (!cutoffDate) return true;
+                    if (!Number.isFinite(currentScore) || isPhantomZeroTimeAttempt(h, currentScore)) return false;
                     const dateString = getDateKey(getHistoryDate(h));
                     if (!dateString) return false;
                     return dateString <= cutoffDate;
@@ -288,15 +277,16 @@ export function generateAnalyticsStats({
 
             if (history.length === 0) return;
 
-            const weightKey = cat.id || cat.name;
-            const weight = sanitizeWeightUnit(debouncedWeights[cat.id] ?? debouncedWeights[cat.name] ?? 1);
+            const weightKey = String(cat.id ?? cat.name);
+            const weight = sanitizeWeightUnit(debouncedWeights?.[weightKey] ?? debouncedWeights?.[cat.name] ?? 1);
+            if (weight <= 0) return;
 
             // ✅ LOTE-01 FIX (C3): propagar o piso da disciplina para o nível bayesiano
             const baye = computeBayesianLevel(history, 1, 1, catMaxScore, { minScore: catMinScore, referenceDate: cutoffDate });
             const stats = computeCategoryStats(history, weight, 60, catMaxScore, catMinScore);
             const vol = calculateVolatility(history, catMaxScore, catMinScore);
 
-            if (stats && weight > 0) {
+            if (stats) {
                 totalWeight += weight;
 
                 const rawBayeMean = Number(baye.mean);
@@ -320,7 +310,7 @@ export function generateAnalyticsStats({
                     const dk = getDateKey(getHistoryDate(h));
 
                     if (dk) {
-                        if (!scoresByDate[dk]) scoresByDate[dk] = {};
+                        if (!scoresByDate[dk]) scoresByDate[dk] = Object.create(null);
 
                         const existing = scoresByDate[dk][weightKey];
 
@@ -427,7 +417,7 @@ export function generateAnalyticsStats({
     const subjectNames = categoryStats.map(cat => cat.name || cat.key);
 
     const estimatedRho = getAdaptiveInterSubjectCorrelation(
-        categoryStats.map(cat => ({ sd: cat.sd ?? cat.volatility, weight: cat.weight })),
+        categoryStats,
         simuladoRows,
         subjectNames,
         undefined,
@@ -505,6 +495,7 @@ export function generateAnalyticsStats({
         latestPropByKey.set(name, firstProp);
     }
 
+    const seenSubjects = new Set();
     const rawGlobalHistory = sortedDates.map(date => {
         const observedSubjects = [];
         let dayWeightSum = 0;
@@ -515,6 +506,7 @@ export function generateAnalyticsStats({
 
             if (w > 0 && metrics !== undefined) {
                 const subProp = extractDaySubProp(name, metrics);
+                seenSubjects.add(name);
                 latestPropByKey.set(name, subProp);
                 observedSubjects.push({ ratio: subProp, weight: w });
                 dayWeightSum += w;
@@ -533,7 +525,7 @@ export function generateAnalyticsStats({
             if (Number.isFinite(r)) compositeSubjects.push({ ratio: r, weight: w });
         }
 
-        const compositeScore = weightCoverage >= 0.999
+        const compositeScore = observedSubjects.length === weightsByKey.size
             ? weightedSubjectScore(observedSubjects, safeMinScore, safeMaxScore)
             : weightedSubjectScore(compositeSubjects, safeMinScore, safeMaxScore);
 
@@ -541,11 +533,14 @@ export function generateAnalyticsStats({
             date,
             score: compositeScore,
             observedScore: weightedSubjectScore(observedSubjects, safeMinScore, safeMaxScore),
+            // As primeiras observações completam o gráfico retrospectivo, mas
+            // não podem ser usadas como resultados em avaliações anteriores.
+            includesLaterScores: seenSubjects.size < weightsByKey.size,
             weightCoverage
         };
     }).filter(item => item.score !== null && Number.isFinite(item.score) && item.score >= safeMinScore);
 
-    const adaptiveSignal = computeAdaptiveSignal(rawGlobalHistory);
+    const adaptiveSignal = computeAdaptiveSignal(rawGlobalHistory, safeMaxScore, safeMinScore);
     const confidenceMultiplier = getConfidenceMultiplier(adaptiveSignal.effectiveN, { allowFractional: true }) * adaptiveSignal.ciInflation;
 
     const weightedLow = Math.max(safeMinScore, bayesianMean - confidenceMultiplier * pooledBayesianSD);
@@ -593,7 +588,7 @@ export function generateAnalyticsStats({
     // Sem isso, mudar pesos podia não disparar nova simulação se a média global
     // e o fingerprint permanecessem parecidos.
     const weightFingerprint = categoryStats
-      .map(c => `${c.key}:${Number(c.weight || 0).toFixed(2)}`)
+      .map(c => `${c.key}:${c.weight}`)
       .join('|');
 
     const safeTotalWeight = Number.isFinite(totalWeight)

@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { aggregateDailySubjectScores, buildExamWeights, resolveExamWeight, updateExamWeight } from '../utils/weightedSubjectScore';
 import {
     TrendingUp,
     TrendingDown,
@@ -15,7 +16,7 @@ import { useAppStore } from '../store/useAppStore';
 // ✅ LOTE-02 FIX (A1): shallow comparison para seletores que retornam arrays novos
 import { useShallow } from 'zustand/react/shallow';
 import { analyzeProgressState } from '../utils/ProgressStateEngine';
-import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt, resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
+import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt, resolveExamScoreDomain, resolveUserTargetScorePoints, resolveCategoryScoreDomain } from '../utils/scoreHelper';
 import { calculateSlope } from '../engine';
 import { getDateKey, normalizeDate, parseNoonLocal, APP_TIMEZONE } from '../utils/dateHelper';
 import { getFlashcardDueTodayCount, getFlashcardMasteryPct, getFlashcardTotalCards, getFlashcardDeckCount } from '../utils/analytics';
@@ -433,40 +434,16 @@ export default function VerifiedStats({ categories = [], simuladoRows, user, fla
     // convertemos com Object.values para evitar crash em .map().
     const setHistoricalCutoffs = useAppStore(state => state.setHistoricalCutoffs);
 
-    // B3 FIX: alinhar getEqualWeights e updateWeight com MonteCarloGauge (atualizando id e name)
-    const getEqualWeights = React.useCallback(() => {
-        if (safeCategories.length === 0) return {};
-        const newWeights = {};
-        safeCategories.forEach(cat => {
-            if (cat?.id) newWeights[cat.id] = 1;
-            if (cat?.name) newWeights[cat.name] = 1;
-        });
-        return newWeights;
-    }, [safeCategories]);
+    const getEqualWeights = React.useCallback(() => buildExamWeights(safeCategories, null, true), [safeCategories]);
+    const updateWeight = React.useCallback((key, value) => {
+        setWeights(updateExamWeight(safeCategories, weights, key, value));
+    }, [weights, setWeights, safeCategories]);
 
-    const updateWeight = React.useCallback((catId, value) => {
-        const numeric = Number(value);
-        const sanitize = isNaN(numeric) ? 0 : Math.max(0, Math.min(999, numeric));
-        const baseWeights = weights && Object.keys(weights).length > 0 ? weights : getEqualWeights();
-        const matched = safeCategories.find(c => c?.id === catId || c?.name === catId);
-        const updatedWeights = { ...baseWeights, [catId]: sanitize };
-        if (matched?.id) updatedWeights[matched.id] = sanitize;
-        if (matched?.name) updatedWeights[matched.name] = sanitize;
-        setWeights(updatedWeights);
-    }, [weights, setWeights, getEqualWeights, safeCategories]);
-
-
-    const getCategoryWeight = React.useCallback((cat) => {
-        if (equalWeightsMode) return 1;
-        if (!weights) return 1;
-        const rawW = weights[cat?.id] ?? weights[cat?.name];
-        if (rawW === undefined || rawW === null || rawW === '') return 1;
-        const n = Number(rawW);
-        return Number.isFinite(n) ? Math.max(0, n) : 1;
-    }, [equalWeightsMode, weights]);
+    const getCategoryWeight = React.useCallback(cat => resolveExamWeight(cat, weights, equalWeightsMode),
+        [equalWeightsMode, weights]);
 
     const baseHistoryStats = useMemo(() => {
-        let allHistory = [];
+        const allHistory = [];
         let totalQuestionsGlobal = 0;
         const todayKey = getDateKey(new Date());
 
@@ -478,11 +455,9 @@ export default function VerifiedStats({ categories = [], simuladoRows, user, fla
             if (cat.simuladoStats && cat.simuladoStats.history) {
                 // Flatten history for global regression
                 const hArray = Array.isArray(cat.simuladoStats.history) ? cat.simuladoStats.history : Object.values(cat.simuladoStats.history);
+                const { maxScore: catMaxScore, minScore: catMinScore } = resolveCategoryScoreDomain(cat, maxScore, minScore);
                 hArray.forEach(h => {
                     if (!h || h.valid === false || h.validated === false) return;
-                    const catMaxScore = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : maxScore;
-                    // D1 FIX: verificação estrita evita que minScore: null vire 0 em escalas ENEM/Cebraspe
-                    const catMinScore = isStrictNum(cat.minScore) ? Number(cat.minScore) : minScore;
                     const safeScore = getSafeScore(h, catMaxScore, catMinScore);
                     const parsedDate = normalizeDate(h.date || h.createdAt);
                     const dk = parsedDate ? getDateKey(parsedDate) : null;
@@ -494,18 +469,23 @@ export default function VerifiedStats({ categories = [], simuladoRows, user, fla
                         const ratio = Math.max(0, Math.min(1, (safeScore - catMinScore) / catRange));
                         const normalizedToGlobalScale = minScore + ratio * globalRange;
 
-                        let entryQuestions = Number(h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions) || 0;
-                        if (entryQuestions <= 0 && h.topics) {
-                            const safeTopics = Array.isArray(h.topics) ? h.topics : Object.values(h.topics || {});
-                            entryQuestions = safeTopics.reduce((sum, t) => sum + (Number(t?.total ?? t?.questoes ?? t?.totalQuestoes ?? t?.questions) || 0), 0);
+                        const synthetic = h.syntheticVolume || h.isSynthetic || h.type === 'percent-only';
+                        let entryQuestions = synthetic ? 0 : Number(h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions);
+                        if (!synthetic && !(entryQuestions > 0) && h.topics) {
+                            entryQuestions = Object.values(h.topics).reduce((sum, t) => {
+                                const count = Number(t?.total ?? t?.questoes ?? t?.totalQuestoes ?? t?.questions);
+                                return sum + (Number.isFinite(count) && count > 0 ? count : 0);
+                            }, 0);
                         }
+                        if (!Number.isFinite(entryQuestions) || entryQuestions < 0) entryQuestions = 0;
                         const effectiveQuestions = entryQuestions > 0 ? entryQuestions : getSyntheticTotal(catMaxScore);
 
                         allHistory.push({
-                            date: parsedDate.getTime(),
+                            date: parseNoonLocal(dk)?.getTime() ?? parsedDate.getTime(),
+                            subject: cat,
                             score: normalizedToGlobalScale,
-                            totalQuestions: entryQuestions,
-                            effectiveWeight: effectiveQuestions * catWeight
+                            volume: effectiveQuestions,
+                            weight: catWeight
                         });
                         totalQuestionsGlobal += entryQuestions;
                     }
@@ -513,28 +493,7 @@ export default function VerifiedStats({ categories = [], simuladoRows, user, fla
             }
         });
 
-        // 0. Aggregate by Day
-        const dailyMap = {};
-        allHistory.forEach(h => {
-            const dateStr = getDateKey(new Date(h.date));
-            if (!dateStr) return;
-            if (!dailyMap[dateStr]) {
-                const canonicalNoon = parseNoonLocal(dateStr)?.getTime() ?? h.date;
-                dailyMap[dateStr] = { scoreSum: 0, weightSum: 0, date: canonicalNoon };
-            }
-            const weight = Math.max(1, Number(h.effectiveWeight) || getSyntheticTotal(maxScore));
-            dailyMap[dateStr].scoreSum += (Number(h.score) * weight);
-            dailyMap[dateStr].weightSum += weight;
-        });
-
-        const dailyHistory = Object.values(dailyMap)
-            .map(d => ({
-                date: d.date,
-                score: d.weightSum > 0 ? d.scoreSum / d.weightSum : 0,
-                weight: d.weightSum
-            }))
-            .sort((a, b) => a.date - b.date);
-
+        const dailyHistory = aggregateDailySubjectScores(allHistory);
         void dayTick;
         return { dailyHistory, allHistory, totalQuestionsGlobal, sortedCategories: safeCategories };
     }, [safeCategories, maxScore, minScore, dayTick, getCategoryWeight]);
@@ -789,10 +748,7 @@ export default function VerifiedStats({ categories = [], simuladoRows, user, fla
 
         sortedCategories.forEach(cat => {
             if (getCategoryWeight(cat) <= 0) return;
-            const catMaxScore = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : maxScore;
-            // D1 FIX: checagem estrita impede que cat.minScore = null vire 0 em escalas ENEM/Cebraspe
-            const catMinScore2 = isStrictNum(cat.minScore) ? Number(cat.minScore) : minScore;
-            const catRange2 = Math.max(1e-9, catMaxScore - catMinScore2);
+            const { maxScore: catMaxScore, minScore: catMinScore2, range: catRange2 } = resolveCategoryScoreDomain(cat, maxScore, minScore);
 
             const hArray = cat.simuladoStats?.history ? (Array.isArray(cat.simuladoStats.history) ? cat.simuladoStats.history : Object.values(cat.simuladoStats.history)) : [];
             

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useNavigate, useLocation } from 'react-router-dom';
 import { evaluateContestMaturity } from "../engine/adaptive/adaptiveMaturityEngine";
+import { buildExamWeights } from "../utils/weightedSubjectScore";
 import { useChartData } from "../hooks/useChartData";
 import { useEvolutionMC } from "../hooks/useEvolutionMC";
 import { useCategoryLevels } from "../hooks/useCategoryLevels";
@@ -875,16 +876,8 @@ export default React.memo(function EvolutionChart({
         []
     );
 
-    const effectiveMcWeights = useMemo(() => {
-        if (!mcEqualWeights) return mcWeights;
-        const equalMap = {};
-        categories.forEach((cat) => {
-            if (!cat) return;
-            if (cat.id != null) equalMap[cat.id] = 1;
-            if (cat.name != null) equalMap[cat.name] = 1;
-        });
-        return equalMap;
-    }, [mcEqualWeights, mcWeights, categories]);
+    const effectiveMcWeights = useMemo(() => buildExamWeights(categories, mcWeights, mcEqualWeights),
+        [mcEqualWeights, mcWeights, categories]);
 
     const [activeEngine, setActiveEngine] = useState(initialUiPrefs.activeEngine);
     const [selectedSubjectId, setFocusSubjectId] = useState(null);

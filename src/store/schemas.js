@@ -1,11 +1,13 @@
 import { safeClone } from '../utils/safeClone.js';
+import { sanitizeWeightUnit } from '../utils/weightedSubjectScore.js';
 import { INITIAL_DATA } from '../data/initialData.js';
 import { generateId } from '../utils/idGenerator.js';
 import { normalize, aliases, isSubjectMatch } from '../utils/normalization.js';
 import { getDateKey, toDateMs } from '../utils/dateHelper.js';
-import { computeCategorySimuladoStats } from '../utils/simuladoReconciler.js';
+import { getStudyRecordMinutes, studyEntries } from '../utils/studyRecords.js';
+import { computeCategorySimuladoStats, getSimuladoRowTotal, isRealSimuladoRow, reconcileContestCategoriesHistory, summarizeExamRows } from '../utils/simuladoReconciler.js';
 import { createRecoveredDireito, needsDireitoRecovery } from '../data/legacyDireito.js';
-import { getSyntheticTotal, getSafeScore, extractTopicsTotals } from '../utils/scoreHelper.js';
+import { getSyntheticTotal, getSafeScore, toFiniteNumber, resolveCategoryScoreDomain, resolveExamScoreDomain } from '../utils/scoreHelper.js';
 import { computeEffectiveScoreRatio } from '../utils/measurement.js';
 import { normalizeHexColor, normalizePriority } from '../utils/colorHelper.js';
 
@@ -35,6 +37,9 @@ const extractRowDate = (r) => {
   return r.date || r.createdAt || null;
 };
 
+const hasReportedScore = row => [row.scorePoints, row.scorePct, row.score, row.value]
+  .some(value => Number.isFinite(toFiniteNumber(value, NaN)));
+
 /**
  * Normalizes a single history entry into [catMin, catMax] points while resolving
  * question/correct field aliases, topic fallbacks, and percentage scores safely.
@@ -44,23 +49,14 @@ const normalizeHistoryEntry = (h, catMax = 100, catMin = 0, options = {}) => {
   const safeMax = Math.max(safeMin + 1e-9, Number(catMax) || 100);
   const scoreRange = Math.max(1e-9, safeMax - safeMin);
 
-  const hasHeaderScore = (
-    (h.scorePoints != null && Number.isFinite(Number(h.scorePoints))) ||
-    (h.scorePct != null && Number.isFinite(Number(h.scorePct))) ||
-    (h.score != null && h.score !== '' && Number.isFinite(Number(h.score))) ||
-    (h.value != null && h.value !== '' && Number.isFinite(Number(h.value)))
-  );
-
-  let rawTotal = Math.max(0, parseInt(h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions, 10) || 0);
-  const rawCorrectInput = h.correct ?? h.acertos ?? h.correctCount;
-  const hasExplicitCorrect = !h.isPercentage &&
-    rawCorrectInput !== undefined &&
-    rawCorrectInput !== null &&
-    String(rawCorrectInput).trim() !== '' &&
-    Number.isFinite(Number(rawCorrectInput));
-  let rawCorrect = hasExplicitCorrect ? Math.max(0, parseInt(rawCorrectInput, 10) || 0) : 0;
-
-  let resolvedScore = hasHeaderScore ? getSafeScore(h, safeMax, safeMin) : NaN;
+  let total = getSimuladoRowTotal(h);
+  const rawCorrect = toFiniteNumber(h.correct ?? h.acertos ?? h.correctCount, NaN);
+  let correct = Number.isFinite(rawCorrect) ? Math.max(0, Math.min(total, Math.trunc(rawCorrect))) : undefined;
+  const penalty = Math.max(0, toFiniteNumber(h.penaltyPerWrong, toFiniteNumber(options.penaltyPerWrong)));
+  let rawBlanks = Math.max(0, toFiniteNumber(h.blanks));
+  let resolvedScore = hasReportedScore(h)
+    ? getSafeScore({ ...h, topics: undefined, penaltyPerWrong: penalty }, safeMax, safeMin)
+    : NaN;
   const usedPctInput = Boolean(
     h.isPercentage === true ||
     h.unit === 'pct' ||
@@ -68,54 +64,36 @@ const normalizeHistoryEntry = (h, catMax = 100, catMin = 0, options = {}) => {
     h.scoreUnit === 'pct'
   );
 
-  if (rawTotal <= 0 && h.topics != null) {
-    const tf = extractTopicsTotals(h, safeMax, safeMin);
-    if (tf.total > 0) {
-      rawTotal = tf.total;
-      rawCorrect = tf.correct;
+  if (total === 0 && h.topics != null) {
+    const topics = Object.values(h.topics).filter(isRealSimuladoRow);
+    const summary = summarizeExamRows(topics, safeMax, safeMin, penalty);
+    if (summary) {
+      total = summary.total ?? 0;
+      correct = summary.correct;
+      rawBlanks = summary.blanks ?? rawBlanks;
       if (!Number.isFinite(resolvedScore) || (resolvedScore === safeMin && h.scorePoints == null && h.scorePct == null)) {
-        resolvedScore = tf.score;
+        resolvedScore = summary.score;
       }
-    } else if (!Number.isFinite(resolvedScore) && tf.hasTopicsScore) {
-      resolvedScore = tf.score;
     }
   }
 
+  if (!Number.isFinite(resolvedScore) && total > 0 && correct != null) {
+    const eff = computeEffectiveScoreRatio(correct, total, {
+      blanks: rawBlanks, penaltyPerWrong: penalty, minScore: safeMin, maxScore: safeMax,
+    });
+    resolvedScore = safeMin + eff.ratio * scoreRange;
+  }
   const hasValidScore = Number.isFinite(resolvedScore);
-  const clampedScore = hasValidScore
-    ? Math.min(safeMax, Math.max(safeMin, resolvedScore))
-    : (rawTotal > 0
-      ? (() => {
-          const pen = Math.max(0, Number(h.penaltyPerWrong) || 0);
-          const blk = Math.max(0, Number(h.blanks) || 0);
-          const cBounded = Math.min(rawTotal, rawCorrect);
-          const wrong = Math.max(0, rawTotal - cBounded - Math.min(rawTotal - cBounded, blk));
-          const netRatio = pen > 0
-            ? (safeMin < 0 ? (cBounded - wrong * pen) / rawTotal : Math.max(0, (cBounded - wrong * pen) / rawTotal))
-            : (cBounded / rawTotal);
-          return safeMin < 0 && pen > 0
-            ? Math.min(safeMax, Math.max(safeMin, ((netRatio + 1) / 2) * scoreRange + safeMin))
-            : Math.min(safeMax, Math.max(safeMin, safeMin + Math.max(0, Math.min(1, netRatio)) * scoreRange));
-        })()
-      : safeMin);
-
-  let total = rawTotal;
-  let correct = Math.min(total, rawCorrect);
+  const clampedScore = hasValidScore ? Math.min(safeMax, Math.max(safeMin, resolvedScore)) : safeMin;
   const ratio = Math.max(0, Math.min(1, (clampedScore - safeMin) / scoreRange));
 
-  if (total > 0 && !hasExplicitCorrect && hasValidScore) {
-    correct = Math.round(ratio * total);
-  }
-
   let syntheticVolume = Boolean(h.syntheticVolume || h.isSynthetic || h.type === 'percent-only');
-  if (total === 0 && hasValidScore) {
-    total = typeof getSyntheticTotal === 'function' ? getSyntheticTotal(safeMax) : 20;
+  if (total === 0 && hasValidScore && options.allowSynthetic !== false) {
+    total = getSyntheticTotal(safeMax);
     correct = Math.round(ratio * total);
     syntheticVolume = true;
   }
-
-  const rawBlanks = Math.max(0, Number(h.blanks) || 0);
-  const blanks = total > 0 ? Math.min(Math.max(0, total - correct), rawBlanks) : 0;
+  const blanks = Math.min(Math.max(0, total - (correct ?? 0)), rawBlanks);
 
   const normalizedScore = Number(clampedScore.toFixed(2));
   const out = {
@@ -127,6 +105,14 @@ const normalizeHistoryEntry = (h, catMax = 100, catMin = 0, options = {}) => {
     syntheticVolume,
   };
 
+  if (correct == null) {
+    delete out.correct;
+    delete out.netPoints;
+  }
+  if (h.sourceMinScore != null || h.sourceMaxScore != null || h.minScore != null || h.maxScore != null) {
+    out.sourceMinScore = safeMin;
+    out.sourceMaxScore = safeMax;
+  }
   if (options.preserveDate !== true) {
     out.date = h.date || h.createdAt;
   }
@@ -165,6 +151,7 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
   let hasRepaired = false;
 
   const categoriesArray = Array.isArray(data.categories) ? data.categories : Object.values(data.categories || {});
+  const domain = resolveExamScoreDomain(categoriesArray, data.maxScore ?? data.settings?.maxScore, data.minScore ?? data.settings?.minScore);
   categoriesArray.forEach(cat => {
     if (!cat || typeof cat !== 'object') return;
     const catNorm = normalize(cat.name);
@@ -172,7 +159,7 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
 
     const myRows = rows.filter(r => {
       if (!r || r.valid === false || r.validated === false || r.source === 'manual-error-notebook') return false;
-      if (r.categoryId && cat.id && String(r.categoryId) === String(cat.id)) return true;
+      if (r.categoryId != null && r.categoryId !== '' && cat.id != null) return String(r.categoryId) === String(cat.id);
 
       const rawSub = r.subject || r.categoryName || r.materia || r.disciplina || '';
       const subNorm = normalize(rawSub);
@@ -185,18 +172,12 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
 
     if (myRows.length === 0) return;
 
-    const currentHistory = cat.simuladoStats?.history || [];
-    const maxScore = Number(cat.maxScore) || Number(rawData?.maxScore) || 100;
-    const hasCatMin = cat.minScore !== null && cat.minScore !== undefined && typeof cat.minScore !== 'boolean' && String(cat.minScore).trim() !== '' && Number.isFinite(Number(cat.minScore));
-    const hasRawMin = rawData?.minScore !== null && rawData?.minScore !== undefined && typeof rawData?.minScore !== 'boolean' && String(rawData.minScore).trim() !== '' && Number.isFinite(Number(rawData.minScore));
-    const minScore = hasCatMin
-      ? Number(cat.minScore)
-      : (hasRawMin ? Number(rawData.minScore) : 0);
-    const scoreRange = Math.max(1e-9, maxScore - minScore);
+    const currentHistory = Object.values(cat.simuladoStats?.history || {});
+    const { maxScore, minScore } = resolveCategoryScoreDomain(cat, domain.maxScore, domain.minScore);
 
     const currentUniqueDays = new Set(
       currentHistory
-        .map(h => getDateKey(h.date))
+        .map(h => getDateKey(h?.date || h?.createdAt))
         .filter(Boolean)
     ).size;
 
@@ -228,191 +209,54 @@ export const repairContestHistory = (rawData, maxScore = 100, minScore = 0) => {
       hasRepaired = true;
 
       const contestPenalty = Math.max(0, Number(rawData?.penaltyPerWrong) || 0);
-      const dailyStats = {};
-
-      myRows.forEach(r => {
-        const dk = getDateKey(extractRowDate(r));
-        if (!dk) return;
-
-        if (!dailyStats[dk]) {
-          dailyStats[dk] = {
-            correct: 0,
-            total: 0,
-            blanks: 0,
-            penaltyPerWrong: contestPenalty,
-            timeSpent: 0,
-            timedQuestoes: 0,
-            diffWeightSum: 0,
-            diffWeightTotal: 0,
-            normalRowCount: 0,
-            directScoreCount: 0,
-            directScoreSum: 0,
-            batchIds: new Set(),
-            topicsMap: new Map(),
-          };
-        }
-        if (r.batchId) dailyStats[dk].batchIds.add(String(r.batchId));
-
-        let rawTotal = Math.max(0, parseInt(r.total ?? r.questoes ?? r.totalQuestoes ?? r.questions, 10) || 0);
-        const rawCorrectInput = r.correct ?? r.acertos ?? r.correctCount;
-        const hasExplicitCorrect = !r.isPercentage &&
-          rawCorrectInput !== undefined &&
-          rawCorrectInput !== null &&
-          String(rawCorrectInput).trim() !== '' &&
-          Number.isFinite(Number(rawCorrectInput));
-        let rawCorrect = hasExplicitCorrect ? Math.max(0, parseInt(rawCorrectInput, 10) || 0) : 0;
-
-        const scoreCandidate = r.score ?? r.scorePoints ?? r.scorePct ?? r.value;
-        let safeScore = scoreCandidate != null && scoreCandidate !== '' && Number.isFinite(Number(scoreCandidate))
-          ? Math.min(maxScore, Math.max(minScore, getSafeScore(r, maxScore, minScore)))
-          : null;
-
-        if (rawTotal <= 0 && r.topics != null) {
-          const tf = extractTopicsTotals(r, maxScore, minScore);
-          if (tf.total > 0) {
-            rawTotal = tf.total;
-            rawCorrect = tf.correct;
-            if (safeScore === null || (safeScore === minScore && r.scorePoints == null && r.scorePct == null)) {
-              safeScore = Math.min(maxScore, Math.max(minScore, tf.score));
-            }
-          } else if (safeScore === null && tf.hasTopicsScore) {
-            safeScore = Math.min(maxScore, Math.max(minScore, tf.score));
-          }
-        }
-
-        const corrNorm = (!hasExplicitCorrect && safeScore !== null && rawTotal > 0)
-          ? Math.round((Math.max(0, Math.min(1, (safeScore - minScore) / scoreRange))) * rawTotal)
-          : Math.min(rawTotal > 0 ? rawTotal : rawCorrect, rawCorrect);
-
-        const rowBlanks = rawTotal > 0 ? Math.min(Math.max(0, rawTotal - corrNorm), Math.max(0, Number(r.blanks) || 0)) : 0;
-        const rowPenalty = Math.max(contestPenalty, Math.max(0, Number(r.penaltyPerWrong) || 0));
-        const rowTime = Math.max(0, Number(r.timeSpent) || 0);
-        const rowTimedQ = rowTime > 0
-          ? (Number(r.timedQuestoes) > 0 ? Math.max(0, Number(r.timedQuestoes)) : rawTotal)
-          : 0;
-        const rowDiff = Number(r.difficulty);
-        if (Number.isFinite(rowDiff) && rowDiff > 0) {
-          const w = rawTotal > 0 ? rawTotal : 1;
-          dailyStats[dk].diffWeightSum += rowDiff * w;
-          dailyStats[dk].diffWeightTotal += w;
-        }
-        dailyStats[dk].blanks += rowBlanks;
-        dailyStats[dk].penaltyPerWrong = Math.max(dailyStats[dk].penaltyPerWrong, rowPenalty);
-        dailyStats[dk].timeSpent += rowTime;
-        dailyStats[dk].timedQuestoes += rowTimedQ;
-
-        const tName = String(r.topic || r.assunto || r.topicName || '').trim() || 'Geral';
-        const tKey = normalize(tName) || 'geral';
-        const rowTaskId = r.taskId ?? r.topicId ?? null;
-        if (rawTotal > 0 || safeScore !== null) {
-          const prevT = dailyStats[dk].topicsMap.get(tKey) || {
-            name: tName,
-            ...(rowTaskId ? { taskId: rowTaskId } : {}),
-            correct: 0,
-            total: 0,
-            blanks: 0,
-            penaltyPerWrong: rowPenalty,
-            timeSpent: 0,
-            timedQuestoes: 0,
-            diffSum: 0,
-            diffW: 0,
-            directSum: 0,
-            directCount: 0,
-          };
-          if (!prevT.taskId && rowTaskId) prevT.taskId = rowTaskId;
-          prevT.correct += corrNorm;
-          prevT.total += rawTotal;
-          prevT.blanks += rowBlanks;
-          prevT.penaltyPerWrong = Math.max(prevT.penaltyPerWrong, rowPenalty);
-          prevT.timeSpent += rowTime;
-          prevT.timedQuestoes += rowTimedQ;
-          if (Number.isFinite(rowDiff) && rowDiff > 0) {
-            const w = rawTotal > 0 ? rawTotal : 1;
-            prevT.diffSum += rowDiff * w;
-            prevT.diffW += w;
-          }
-          if (rawTotal === 0 && safeScore !== null) {
-            prevT.directSum += safeScore;
-            prevT.directCount += 1;
-          }
-          dailyStats[dk].topicsMap.set(tKey, prevT);
-        }
-
-        if (rawTotal === 0 && safeScore !== null) {
-          dailyStats[dk].directScoreSum += safeScore;
-          dailyStats[dk].directScoreCount += 1;
-        } else {
-          dailyStats[dk].correct += corrNorm;
-          dailyStats[dk].total += rawTotal;
-          dailyStats[dk].normalRowCount += 1;
-        }
-      });
-
-      const rebuiltHistory = Object.entries(dailyStats).map(([date, stats]) => {
-        let finalScore = minScore;
-        const isPureDirect = stats.directScoreCount > 0 && stats.normalRowCount === 0;
-        const dayEff = (!isPureDirect && stats.total > 0 && Number.isFinite(stats.correct))
-          ? computeEffectiveScoreRatio(stats.correct, stats.total, {
-              blanks: stats.blanks,
-              penaltyPerWrong: stats.penaltyPerWrong,
-              minScore,
-              maxScore,
-            })
-          : null;
-        if (isPureDirect) {
-          finalScore = stats.directScoreSum / stats.directScoreCount;
-        } else if (dayEff) {
-          finalScore = minScore + dayEff.ratio * scoreRange;
-        } else if (stats.directScoreCount > 0) {
-          finalScore = stats.directScoreSum / stats.directScoreCount;
-        }
-        const clampedFinal = Math.min(maxScore, Math.max(minScore, finalScore));
-        const synTotal = typeof getSyntheticTotal === 'function' ? getSyntheticTotal(maxScore) : 20;
-        const outTotal = isPureDirect ? synTotal : stats.total;
-        const outCorrect = isPureDirect
-          ? Math.round(Math.max(0, Math.min(1, (clampedFinal - minScore) / scoreRange)) * synTotal)
-          : stats.correct;
-        const batchIdsArr = Array.from(stats.batchIds || []);
-        const builtTopics = Array.from(stats.topicsMap.values()).map((td) => {
-          const topEff = td.total > 0
-            ? computeEffectiveScoreRatio(td.correct, td.total, {
-                blanks: td.blanks,
-                penaltyPerWrong: td.penaltyPerWrong,
-                minScore: 0,
-                maxScore: 100,
-              })
-            : null;
-          const directAvg = td.directCount > 0 ? td.directSum / td.directCount : null;
-          const pct = topEff
-            ? Number((topEff.ratio * 100).toFixed(2))
-            : (directAvg !== null ? Number((Math.max(0, Math.min(1, (directAvg - minScore) / scoreRange)) * 100).toFixed(2)) : 0);
-          return {
-            name: td.name,
-            ...(td.taskId ? { taskId: td.taskId } : {}),
-            correct: td.correct,
-            total: td.total,
-            ...(td.blanks > 0 ? { blanks: td.blanks } : {}),
-            ...(topEff?.penaltyApplied ? { penaltyPerWrong: td.penaltyPerWrong } : {}),
-            ...(td.total <= 0 && directAvg !== null ? { score: Number(directAvg.toFixed(2)), isPercentage: false } : {}),
-            percentage: pct,
-            ...(td.diffW > 0 ? { difficulty: Number((td.diffSum / td.diffW).toFixed(2)) } : {}),
-            ...(td.timeSpent > 0 ? { timeSpent: td.timeSpent, timedQuestoes: td.timedQuestoes } : {}),
-          };
-        });
-        return {
-          date,
-          correct: outCorrect,
-          total: outTotal,
-          score: clampedFinal,
-          syntheticVolume: isPureDirect,
-          ...(dayEff && dayEff.blanks > 0 ? { blanks: dayEff.blanks } : {}),
-          ...(dayEff && dayEff.penaltyApplied ? { penaltyPerWrong: stats.penaltyPerWrong, netPoints: dayEff.netPoints } : {}),
-          ...(stats.timeSpent > 0 ? { timeSpent: stats.timeSpent, timedQuestoes: stats.timedQuestoes } : {}),
-          ...(stats.diffWeightTotal > 0 ? { difficulty: Number((stats.diffWeightSum / stats.diffWeightTotal).toFixed(2)) } : {}),
-          ...(builtTopics.length > 0 ? { topics: builtTopics } : {}),
-          ...(batchIdsArr.length > 0 ? { batchId: batchIdsArr[batchIdsArr.length - 1], batchIds: batchIdsArr } : {})
+      const unallocatedTimes = new Map();
+      const preparedRows = myRows.flatMap(r => {
+        const date = getDateKey(extractRowDate(r));
+        if (!date) return [];
+        const row = {
+          ...r, date, topic: r.topic || r.assunto || r.topicName || 'Geral',
+          penaltyPerWrong: Math.max(0, toFiniteNumber(r.penaltyPerWrong, contestPenalty)),
         };
-      }).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+        if (!Number.isFinite(getSafeScore(row, maxScore, minScore))) return [];
+        if (getSimuladoRowTotal(row) === 0 && row.topics != null) {
+          // Um registro sem cabeçalho deve conservar as regras e os nomes de cada assunto.
+          if (!hasReportedScore(row)) {
+            const topics = Object.values(row.topics).filter(t =>
+              isRealSimuladoRow(t) && Number.isFinite(getSafeScore(t, maxScore, minScore))
+            );
+            if (topics.length && Number(row.timeSpent) > 0 && !topics.some(t => Number(t.timeSpent) > 0)) {
+              const timing = unallocatedTimes.get(date) ?? { timeSpent: 0, timedQuestoes: 0 };
+              timing.timeSpent += Number(row.timeSpent);
+              timing.timedQuestoes += Number(row.timedQuestoes) > 0 ? Number(row.timedQuestoes)
+                : topics.reduce((sum, t) => sum + getSimuladoRowTotal(t), 0);
+              unallocatedTimes.set(date, timing);
+            }
+            return topics.map(t => ({
+              ...t, date, categoryId: row.categoryId, subject: row.subject || cat.name,
+              topic: t.name || t.topic || t.assunto || row.topic,
+              batchId: t.batchId ?? row.batchId,
+              penaltyPerWrong: Math.max(0, toFiniteNumber(t.penaltyPerWrong, row.penaltyPerWrong)),
+              difficulty: t.difficulty ?? row.difficulty,
+            }));
+          }
+          const normalized = normalizeHistoryEntry(row, maxScore, minScore, { allowSynthetic: false });
+          return [{ ...normalized, scorePoints: normalized.score }];
+        }
+        return [row];
+      });
+      const [rebuilt] = reconcileContestCategoriesHistory(
+        [{ id: cat.id, name: cat.name, minScore, maxScore }],
+        preparedRows, maxScore, minScore, { penaltyPerWrong: contestPenalty }
+      );
+      const rebuiltHistory = (rebuilt.simuladoStats?.history || []).map(entry => {
+        const normalized = normalizeHistoryEntry(entry, maxScore, minScore);
+        const timing = unallocatedTimes.get(entry.date);
+        if (timing) {
+          normalized.timeSpent = (normalized.timeSpent || 0) + timing.timeSpent;
+          normalized.timedQuestoes = (normalized.timedQuestoes || 0) + timing.timedQuestoes;
+        }
+        return normalized;
+      });
 
       if (rebuiltHistory.length >= currentHistory.length || currentHistory.length === 0) {
         cat.simuladoStats = computeCategorySimuladoStats(
@@ -460,11 +304,9 @@ export const sanitizeContest = (data, contestId = '') => {
     };
   }
 
-  const hasOptNum = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
-  const contestMin = hasOptNum(source.minScore) ? Number(source.minScore) : 0;
-  const contestMax = (hasOptNum(source.maxScore) && Number(source.maxScore) > contestMin)
-    ? Number(source.maxScore)
-    : Math.max(contestMin + 1, 100);
+  const { minScore: contestMin, maxScore: contestMax } = resolveExamScoreDomain(
+    source.categories, source.maxScore ?? source.settings?.maxScore, source.minScore ?? source.settings?.minScore
+  );
   const scaleDefaultTarget = (contestMin === 0 && contestMax === 100)
     ? DEFAULT_TARGET_SCORE
     : Math.round(contestMin + 0.75 * (contestMax - contestMin));
@@ -552,15 +394,10 @@ export const sanitizeContest = (data, contestId = '') => {
       ? source.coachPlanner
       : { mon: [], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] },
     categories: (Array.isArray(source.categories) ? source.categories : Object.values(source.categories || {})).filter(cat => cat && typeof cat === 'object').map(cat => {
-      const catMin = (cat.minScore !== undefined && cat.minScore !== null && Number.isFinite(Number(cat.minScore)))
-        ? Number(cat.minScore)
-        : ((source?.minScore !== undefined && Number.isFinite(Number(source.minScore))) ? Number(source.minScore) : 0);
-      const catMaxRaw = Number(cat.maxScore) || Number(source?.maxScore) || 100;
-      const catMax = Math.max(catMin + 1e-9, catMaxRaw);
-      const scoreRange = Math.max(1e-9, catMax - catMin);
+      const { minScore: catMin, maxScore: catMax, range: scoreRange } = resolveCategoryScoreDomain(cat, contestMax, contestMin);
 
       const rawTasks = (Array.isArray(cat.tasks) ? cat.tasks : Object.values(cat.tasks || {})).filter(t => t && typeof t === 'object').map(t => ({
-        id: t.id || generateId('task'),
+        id: t.id === 0 ? '0' : t.id || generateId('task'),
         text: t.text || t.title || t.topic || "Nova Tarefa",
         title: t.title || t.text || t.topic || "Nova Tarefa",
         ...(t.topic ? { topic: String(t.topic) } : {}),
@@ -592,7 +429,7 @@ export const sanitizeContest = (data, contestId = '') => {
         .filter(h => h && typeof h === 'object' && (h.date || h.createdAt));
 
       const cleanHistory = rawHistory
-        .map(h => normalizeHistoryEntry(h, catMax, catMin))
+        .map(h => normalizeHistoryEntry(h, catMax, catMin, { penaltyPerWrong: source.penaltyPerWrong }))
         .sort((a, b) => {
           const da = toDateMs(a.date || a.createdAt);
           const db = toDateMs(b.date || b.createdAt);
@@ -651,12 +488,12 @@ export const sanitizeContest = (data, contestId = '') => {
         Number.isFinite(Number(cat.minCutoff));
 
       return {
-        id: cat.id || generateId('cat'),
+        id: cat.id === 0 ? '0' : cat.id || generateId('cat'),
         name: cat.name || "Sem Nome",
         color: normalizeHexColor(cat.color, "#3b82f6"),
         icon: cat.icon || "📚",
         tasks: dedupedTasks,
-        weight: (cat.weight !== undefined && cat.weight !== null && Number.isFinite(Number(cat.weight))) ? Math.max(0, Number(cat.weight)) : 10,
+        weight: sanitizeWeightUnit(cat.weight, 10),
         maxScore: catMax,
         minScore: catMin,
         minCutoff: hasExplicitMinCutoff ? Math.max(catMin, Math.min(catMax, Number(cat.minCutoff))) : null,
@@ -694,21 +531,22 @@ export const sanitizeContest = (data, contestId = '') => {
     ...(Array.isArray(source.deletedSimuladoRowIds) ? { deletedSimuladoRowIds: source.deletedSimuladoRowIds.slice(-2000) } : {}),
     ...(Array.isArray(source.deletedSimuladoIds) ? { deletedSimuladoIds: source.deletedSimuladoIds.slice(-2000) } : {}),
     simulados: (Array.isArray(source.simulados) ? source.simulados : Object.values(source.simulados || {})).filter(s => s && s.id),
-    studyLogs: (Array.isArray(source.studyLogs) ? source.studyLogs : Object.values(source.studyLogs || {}))
+    studyLogs: studyEntries(source.studyLogs)
       .filter(l => l && typeof l === 'object')
       .map(l => ({
         ...l,
-        id: String(l.id || generateId('log')),
-        minutes: Math.min(720, Math.max(0, Number(l.minutes ?? l.minutos) || 0)),
-        date: l.date || l.createdAt || new Date().toISOString()
+        id: l.id == null || l.id === '' ? generateId('log') : String(l.id),
+        minutes: getStudyRecordMinutes(l),
+        date: l.date || l.startTime || l.timestamp || l.createdAt || l.lastUpdated || null
       })),
-    studySessions: (Array.isArray(source.studySessions) ? source.studySessions : Object.values(source.studySessions || {}))
+    studySessions: studyEntries(source.studySessions)
       .filter(s => s && typeof s === 'object')
       .map(s => ({
         ...s,
-        id: String(s.id || generateId('session')),
-        duration: Math.min(720, Math.max(0, Number(s.duration) || 0)),
-        startTime: s.startTime || s.timestamp || s.date || s.createdAt || new Date().toISOString()
+        id: s.id == null || s.id === '' ? generateId('session') : String(s.id),
+        ...(s.logReferenceId != null ? { logReferenceId: String(s.logReferenceId) } : {}),
+        duration: getStudyRecordMinutes(s),
+        startTime: s.startTime || s.timestamp || s.date || s.createdAt || s.lastUpdated || null
       })),
     notes: typeof source.notes === 'string' ? source.notes : "",
     // NEW TOOLS

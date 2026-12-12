@@ -21,7 +21,11 @@ import { clearMcCache } from '../utils/coachAdaptive';
 import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { getDateKey } from '../utils/dateHelper';
 import { removeCategoryTombstone } from '../utils/tombstones';
-import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { isScoredAttempt } from '../utils/simuladoReconciler';
+import { useExamHistory } from '../hooks/useExamHistory';
+import { usePlanningSettings } from '../hooks/usePlanningSettings';
+import { applyPlanningWeights } from '../utils/weightedSubjectScore';
+import { reconcileStudyRecords } from '../utils/studyRecords';
 
 export default function Dashboard() {
     // P06 PERF FIX: Group store actions with useShallow to prevent re-rendering Dashboard on every store mutation
@@ -98,30 +102,17 @@ export default function Dashboard() {
         return toArray(rawStudyLogs);
     }, [rawStudyLogs]);
 
-    const safeSimulados = React.useMemo(() => {
-        return toArray(simulados);
-    }, [simulados]);
-
-    const safeSimuladoRows = React.useMemo(() => {
-        return toArray(simuladoRows);
-    }, [simuladoRows]);
-
-    const safeCategories = React.useMemo(() => {
-        const normalizedCats = toArray(categories).map(c => ({
-            ...c,
-            tasks: toArray(c.tasks).filter(t => t && typeof t === 'object' && (t.title || t.text || t.id))
-        }));
-        if (!normalizedCats.length || !safeSimuladoRows.some(isRealSimuladoRow)) {
-            return normalizedCats;
-        }
-        return reconcileContestCategoriesHistory(
-            normalizedCats,
-            safeSimuladoRows,
-            Number(contestMaxScore) || 100,
-            Number.isFinite(Number(contestMinScore)) ? Number(contestMinScore) : 0,
-            { penaltyPerWrong: Number(contestPenalty) || 0 }
-        );
-    }, [categories, safeSimuladoRows, contestMaxScore, contestMinScore, contestPenalty]);
+    const { categories: safeCategories, simuladoRows: safeSimuladoRows, maxScore, minScore } = useExamHistory(
+        categories, simuladoRows, contestMaxScore ?? settings?.maxScore, contestMinScore ?? settings?.minScore,
+        contestPenalty, dayTick
+    );
+    const safeSimulados = React.useMemo(() => toArray(simulados)
+        .filter(entry => isScoredAttempt(entry, maxScore, minScore, dayTick)), [simulados, maxScore, minScore, dayTick]);
+    const { mcWeights, mcEqualWeights } = usePlanningSettings(activeId);
+    const pulseCategories = React.useMemo(() => applyPlanningWeights(safeCategories, mcWeights, mcEqualWeights),
+        [safeCategories, mcWeights, mcEqualWeights]);
+    const focusRecords = React.useMemo(() => reconcileStudyRecords(rawStudyLogs, studySessions, dayTick),
+        [rawStudyLogs, studySessions, dayTick]);
 
     const safeFlashcardDecks = React.useMemo(() => {
         return toArray(flashcardDecks);
@@ -440,8 +431,8 @@ return (
             )}
 
             <AdaptivePulseStrip
-                categories={data.categories}
-                studyLogs={data.studyLogs}
+                categories={pulseCategories}
+                studyLogs={focusRecords}
                 flashcardDecks={data.flashcardDecks}
                 targetScore={pulseScoreConfig.dashTarget}
                 minScore={pulseScoreConfig.dashMin}

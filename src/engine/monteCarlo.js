@@ -1,4 +1,5 @@
 import { getSafeScore } from '../utils/scoreHelper.js';
+import { sanitizeWeightUnit } from '../utils/weightedSubjectScore.js';
 import { mulberry32 } from './random.js';
 import {
     normalCDF_complement,
@@ -96,25 +97,24 @@ function sanitizeSubjects(subjects, defaultMin = DEFAULT_DOMAIN_MIN, defaultMax 
     return subjects.filter(Boolean).map(s => {
         const safeMean = toFiniteNumber(s?.mean, 0);
         const safeSd = Math.max(0, toFiniteNumber(s?.sd, 1));
-        const hasMinCutoff = s?.minCutoff !== undefined && s?.minCutoff !== null && s?.minCutoff !== '';
-        const safeMinCutoff = hasMinCutoff ? toFiniteNumber(s.minCutoff, 0) : null;
+        const safeMinCutoff = toFiniteNumber(s.minCutoff, null);
         const safeMinScore = toFiniteNumber(s?.minScore, defaultMin);
         const safeMaxScore = toFiniteNumber(s?.maxScore, defaultMax);
         const safeImmunity = toFiniteNumber(s?.immunityFactor, 1.0);
-        const safeWeight = Math.max(1e-6, toFiniteNumber(s?.weight, 1));   // ✅ LOTE-01
+        const safeWeight = sanitizeWeightUnit(s.weight, 1);
 
         return {
             ...s,
             mean: safeMean,
             sd: safeSd,
-            hasMinCutoff,
+            hasMinCutoff: safeMinCutoff !== null && safeMinCutoff > safeMinScore,
             minCutoff: safeMinCutoff,
             minScore: safeMinScore,
             maxScore: safeMaxScore,
             immunityFactor: safeImmunity,
-            weight: safeWeight                                              // ✅ LOTE-01
+            weight: safeWeight
         };
-    });
+    }).filter(s => s.weight > 0);
 }
 
 export function recommendSimulationCount(targetProb = 0.7, targetSE = TARGET_PROB_SE, minSims = 2000, maxSims = MAX_SIMULATIONS) {
@@ -197,7 +197,7 @@ export function simulateNormalDistribution(
     mean = Number(mean);
     if (!Number.isFinite(mean)) mean = (minScore + maxScore) / 2;
 
-    subjects = sanitizeSubjects(subjects, minScore, maxScore);
+    const activeSubjects = sanitizeSubjects(subjects, minScore, maxScore);
 
     const rawCutoffs = Array.isArray(historicalCutoffs)
         ? historicalCutoffs
@@ -293,7 +293,6 @@ export function simulateNormalDistribution(
     const safeSimulations = sanitizeSimulations(simulations);
 
     const fixedGlobalScore = safeSD < 1e-5;
-    const activeSubjects = subjects.filter(s => s.weight > 1e-6);
     if (fixedGlobalScore && activeSubjects.length === 0 && historicalCutoffs.length === 0) {
         const prob = safeMean >= effectiveTarget ? 100 : 0;
 
@@ -450,7 +449,7 @@ export function simulateNormalDistribution(
             sRange,
             hasMinCutoff: s.hasMinCutoff ?? (s?.minCutoff !== undefined && s?.minCutoff !== null && s?.minCutoff !== ''),
             minCutoff: toFiniteNumber(s.minCutoff, 0),
-            weight: Math.max(1e-6, toFiniteNumber(s.weight, 1)),
+            weight: s.weight,
             immunityFactor: toFiniteNumber(s.immunityFactor, 1.0)
         };
     });

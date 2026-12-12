@@ -6,8 +6,10 @@
  */
 import { getDateKey, getManausDayRange, toDateMs } from '../../utils/dateHelper.js';
 import { addDaysNoon, parseNoonLocal } from '../../utils/parseNoonLocal.js';
-import { getSafeScore, isPhantomZeroTimeAttempt } from '../../utils/scoreHelper.js';
+import { getSafeScore, isPhantomZeroTimeAttempt, resolveCategoryScoreDomain } from '../../utils/scoreHelper.js';
 import { normalize } from '../../utils/normalization.js';
+import { reconcileStudyRecords } from '../../utils/studyRecords.js';
+import { sanitizeWeightUnit } from '../../utils/weightedSubjectScore.js';
 import { retentionFromHalfLife, getLatestStudyMs, MS_PER_DAY } from '../../utils/retentionCore.js';
 import { estimateEmpiricalHalfLife } from './empiricalRetention.js';
 import { buildCircadianHeatmapData, buildKnowledgeGraphLayout } from '../../utils/advancedChartHelpers.js';
@@ -18,14 +20,23 @@ const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const isStrictNum = (v) =>
   v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
 
-const getPositiveLogMinutes = (log) => {
-  if (!log || log.type === 'flashcard') return 0;
-  const minField = Number(log.minutes ?? log.minutos);
-  if (Number.isFinite(minField) && minField > 0) return Math.min(720, minField);
-  const durField = Number(log.duration);
-  if (Number.isFinite(durField) && durField > 0) return Math.min(720, durField);
-  return 0;
-};
+const resolveCategoryWeight = cat => sanitizeWeightUnit(cat?.weight, 10);
+const subjectName = item => normalize(item.subject || item.categoryName || item.category || item.catName || '');
+
+function createCategoryLookup(categories) {
+  const byId = new Map();
+  const byName = new Map();
+  for (const cat of safeArr(categories)) {
+    if (cat.id != null && cat.id !== '') byId.set(String(cat.id), cat);
+    const name = normalize(cat.name || '');
+    // Um registro antigo sem id não pode ser atribuído a duas disciplinas homônimas.
+    if (name) byName.set(name, byName.has(name) ? null : cat);
+  }
+  return item => {
+    const id = item.categoryId ?? item.subjectId;
+    return byId.get(String(id ?? '')) || byName.get(subjectName(item));
+  };
+}
 
 /**
  * Calcula alocação ótima de horas semanais por ganho marginal decrescente + risco de corte
@@ -54,66 +65,40 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
   }
 
   // Weekly hours currently spent per category (average over last 28d) + latest study timestamp per category
-  const validCatIds = new Set(cats.filter((c) => c?.id != null && String(c.id).trim() !== '').map((c) => String(c.id)));
-  const minsByCatId = new Map();
-  const minsByCatNorm = new Map();
-  const latestLogMsByCatId = new Map();
-  const latestLogMsByCatNorm = new Map();
+  const findCategory = createCategoryLookup(cats);
+  const logsByCategory = new Map();
+  const minutesByCategory = new Map();
+  const latestLogByCategory = new Map();
   let totalMins28 = 0;
 
-  safeArr(studyLogs).forEach((log) => {
-    if (!log || log.type === 'flashcard') return;
-    const ms = toDateMs(log.date || log.createdAt);
-    if (!Number.isFinite(ms) || ms >= today.end) return;
-    const m = getPositiveLogMinutes(log);
-    if (m <= 0) return;
-
-    const idKey = log.categoryId != null && String(log.categoryId).trim() !== '' ? String(log.categoryId) : '';
-    const hasMatchingId = Boolean(idKey && validCatIds.has(idKey));
-    const nameCandidate = log.subject || log.categoryName || log.category || log.catName || '';
-    const normKey = normalize(nameCandidate);
-
-    if (hasMatchingId) {
-      const prev = latestLogMsByCatId.get(idKey) || 0;
-      if (ms > prev) latestLogMsByCatId.set(idKey, ms);
-    } else if (normKey) {
-      const prev = latestLogMsByCatNorm.get(normKey) || 0;
-      if (ms > prev) latestLogMsByCatNorm.set(normKey, ms);
-    }
-
-    if (ms < cutoff28Ms) return;
-    totalMins28 += m;
-
-    if (hasMatchingId) {
-      minsByCatId.set(idKey, (minsByCatId.get(idKey) || 0) + m);
-    } else if (normKey) {
-      minsByCatNorm.set(normKey, (minsByCatNorm.get(normKey) || 0) + m);
-    }
-  });
+  const records = reconcileStudyRecords(studyLogs, options.studySessions, getDateKey(now));
+  for (const log of records) {
+    const cat = findCategory(log);
+    if (!cat || resolveCategoryWeight(cat) === 0) continue;
+    const ms = toDateMs(log.date);
+    if (!logsByCategory.has(cat)) logsByCategory.set(cat, []);
+    logsByCategory.get(cat).push(log);
+    latestLogByCategory.set(cat, Math.max(ms, latestLogByCategory.get(cat) || 0));
+    if (ms < cutoff28Ms) continue;
+    totalMins28 += log.minutes;
+    minutesByCategory.set(cat, (minutesByCategory.get(cat) || 0) + log.minutes);
+  }
 
   const inferredWeeklyBudget = totalMins28 > 60 ? clamp(Math.round((totalMins28 / 60) / 4), 6, 56) : 20;
   const weeklyBudgetHours = isStrictNum(options.weeklyBudgetHours)
     ? Math.max(0, Number(options.weeklyBudgetHours)) : inferredWeeklyBudget;
 
-  // M6 FIX: respeitar explicitamente weight === 0 (P0) em vez de convertê-lo para 10 via `|| 10`.
-  const resolveCategoryWeight = (cat) => {
-    if (!isStrictNum(cat?.weight)) return 10;
-    const w = Number(cat.weight);
-    return Math.max(0, w);
-  };
-
   const totalWeight = cats.reduce((acc, c) => acc + resolveCategoryWeight(c), 0);
 
   const subjects = cats.map((cat) => {
-    const cMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : minScore;
-    const cMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > cMin ? Number(cat.maxScore) : maxScore;
+    const { maxScore: cMax, minScore: cMin } = resolveCategoryScoreDomain(cat, maxScore, minScore);
     const cRange = Math.max(1e-6, cMax - cMin);
     const weight = resolveCategoryWeight(cat);
     const normWeight = totalWeight > 0 ? weight / totalWeight : 0;
 
     // D7 FIX: ordenar cronologicamente antes de .slice(-5), filtrando datas futuras e 0s phantom bugs
     const hist = safeArr(cat?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false)
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook')
       .map((h, idx) => {
         const ms = toDateMs(h.date || h.createdAt);
         const score = getSafeScore(h, cMax, cMin);
@@ -135,7 +120,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     const avgRaw = hasSimuladoHistory
       ? recentHist.reduce((a, b) => a + b, 0) / recentHist.length
       : (cMin + 0.55 * cRange);
-    const currentPct = clamp(((avgRaw - cMin) / cRange) * 100, 5, 98);
+    const currentPct = clamp(((avgRaw - cMin) / cRange) * 100, 0, 100);
 
     // Desvio padrão calculado sobre a MESMA janela de avgRaw (evita inflar volatilidade quando o aluno evolui)
     const sdRaw = recentHist.length >= 2
@@ -148,13 +133,10 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       ...cat,
       simuladoStats: { ...cat.simuladoStats, history: hist.map((item) => item.h) },
     };
-    const empRet = estimateEmpiricalHalfLife(observedCategory, { minScore: cMin, maxScore: cMax, studyLogs });
-    const idKey = cat.id != null ? String(cat.id) : '';
-    const normName = normalize(cat.name || '');
-    const latestFromLogs = Math.max(
-      idKey ? (latestLogMsByCatId.get(idKey) || 0) : 0,
-      normName ? (latestLogMsByCatNorm.get(normName) || 0) : 0
-    );
+    const empRet = estimateEmpiricalHalfLife(observedCategory, {
+      minScore: cMin, maxScore: cMax, studyLogs: logsByCategory.get(cat) || [],
+    });
+    const latestFromLogs = latestLogByCategory.get(cat) || 0;
     const latestMs = Math.max(getLatestStudyMs(observedCategory, cat.tasks) || 0, latestFromLogs) || null;
     const daysSince = latestMs ? Math.max(0, (nowMs - latestMs) / MS_PER_DAY) : 14;
     const currentRetentionPct = retentionFromHalfLife(daysSince, empRet.effectiveHalfLife);
@@ -167,16 +149,15 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     const cutoffDeficit = Math.max(0, explicitCutoff - currentPct);
 
     // Current weekly hours for this subject (sem fabricar horas falsas quando totalMins28 === 0)
-    const catMins = (idKey ? (minsByCatId.get(idKey) || 0) : 0) +
-      (normName ? (minsByCatNorm.get(normName) || 0) : 0);
+    const catMins = minutesByCategory.get(cat) || 0;
     const currentHours = catMins / 60 / 4;
 
     // Learning responsiveness k_i (diminishing returns rate per hour/week)
     const k = clamp(0.14 + (100 - currentPct) / 400, 0.12, 0.35);
-    const headroomPct = Math.max(2, 98 - currentPct);
+    const headroomPct = Math.min(100 - currentPct, Math.max(2, 98 - currentPct));
 
     return {
-      id: cat.id || cat.name,
+      id: cat.id ?? cat.name,
       name: cat.name,
       color: cat.color || '#6366f1',
       weight,
@@ -193,8 +174,8 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     };
   });
 
-  const hasEmpiricalData = totalMins28 > 0 || subjects.some((s) => s.hasSimuladoHistory);
   const activeSubjects = subjects.filter((s) => s.weight > 0);
+  const hasEmpiricalData = totalMins28 > 0 || activeSubjects.some((s) => s.hasSimuladoHistory);
   if (activeSubjects.length === 0) {
     return {
       hasData: false,
@@ -358,12 +339,18 @@ export function generateOptimalWeeklySchedule(
 
   const allocation = computeEfficientAllocation(categories, studyLogs, {
     ...options,
+    studySessions,
     weeklyBudgetHours: totalBudget,
   });
 
   if (!allocation.hasData) return { events: [], summary: null };
 
-  const circadian = buildCircadianHeatmapData(studyLogs, studySessions, simuladoRows, options);
+  const findCategory = createCategoryLookup(categories);
+  const enabled = item => resolveCategoryWeight(findCategory(item)) > 0;
+  const circadian = buildCircadianHeatmapData(
+    safeArr(studyLogs).filter(enabled), safeArr(studySessions).filter(enabled),
+    safeArr(simuladoRows).filter(enabled), { ...options, categories }
+  );
   const peakSlotHour = circadian.peakAccuracyCell
     ? circadian.peakAccuracyCell.slotIdx * 2
     : (circadian.peakStudyCell ? circadian.peakStudyCell.slotIdx * 2 : 9);
@@ -377,7 +364,9 @@ export function generateOptimalWeeklySchedule(
     return { subj, floor: Math.floor(exact), frac: exact - Math.floor(exact) };
   });
   let blocksLeft = Math.max(0, Math.round(totalBudget) - rawShares.reduce((acc, x) => acc + x.floor, 0));
-  const byRemainder = [...rawShares].sort((a, b) => b.frac - a.frac);
+  const byRemainder = [...rawShares].sort((a, b) =>
+    b.frac - a.frac || b.subj.normWeight - a.subj.normWeight
+  );
   for (let idx = 0; idx < byRemainder.length && blocksLeft > 0; idx++) {
     byRemainder[idx].floor += 1;
     blocksLeft -= 1;
@@ -386,7 +375,7 @@ export function generateOptimalWeeklySchedule(
   const blockPool = [];
   rawShares.forEach(({ subj, floor: blockCount }) => {
     if (blockCount <= 0) return;
-    const catObj = safeArr(categories).find((c) => (c.id || c.name) === subj.id);
+    const catObj = safeArr(categories).find((c) => (c.id ?? c.name) === subj.id);
     const graph = catObj ? buildKnowledgeGraphLayout(catObj, options) : null;
     const blockedNode = graph?.nodes?.find((n) => n.isBlocked);
 
@@ -399,7 +388,7 @@ export function generateOptimalWeeklySchedule(
       blockPool.push({
         subjectId: subj.id,
         subject: subj.name,
-        categoryId: catObj?.id || null,
+        categoryId: catObj?.id ?? null,
         modeTag,
         // Usa normWeight * 100 (invariante à escala de pesos 1..10 vs 10..50 vs 0..1)
         priorityScore: subj.cutoffDeficit * 2 + (100 - subj.currentRetentionPct) + (subj.normWeight * 100) - i * 8,
@@ -419,7 +408,7 @@ export function generateOptimalWeeklySchedule(
   for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
     const d = new Date(startNoon.getTime() + dayOffset * MS_PER_DAY);
     const dateKey = getDateKey(d);
-    const weekday = d.getDay();
+    const weekday = new Date(dateKey).getUTCDay();
     const hoursToday = Math.min(8, Math.max(0, Math.round(Number(dailyHours[weekday]) || 0)));
     let prevSubjectId = null;
 
@@ -482,7 +471,7 @@ export function rebalanceRemainingWeekSchedule(
   const now = options.now instanceof Date ? options.now : new Date();
   const todayKey = getDateKey(now) || new Date().toISOString().slice(0, 10);
   const todayNoon = parseNoonLocal(todayKey) || now;
-  const weekdayToday = todayNoon.getDay(); // 0=Dom..6=Sáb
+  const weekdayToday = new Date(todayKey).getUTCDay(); // 0=Dom..6=Sáb
   const mondayIndex = (weekdayToday + 6) % 7; // 0=Seg..6=Dom (padrão Seg→Dom do app)
   const dailyHours = options.dailyHours || [2, 3, 3, 3, 3, 3, 4];
 
@@ -490,21 +479,19 @@ export function rebalanceRemainingWeekSchedule(
   const daysRemaining = Math.max(1, 7 - mondayIndex);
   const startOfWeekMs = todayNoon.getTime() - mondayIndex * MS_PER_DAY;
 
-  const safeLogs = safeArr(studyLogs).filter((l) => l && l.type !== 'flashcard');
-  const namesById = new Map(safeArr(categories).filter(c => c.id != null).map(c => [String(c.id), normalize(c.name)]));
+  const safeLogs = reconcileStudyRecords(studyLogs, studySessions, todayKey);
+  const findCategory = createCategoryLookup(categories);
   const blockKey = (day, item) => {
-    const subject = namesById.get(String(item.categoryId ?? item.subjectId))
-      || normalize(item.subject || item.categoryName || item.category || '');
-    return JSON.stringify([day, subject]);
+    const cat = findCategory(item);
+    if (resolveCategoryWeight(cat) === 0) return null;
+    const id = cat?.id ?? item.categoryId ?? item.subjectId;
+    return JSON.stringify([day, id != null ? 'id:' + id : 'name:' + subjectName(item)]);
   };
   const studyMinutes = new Map();
   safeLogs.forEach((l) => {
     const dk = getDateKey(l.date || l.createdAt);
-    const m = getPositiveLogMinutes(l);
-    if (dk && m > 0) {
-      const key = blockKey(dk, l);
-      studyMinutes.set(key, (studyMinutes.get(key) || 0) + m);
-    }
+    const key = blockKey(dk, l);
+    if (key) studyMinutes.set(key, (studyMinutes.get(key) || 0) + l.minutes);
   });
 
   // Consome o estudo da mesma matéria e dia uma única vez antes de somar os minutos em falta.
@@ -515,6 +502,7 @@ export function rebalanceRemainingWeekSchedule(
     const evMs = parseNoonLocal(ev.date)?.getTime();
     if (!Number.isFinite(evMs) || evMs < startOfWeekMs) return;
     const key = blockKey(ev.date, ev);
+    if (!key) return;
     const available = studyMinutes.get(key) || 0;
     const rawDuration = Number(ev.duration);
     const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(15, rawDuration) : 60;

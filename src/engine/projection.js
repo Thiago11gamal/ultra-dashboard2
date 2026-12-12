@@ -6,6 +6,7 @@
 import { mulberry32, hashSeed } from './random.js';
 import { safeDateParse } from '../utils/dateHelper.js';
 import { getSafeScore } from '../utils/scoreHelper.js';
+import { sanitizeWeightUnit } from '../utils/weightedSubjectScore.js';
 import { getPercentile } from './math/percentile.js';
 import { SCENARIO_CONFIG } from '../utils/monteCarloScenario.js';
 
@@ -844,10 +845,19 @@ export function monteCarloSimulation(
         : [];
     const activeGroupSet = new Set(activeGroupEntries.map(([g]) => g));
 
-    const hasValidMinCutoff = (s) => s != null && s.minCutoff !== undefined && s.minCutoff !== null && s.minCutoff !== '' && Number.isFinite(Number(s.minCutoff)) && (minScore < 0 ? Number(s.minCutoff) >= minScore : Number(s.minCutoff) > 0);
-    const cutoffSubjects = (options.subjects || []).filter((s) =>
-        hasValidMinCutoff(s) || (s != null && s.examGroup && activeGroupSet.has(s.examGroup))
-    );
+    const cutoffSubjects = [];
+    for (const s of Array.isArray(options.subjects) ? options.subjects : []) {
+        if (!s) continue;
+        const weight = sanitizeWeightUnit(s.weight, 1);
+        if (weight === 0) continue;
+        const sMin = Number.isFinite(s.minScore) ? s.minScore : minScore;
+        const raw = s.minCutoff;
+        const hasMinCutoff = raw != null && typeof raw !== 'boolean' && String(raw).trim() !== ''
+            && Number.isFinite(Number(raw)) && Number(raw) > sMin;
+        if (hasMinCutoff || (s.examGroup && activeGroupSet.has(s.examGroup))) {
+            cutoffSubjects.push({ ...s, weight, minCutoff: hasMinCutoff ? Number(raw) : null });
+        }
+    }
     let subjectCholesky = null;
     if (cutoffSubjects.length > 1) {
         const stats = cutoffSubjects.map(s => ({
@@ -979,7 +989,7 @@ export function monteCarloSimulation(
                     const sMeanProjected = Math.max(sMin, Math.min(sMax, Number(s.mean) + trajShiftRatio * (sMax - sMin)));
                     const sMu = solveTruncatedMuProjection(sMeanProjected, effSd, sMin, sMax);
                     const u = normalCDF_complement(-zCorrStatic[j]);
-                    sampledProjSubj[j] = truncatedNormalFromUniform(sMu, effSd, sMin, sMax, u);
+                    sampledProjSubj[j] = safeSubSd === 0 ? sMeanProjected : truncatedNormalFromUniform(sMu, effSd, sMin, sMax, u);
                 }
             } else {
                 for (let j = 0; j < choleskySize; j++) {
@@ -991,7 +1001,7 @@ export function monteCarloSimulation(
                     const effSd = Math.max(1e-6, safeSubSd * Math.max(0.80, s.immunityFactor || 1.0));
                     const sMeanProjected = Math.max(sMin, Math.min(sMax, Number(s.mean) + trajShiftRatio * (sMax - sMin)));
                     const sMu = solveTruncatedMuProjection(sMeanProjected, effSd, sMin, sMax);
-                    sampledProjSubj[j] = sampleTruncatedNormal(sMu, effSd, sMin, sMax, rng);
+                    sampledProjSubj[j] = safeSubSd === 0 ? sMeanProjected : sampleTruncatedNormal(sMu, effSd, sMin, sMax, rng);
                 }
             }
 
@@ -1000,7 +1010,7 @@ export function monteCarloSimulation(
             for (let j = 0; j < choleskySize; j++) {
                 const s = cutoffSubjects[j];
                 const subjScore = sampledProjSubj[j];
-                if (hasValidMinCutoff(s) && (!Number.isFinite(subjScore) || subjScore < Number(s.minCutoff))) {
+                if (s.minCutoff !== null && (!Number.isFinite(subjScore) || subjScore < s.minCutoff)) {
                     passedMins = false;
                     subjectFailCounts[j] += 1;
                 }
@@ -1011,7 +1021,7 @@ export function monteCarloSimulation(
                     const globalSubjScore = (sMin === minScore && sMax === maxScore)
                         ? subjScore
                         : minScore + ((subjScore - sMin) / sRange) * globalSpanProj;
-                    const w = Math.max(1e-6, Number(s.weight) || 1);
+                    const w = s.weight;
                     groupSums.set(s.examGroup, (groupSums.get(s.examGroup) || 0) + globalSubjScore * w);
                     groupWeights.set(s.examGroup, (groupWeights.get(s.examGroup) || 0) + w);
                 }
@@ -1129,9 +1139,9 @@ export function monteCarloSimulation(
             failedBothPct: Number(((failedBoth / safeSimulations) * 100).toFixed(1)),
             subjectEliminationRates: cutoffSubjects
                 .map((s, idx) => ({
-                    id: s.id || s.name || `s-${idx}`,
+                    id: s.id ?? s.name ?? `s-${idx}`,
                     name: s.name || s.id || `Matéria ${idx + 1}`,
-                    minCutoff: hasValidMinCutoff(s) ? Number(s.minCutoff) : null,
+                    minCutoff: s.minCutoff,
                     eliminationPct: Number(((subjectFailCounts[idx] / safeSimulations) * 100).toFixed(1)),
                 }))
                 .filter((r) => r.eliminationPct > 0 || r.minCutoff !== null)

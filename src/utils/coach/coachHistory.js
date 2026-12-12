@@ -2,7 +2,7 @@ import { getSortedHistory } from '../../engine/stats.js';
 import { computeForgettingRisk } from '../../engine/diagnostics.js';
 import { rankDecisionCandidates } from '../../engine/probabilistic/decisionEngine.js';
 import { getSafeScore } from '../scoreHelper.js';
-import { summarizeExamRows, getSimuladoRowCorrect, getSimuladoRowTotal } from '../simuladoReconciler.js';
+import { summarizeExamRows, getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow } from '../simuladoReconciler.js';
 import { normalizeDate, getDateKey } from '../dateHelper.js';
 import { computeACWR } from '../../engine/adaptive/workloadACWR.js';
 import { normalize, isSubjectMatch } from '../normalization.js';
@@ -188,6 +188,8 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
     const safeMinScore = parsedMin !== null ? Math.min(parsedMin, safeMaxScore - 1e-6) : 0;
 
     const deduplicatedMap = new Map();
+    const manualDays = new Set();
+    const manualSummaries = new Set();
     const allSimulados = safeArray(simulados).filter(
         s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook'
     );
@@ -204,14 +206,21 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
         const sCorrect = s.correct ?? s.acertos ?? s.correctCount;
         const sig = `${sSub}|${s.date || s.createdAt}|${safeScoreStr}|${norm(sTotal)}|${norm(sCorrect)}`;
         const key = s.id != null ? `sim:${s.id}:${safeScoreStr}` : `sig:${norm(s.batchId)}|${sig}`;
-        deduplicatedMap.set(key, { ...s, type: 'simulado' });
+        const summary = { ...s, type: 'simulado' };
+        if (s.type === 'auto-analyzer') manualSummaries.add(summary);
+        deduplicatedMap.set(key, summary);
     });
 
     const coveredBatchIds = new Set();
     const summariesByDay = new Map();
     for (const summary of deduplicatedMap.values()) {
-        if (summary.batchId) coveredBatchIds.add(String(summary.batchId));
         const day = getDateKey(summary.date || summary.createdAt);
+        // The editor produces one daily summary, including manual rows from other batches.
+        if (manualSummaries.has(summary) && day) {
+            manualDays.add(day);
+            continue;
+        }
+        if (summary.batchId) coveredBatchIds.add(String(summary.batchId));
         if (!day) continue;
         if (!summariesByDay.has(day)) summariesByDay.set(day, []);
         summariesByDay.get(day).push(summary);
@@ -226,6 +235,7 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
         const rSubj = r.subject || r.categoryName || r.materia || r.disciplina;
         const rSubjNorm = rSubj ? normalize(String(rSubj)) : '';
         const rCatId = String(r.categoryId ?? '');
+        if (manualDays.has(dKey) && !isAISimuladoRow(r)) return;
         const isCoveredBySimulado = coveredBatchIds.has(rBatchId) || (summariesByDay.get(dKey) || []).some(summary => {
             if (rBatchId && summary.batchId) return false;
             if (!rCatId && !rSubjNorm) return true;

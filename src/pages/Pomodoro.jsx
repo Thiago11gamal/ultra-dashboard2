@@ -15,6 +15,9 @@ import {
 } from 'lucide-react';
 import { getBestTask } from '../utils/coachLogic';
 import { resolveCanonicalNextMission } from '../utils/canonicalNextMission';
+import { usePlanningSettings } from '../hooks/usePlanningSettings';
+import { useStudyDay } from '../hooks/useExamHistory';
+import { reconcileStudyRecords } from '../utils/studyRecords';
 import { DataTriviaPanel, AICoachPanel } from '../components/pomodoro/PomodoroMetaPanels';
 import { countPomodorosToday } from '../utils/analytics';
 import { parseTaskDisplay, cleanTaskTitle } from '../utils/taskTitleHelper';
@@ -967,6 +970,8 @@ const PomodoroTopBar = React.memo(function PomodoroTopBar({
 // =====================================================
 export default function Pomodoro() {
     const activeId = useAppStore(state => state.appState?.activeId);
+    const planningSettings = usePlanningSettings(activeId);
+    const today = useStudyDay();
     const contest = useActiveContest() || EMPTY_OBJECT;
     const rawCategories = contest.categories || EMPTY_ARRAY;
     const categories = React.useMemo(() => {
@@ -978,7 +983,8 @@ export default function Pomodoro() {
     }, [rawCategories]);
     const settings = contest.settings || EMPTY_OBJECT;
     const rawStudyLogs = contest.studyLogs || EMPTY_ARRAY;
-    const studyLogs = React.useMemo(() => Array.isArray(rawStudyLogs) ? rawStudyLogs : Object.values(rawStudyLogs || {}), [rawStudyLogs]);
+    const studyLogs = React.useMemo(() => reconcileStudyRecords(rawStudyLogs, contest.studySessions, today),
+        [rawStudyLogs, contest.studySessions, today]);
     const rawSimulados = contest.simulados || EMPTY_ARRAY;
     const simulados = React.useMemo(() => Array.isArray(rawSimulados) ? rawSimulados : Object.values(rawSimulados || {}), [rawSimulados]);
     const user = contest.user || null;
@@ -1063,11 +1069,11 @@ export default function Pomodoro() {
         const safeCats = Array.isArray(categories) ? categories : Object.values(categories || {});
         if (!safeCats || safeCats.length === 0) return null;
         const canonical = resolveCanonicalNextMission({
+            ...planningSettings,
             categories: safeCats,
             simulados,
             simuladoRows: contest.simuladoRows,
             studyLogs,
-            studySessions: contest.studySessions,
             historicalCutoffs: contest.historicalCutoffs,
             penaltyPerWrong: contest.penaltyPerWrong,
             coachPlan: contest.coachPlan,
@@ -1081,14 +1087,14 @@ export default function Pomodoro() {
             contestId: activeId,
             adaptiveCalibrationEnabled: settings?.adaptiveCalibrationEnabled !== false
         });
-        return canonical?.task || getBestTask(safeCats, null, { contestId: activeId, studyLogs });
+        return canonical?.task ?? null;
     }, [
         categories,
         activeId,
         studyLogs,
         simulados,
         contest.simuladoRows,
-        contest.studySessions,
+        planningSettings,
         contest.historicalCutoffs,
         contest.penaltyPerWrong,
         contest.coachPlan,

@@ -8,29 +8,40 @@ import { WorkloadACWRChart } from '../components/charts/Analytics/WorkloadACWRCh
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../hooks/useToast';
 import { buildAchievementStats } from '../utils/analytics';
+import { collectStudyActivity } from '../utils/studyRecords';
+import { useStudyDay } from '../hooks/useExamHistory';
+import { resolveExamScoreDomain } from '../utils/scoreHelper';
 import ConfirmModal from '../components/ConfirmModal';
 
 export default function Activity() {
-    const data = useAppStore(state => state.appState?.contests?.[state.appState?.activeId] || null);
+    const activeId = useAppStore(state => state.appState?.activeId);
+    return <ContestActivity key={activeId} contestId={activeId} />;
+}
+
+function ContestActivity({ contestId }) {
+    const data = useAppStore(state => state.appState?.contests?.[contestId] || null);
     const setData = useAppStore(state => state.setData);
     const showToast = useToast();
     const [showResetModal, setShowResetModal] = useState(false);
     
-    const achievementStats = React.useMemo(
-        () => buildAchievementStats(data) || {},
-        [data]
-    );
+    const dayTick = useStudyDay();
+    const achievementStats = React.useMemo(() => {
+        void dayTick;
+        return buildAchievementStats(data) || {};
+    }, [data, dayTick]);
+    const activity = React.useMemo(() => collectStudyActivity(data?.studyLogs, data?.studySessions, dayTick),
+        [data?.studyLogs, data?.studySessions, dayTick]);
+    const studyLogsArray = React.useMemo(() => activity.filter(log => log.type !== 'flashcard'), [activity]);
 
     if (!data) {
         return <div className="flex items-center justify-center p-12 text-slate-400">A carregar dados gamificados...</div>;
     }
 
-    const studyLogsArray = Array.isArray(data?.studyLogs) ? data.studyLogs : Object.values(data?.studyLogs || {});
-    const studySessionsArray = Array.isArray(data?.studySessions) ? data.studySessions : Object.values(data?.studySessions || {});
     const simuladoRowsArray = Array.isArray(data?.simuladoRows) ? data.simuladoRows : Object.values(data?.simuladoRows || {});
     const categoriesArray = Array.isArray(data?.categories) ? data.categories : Object.values(data?.categories || {});
-    const contestMinScore = data?.minScore ?? data?.settings?.minScore ?? 0;
-    const contestMaxScore = data?.maxScore ?? data?.settings?.maxScore ?? 100;
+    const { minScore: contestMinScore, maxScore: contestMaxScore } = resolveExamScoreDomain(
+        categoriesArray, data.maxScore ?? data.settings?.maxScore, data.minScore ?? data.settings?.minScore
+    );
 
     const handleResetXP = () => {
         setData(prev => ({
@@ -96,7 +107,7 @@ export default function Activity() {
                 {/* Coluna da Esquerda: Streak e XP (Ocupa 4/12 colunas) */}
                 <div className="lg:col-span-4 flex flex-col gap-6">
                     <div className="bg-slate-900/50 backdrop-blur-xl border border-white/5 rounded-3xl p-2 shadow-xl hover:border-white/10 transition-all">
-                        <StreakDisplay studyLogs={studyLogsArray} />
+                        <StreakDisplay studyLogs={activity} />
                     </div>
                     <div className="bg-slate-900/50 backdrop-blur-xl border border-white/5 rounded-3xl p-2 shadow-xl hover:border-white/10 transition-all flex-1">
                         <XPHistory user={data.user} />
@@ -135,14 +146,14 @@ export default function Activity() {
             <CircadianHeatmapChart
                 categories={categoriesArray}
                 studyLogs={studyLogsArray}
-                studySessions={studySessionsArray}
+                dayTick={dayTick}
                 simuladoRows={simuladoRowsArray}
                 minScore={contestMinScore}
                 maxScore={contestMaxScore}
             />
 
             {/* Monitor Adaptativo de Carga & Burnout (ACWR) */}
-            <WorkloadACWRChart studyLogs={studyLogsArray} />
+            <WorkloadACWRChart studyLogs={studyLogsArray} dayTick={dayTick} />
 
             {/* Flashcards como Medidas e Indicadores */}
             {achievementStats && (achievementStats.flashcardReviews > 0 || achievementStats.flashcardDecks > 0) && (

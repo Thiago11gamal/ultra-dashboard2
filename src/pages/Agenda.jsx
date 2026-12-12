@@ -13,10 +13,20 @@ import { PageErrorBoundary } from '../components/ErrorBoundary';
 import ConfirmModal from '../components/ConfirmModal';
 import ModalPortal from '../components/ModalPortal';
 import { generateOptimalWeeklySchedule, rebalanceRemainingWeekSchedule } from '../engine/adaptive/allocationOptimizer';
-import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { useStudyDay, useExamHistory } from '../hooks/useExamHistory';
+import { usePlanningSettings } from '../hooks/usePlanningSettings';
+import { applyPlanningWeights } from '../utils/weightedSubjectScore';
+import { resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { isSubjectAlreadyActiveInPomodoro } from '../utils/pomodoroHelpers';
 
 const EMPTY_ARRAY = Object.freeze([]);
+const hasId = id => id != null && id !== '';
+const sameId = (left, right) => hasId(left) && hasId(right) && String(left) === String(right);
+const findSubject = (categories, id, name) => hasId(id)
+  ? categories.find(category => sameId(category.id, id))
+  : categories.find(category => name && isSubjectMatch(name, category.name));
+const eventKey = (title, id, name) =>
+  JSON.stringify([normalize(title || ''), hasId(id) ? 'id' : 'name', hasId(id) ? String(id) : normalize(name || '')]);
 
 function getActiveContest(state) {
   const id = state.appState?.activeId || 'default';
@@ -30,20 +40,23 @@ export default function Agenda() {
   const agenda = useMemo(() => (Array.isArray(rawAgenda) ? rawAgenda : Object.values(rawAgenda || {})).filter(Boolean), [rawAgenda]);
   const rawCoachPlanner = useAppStore(state => getActiveContest(state).coachPlanner || null);
   const rawCategories = useAppStore(state => getActiveContest(state).categories || EMPTY_ARRAY);
-  const categories = useMemo(() => (Array.isArray(rawCategories) ? rawCategories : Object.values(rawCategories || {})).filter(Boolean), [rawCategories]);
   const rawStudyLogs = useAppStore(state => getActiveContest(state).studyLogs || EMPTY_ARRAY);
-  const studyLogs = useMemo(() => (Array.isArray(rawStudyLogs) ? rawStudyLogs : Object.values(rawStudyLogs || {})).filter(Boolean), [rawStudyLogs]);
   const rawStudySessions = useAppStore(state => getActiveContest(state).studySessions || EMPTY_ARRAY);
   const studySessions = useMemo(() => (Array.isArray(rawStudySessions) ? rawStudySessions : Object.values(rawStudySessions || {})).filter(Boolean), [rawStudySessions]);
   const rawSimuladoRows = useAppStore(state => getActiveContest(state).simuladoRows || EMPTY_ARRAY);
-  const simuladoRows = useMemo(() => (Array.isArray(rawSimuladoRows) ? rawSimuladoRows : Object.values(rawSimuladoRows || {})).filter(Boolean), [rawSimuladoRows]);
-  const contestMaxScore = useAppStore(state => getActiveContest(state).maxScore ?? 100);
-  const contestMinScore = useAppStore(state => getActiveContest(state).minScore ?? 0);
+  const contestMaxScore = useAppStore(state => getActiveContest(state).maxScore ?? getActiveContest(state).settings?.maxScore);
+  const contestMinScore = useAppStore(state => getActiveContest(state).minScore ?? getActiveContest(state).settings?.minScore);
   const contestPenalty = useAppStore(state => getActiveContest(state).penaltyPerWrong ?? 0);
-  const reconciledCategories = useMemo(() => {
-    if (!categories.length || !simuladoRows.some(isRealSimuladoRow)) return categories;
-    return reconcileContestCategoriesHistory(categories, simuladoRows, contestMaxScore, contestMinScore, { penaltyPerWrong: contestPenalty });
-  }, [categories, simuladoRows, contestMaxScore, contestMinScore, contestPenalty]);
+  const user = useAppStore(state => getActiveContest(state).user);
+  const historicalCutoffs = useAppStore(state => getActiveContest(state).historicalCutoffs);
+  const dayTick = useStudyDay();
+  const { categories, simuladoRows, maxScore, minScore } = useExamHistory(
+    rawCategories, rawSimuladoRows, contestMaxScore, contestMinScore, contestPenalty, dayTick
+  );
+  const { mcWeights, mcEqualWeights } = usePlanningSettings(activeId);
+  const reconciledCategories = useMemo(() => applyPlanningWeights(categories, mcWeights, mcEqualWeights),
+    [categories, mcWeights, mcEqualWeights]);
+  const targetScore = resolveUserTargetScorePoints(user, minScore, maxScore, 0.8, historicalCutoffs);
   const setData = useAppStore(state => state.setData);
   const startPomodoroSession = useAppStore(state => state.startPomodoroSession);
   const showToast = useToast();
@@ -54,12 +67,13 @@ export default function Agenda() {
 
   const optimalPreview = useMemo(() => {
     if (!showAutoModal) return null;
-    return generateOptimalWeeklySchedule(reconciledCategories, studyLogs, studySessions, simuladoRows, { dailyHours });
-  }, [showAutoModal, reconciledCategories, studyLogs, studySessions, simuladoRows, dailyHours]);
+    return generateOptimalWeeklySchedule(reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows,
+      { dailyHours, minScore, maxScore, targetScore });
+  }, [showAutoModal, reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows, dailyHours, minScore, maxScore, targetScore]);
 
   const applyOptimalSchedule = () => {
     if (!optimalPreview?.events?.length) {
-      showToast('Cadastre ao menos 1 disciplina para gerar a grade ótima.', 'warning');
+      showToast('Confira se há horas disponíveis e ao menos uma disciplina com peso positivo.', 'warning');
       return;
     }
     const removedIds = agenda.filter((ev) => ev && ev.autoGenerated && ev.id).map((ev) => ev.id);
@@ -74,7 +88,8 @@ export default function Agenda() {
       showToast('Cadastre ao menos 1 disciplina para rebalancear a semana.', 'warning');
       return;
     }
-    const res = rebalanceRemainingWeekSchedule(agenda, reconciledCategories, studyLogs, studySessions, simuladoRows, { dailyHours });
+    const res = rebalanceRemainingWeekSchedule(agenda, reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows,
+      { dailyHours, minScore, maxScore, targetScore });
     if (!res.addedCount) {
       showToast('Nenhum bloco pendente para rebalancear hoje.', 'info');
       return;
@@ -94,7 +109,6 @@ export default function Agenda() {
       showToast('Abra o Coach IA primeiro para gerar ou organizar seu Planner semanal.', 'info');
       return;
     }
-    const dayKeyByJsDay = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const baseToday = getTodayAlignedDate();
     const todayStr = format(baseToday, 'yyyy-MM-dd');
     const currentJsDay = baseToday.getDay();
@@ -105,28 +119,37 @@ export default function Agenda() {
     const plannerCompletionBySig = new Map();
     const orderedKeys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
-    orderedKeys.forEach((colKey) => {
-      const rawTasks = Array.isArray(rawCoachPlanner[colKey])
-        ? rawCoachPlanner[colKey]
-        : Object.values(rawCoachPlanner[colKey] || {});
-      rawTasks.filter((t) => t && !isSystemAlertTask(t)).forEach((task) => {
-        if (task.id) plannerCompletionById.set(String(task.id), Boolean(task.completed));
+    const plannerEntries = orderedKeys.flatMap((colKey, colIdx) => {
+      const rawDateStr = format(addDays(weekMonday, colIdx), 'yyyy-MM-dd');
+      const column = rawCoachPlanner[colKey];
+      const tasks = Array.isArray(column) ? column : Object.entries(column || {}).map(([id, task]) =>
+        task && { ...task, id: task.id ?? id });
+      return tasks.filter(task => task && !isSystemAlertTask(task)).map((task, idx) => {
         const parsed = parseCoachTask(task, categories);
-        const subjectName = parsed.subjectRaw || task.category || task.catName || categories[0]?.name || 'Geral';
-        const matchedCat = categories.find((c) => c && isSubjectMatch(subjectName, c.name));
+        const subject = parsed.subjectRaw || task.category || task.catName || 'Geral';
+        const matched = findSubject(categories, task.categoryId, subject);
+        const categoryId = matched?.id ?? task.categoryId;
         const title = parsed.topic || task.topicName || task.title || task.text || 'Missão do Coach';
-        plannerCompletionBySig.set(`${normalize(title)}|${normalize(matchedCat?.name || subjectName)}`, Boolean(task.completed));
+        const date = rawDateStr < todayStr && !task.completed ? todayStr : rawDateStr;
+        const key = eventKey(title, categoryId, matched?.name || subject);
+        if (hasId(task.id)) plannerCompletionById.set(String(task.id), Boolean(task.completed));
+        plannerCompletionBySig.set(`${rawDateStr}|${key}`, Boolean(task.completed));
+        plannerCompletionBySig.set(`${date}|${key}`, Boolean(task.completed));
+        return { task, idx, parsed, subject: matched?.name || subject, categoryId, title, date, rawDateStr, key };
       });
     });
 
+    const signature = ev => {
+      const category = findSubject(categories, ev.categoryId, ev.subject);
+      return `${ev.date}|${eventKey(ev.title, category?.id ?? ev.categoryId, ev.subject)}`;
+    };
     let updatedExistingCount = 0;
     const nowIso = new Date().toISOString();
     const syncedExistingAgenda = agenda.map((ev) => {
       if (!ev || !ev.coachSynced) return ev;
-      const sigKey = `${normalize(ev.title || '')}|${normalize(ev.subject || '')}`;
-      const nextDone = ev.coachPlannerTaskId && plannerCompletionById.has(String(ev.coachPlannerTaskId))
+      const nextDone = hasId(ev.coachPlannerTaskId)
         ? plannerCompletionById.get(String(ev.coachPlannerTaskId))
-        : plannerCompletionBySig.get(sigKey);
+        : plannerCompletionBySig.get(signature(ev));
       if (typeof nextDone === 'boolean' && Boolean(ev.completed) !== nextDone) {
         updatedExistingCount += 1;
         return {
@@ -140,56 +163,34 @@ export default function Agenda() {
     });
 
     const existingCoachIds = new Set(
-      syncedExistingAgenda.map((ev) => (ev?.coachPlannerTaskId ? String(ev.coachPlannerTaskId) : null)).filter(Boolean)
+      syncedExistingAgenda.filter(ev => hasId(ev.coachPlannerTaskId)).map(ev => String(ev.coachPlannerTaskId))
     );
-    const existingCoachSigs = new Set(
-      syncedExistingAgenda.map((ev) => `${ev?.date || ''}|${normalize(ev?.title || '')}|${normalize(ev?.subject || '')}`)
-    );
+    const existingCoachSigs = new Set(syncedExistingAgenda.map(signature));
     const imported = [];
-
-    orderedKeys.forEach((colKey, colIdx) => {
-      const targetDate = addDays(weekMonday, colIdx);
-      const rawDateStr = format(targetDate, 'yyyy-MM-dd');
-      const rawTasks = Array.isArray(rawCoachPlanner[colKey])
-        ? rawCoachPlanner[colKey]
-        : Object.values(rawCoachPlanner[colKey] || {});
-      rawTasks.filter((t) => t && !isSystemAlertTask(t)).forEach((task, idx) => {
-        if (task.id && existingCoachIds.has(String(task.id))) return;
-        const parsed = parseCoachTask(task, categories);
-        const subjectName = parsed.subjectRaw || task.category || task.catName || categories[0]?.name || 'Geral';
-        const matchedCat = categories.find((c) => c && isSubjectMatch(subjectName, c.name));
-        const title = parsed.topic || task.topicName || task.title || task.text || 'Missão do Coach';
-        // Evita criar blocos pendentes já vencidos em dias passados da semana atual
-        const effectiveDateStr = rawDateStr < todayStr && !task.completed ? todayStr : rawDateStr;
-        const sig = `${effectiveDateStr}|${normalize(title)}|${normalize(matchedCat?.name || subjectName)}`;
-        const origSig = `${rawDateStr}|${normalize(title)}|${normalize(matchedCat?.name || subjectName)}`;
-        if (existingCoachSigs.has(sig) || existingCoachSigs.has(origSig)) return;
-        existingCoachSigs.add(sig);
-        if (task.id) existingCoachIds.add(String(task.id));
-        const slotHour = String(Math.min(21, 8 + idx * 2)).padStart(2, '0');
-        imported.push({
-          id: generateId('agenda'),
-          date: effectiveDateStr,
-          time: `${slotHour}:00`,
-          title,
-          subject: matchedCat?.name || subjectName,
-          ...(matchedCat?.id ? { categoryId: matchedCat.id } : {}),
-          ...(task.sourceTaskId ? { taskId: task.sourceTaskId } : {}),
-          ...(task.id ? { coachPlannerTaskId: String(task.id) } : {}),
-          duration: Number(task.estimatedMinutes || task.minutes) || 60,
-          completed: Boolean(task.completed),
-          coachSynced: true,
-          notes: parsed.action || 'Sincronizado do Kanban Semanal do Coach IA',
-          createdAt: nowIso,
-        });
+    plannerEntries.forEach(({ task, idx, parsed, subject, categoryId, title, date, rawDateStr, key }) => {
+      if (hasId(task.id) && existingCoachIds.has(String(task.id))) return;
+      const sig = `${date}|${key}`;
+      if (existingCoachSigs.has(sig) || existingCoachSigs.has(`${rawDateStr}|${key}`)) return;
+      existingCoachSigs.add(sig);
+      if (hasId(task.id)) existingCoachIds.add(String(task.id));
+      const slotHour = String(Math.min(21, 8 + idx * 2)).padStart(2, '0');
+      const taskId = task.sourceTaskId ?? task.taskId;
+      imported.push({
+        id: generateId('agenda'),
+        date, time: `${slotHour}:00`, title, subject,
+        ...(hasId(categoryId) ? { categoryId } : {}),
+        ...(hasId(taskId) ? { taskId } : {}),
+        ...(hasId(task.id) ? { coachPlannerTaskId: String(task.id) } : {}),
+        duration: Number(task.estimatedMinutes || task.minutes) || 60,
+        completed: Boolean(task.completed),
+        coachSynced: true,
+        notes: parsed.action || 'Sincronizado do Kanban Semanal do Coach IA',
+        createdAt: nowIso,
       });
     });
 
     if (imported.length === 0 && updatedExistingCount === 0) {
-      const hasAnyInPlanner = dayKeyByJsDay.some((k) => {
-        const list = Array.isArray(rawCoachPlanner[k]) ? rawCoachPlanner[k] : Object.values(rawCoachPlanner[k] || {});
-        return list.some((t) => t && !isSystemAlertTask(t));
-      });
+      const hasAnyInPlanner = plannerEntries.length > 0;
       showToast(
         hasAnyInPlanner
           ? 'Todos os cards do Planner do Coach já estão sincronizados na Agenda!'
@@ -224,7 +225,7 @@ export default function Agenda() {
       if (!s) return false;
       if (getDateKey(s.startTime || s.date || s.createdAt) !== ev.date) return false;
       if (s.agendaEventId || s.fulfilledAgendaEventId) return false;
-      if (ev.categoryId && s.categoryId && String(ev.categoryId) === String(s.categoryId)) return true;
+      if (hasId(ev.categoryId) && hasId(s.categoryId)) return sameId(ev.categoryId, s.categoryId);
       return Boolean(ev.subject && (s.subject || s.categoryName) && isSubjectMatch(ev.subject, s.subject || s.categoryName));
     };
 
@@ -233,7 +234,7 @@ export default function Agenda() {
 
     const sameDaySameSubjEvents = agenda.filter((other) => {
       if (!other || other.date !== ev.date) return false;
-      if (ev.categoryId && other.categoryId && String(ev.categoryId) === String(other.categoryId)) return true;
+      if (hasId(ev.categoryId) && hasId(other.categoryId)) return sameId(ev.categoryId, other.categoryId);
       return Boolean(ev.subject && other.subject && isSubjectMatch(ev.subject, other.subject));
     });
     const alreadyCompletedCount = sameDaySameSubjEvents.filter((other) => other.completed).length;
@@ -272,20 +273,24 @@ export default function Agenda() {
       if (toggledTarget?.coachSynced && contest?.coachPlanner && typeof contest.coachPlanner === 'object') {
         const nextPlanner = { ...contest.coachPlanner };
         Object.keys(nextPlanner).forEach((dayKey) => {
-          const dayList = Array.isArray(nextPlanner[dayKey]) ? nextPlanner[dayKey] : null;
-          if (!dayList) return;
-          nextPlanner[dayKey] = dayList.map((ct) => {
+          const column = nextPlanner[dayKey];
+          if (!column || typeof column !== 'object') return;
+          const updateTask = (ct, key) => {
             if (!ct) return ct;
-            const matchById = toggledTarget.coachPlannerTaskId && ct.id && String(ct.id) === String(toggledTarget.coachPlannerTaskId);
-            const matchByTaskId = toggledTarget.taskId && ct.sourceTaskId && String(ct.sourceTaskId) === String(toggledTarget.taskId);
-            if (!matchById && !matchByTaskId) return ct;
+            const matches = hasId(toggledTarget.coachPlannerTaskId)
+              ? sameId(ct.id ?? key, toggledTarget.coachPlannerTaskId)
+              : sameId(ct.sourceTaskId ?? ct.taskId, toggledTarget.taskId);
+            if (!matches) return ct;
             return {
               ...ct,
               completed: toggledNextState,
               completedAt: toggledNextState ? nowIso : null,
               updatedAt: nowIso,
             };
-          });
+          };
+          nextPlanner[dayKey] = Array.isArray(column)
+            ? column.map(ct => updateTask(ct))
+            : Object.fromEntries(Object.entries(column).map(([key, ct]) => [key, updateTask(ct, key)]));
         });
         updatedContest.coachPlanner = nextPlanner;
       }
@@ -295,19 +300,14 @@ export default function Agenda() {
 
   const handleStartAgendaPomodoro = (ev) => {
     if (!ev) return;
-    const matchedCat = categories.find((c) =>
-      c && (
-        (ev.categoryId && String(c.id) === String(ev.categoryId)) ||
-        (ev.subject && isSubjectMatch(ev.subject, c.name))
-      )
-    );
+    const matchedCat = findSubject(categories, ev.categoryId, ev.subject);
     const catTasks = matchedCat
       ? (Array.isArray(matchedCat.tasks) ? matchedCat.tasks : Object.values(matchedCat.tasks || {})).filter(Boolean)
       : [];
     const normTitle = normalize(ev.title || '');
     const normCatName = normalize(matchedCat?.name || ev.subject || '');
     const matchedTask = catTasks.find((t) => {
-      if (ev.taskId && t.id && String(t.id) === String(ev.taskId)) return true;
+      if (hasId(ev.taskId)) return sameId(t.id, ev.taskId);
       if (!normTitle || normTitle === normCatName) return false;
       const tNorm = normalize(t.title || t.text || '');
       return Boolean(tNorm && (tNorm === normTitle || tNorm.includes(normTitle)));
@@ -315,8 +315,8 @@ export default function Agenda() {
 
     if (typeof startPomodoroSession === 'function') {
       const nextSubject = {
-        categoryId: matchedCat?.id || ev.categoryId || 'geral',
-        taskId: matchedTask?.id || ev.taskId || `agenda_block_${ev.id}`,
+        categoryId: matchedCat?.id ?? ev.categoryId ?? 'geral',
+        taskId: matchedTask?.id ?? ev.taskId ?? `agenda_block_${ev.id}`,
         category: matchedCat?.name || ev.subject || 'Geral',
         task: matchedTask ? (matchedTask.title || matchedTask.text) : (ev.title || 'Bloco da Agenda'),
         priority: matchedTask?.priority || 'high',
@@ -347,7 +347,7 @@ export default function Agenda() {
   // Form
   const [form, setForm] = useState({
     title: '',
-    subject: '',
+    categoryId: '',
     duration: 60,
     notes: '',
     time: '09:00'
@@ -415,7 +415,7 @@ export default function Agenda() {
   function openAddForSelected() {
     setForm({
       title: '',
-      subject: categories[0]?.name || 'Geral',
+      categoryId: categories[0]?.id ?? '',
       duration: 60,
       notes: '',
       time: '09:00'
@@ -428,13 +428,14 @@ export default function Agenda() {
       showToast('Título do bloco obrigatório', 'error');
       return;
     }
+    const selectedSubject = categories.find(category => sameId(category.id, form.categoryId));
     const newEvent = {
       id: generateId('agenda'),
       date: selectedDateStr,
       time: form.time,
       title: form.title.trim(),
-      subject: form.subject,
-      categoryId: categories.find(category => category?.name === form.subject)?.id ?? null,
+      subject: selectedSubject?.name || 'Geral',
+      categoryId: selectedSubject?.id ?? null,
       duration: Math.max(1, Math.round(Number(form.duration) || 60)),
       notes: form.notes.trim(),
       createdAt: new Date().toISOString()
@@ -717,11 +718,11 @@ export default function Agenda() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="micro-label mb-1 block">Disciplina</label>
-                    <select value={form.subject} onChange={e => setForm({ ...form, subject: e.target.value })} className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm">
+                    <select aria-label="Disciplina" value={form.categoryId} onChange={e => setForm({ ...form, categoryId: e.target.value })} className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm">
                       {categories.map(c => (
-                        <option key={c.id} value={c.name}>{c.name}</option>
+                        <option key={c.id} value={c.id}>{c.name}{categories.some(other => other !== c && other.name === c.name) ? ` (${c.id})` : ''}</option>
                       ))}
-                      <option value="Geral">Geral</option>
+                      <option value="">Geral</option>
                     </select>
                   </div>
                   <div>

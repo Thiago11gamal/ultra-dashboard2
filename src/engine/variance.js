@@ -6,7 +6,7 @@
  */
 import { kahanSum } from './math/kahan.js';
 import { getDateKey } from '../utils/dateHelper.js';
-import { getSafeScore } from '../utils/scoreHelper.js';
+import { getSafeScore, isPhantomZeroTimeAttempt } from '../utils/scoreHelper.js';
 import { normalize } from '../utils/normalization.js';
 
 function toHistoryArray(history) {
@@ -50,7 +50,7 @@ export const INTER_SUBJECT_CORRELATION = 0.25; // Prior / fallback correlation b
  * Tries to estimate from real user performance history (simulado rows) when sufficient data exists.
  * Falls back gracefully to the conservative prior.
  */
-export function getAdaptiveInterSubjectCorrelation(_stats = [], simuladoRows = [], categoryNames = [], fallback = INTER_SUBJECT_CORRELATION, maxScore = 100, minScore = 0, cutoffDate = null) {
+export function getAdaptiveInterSubjectCorrelation(stats = [], simuladoRows = [], categoryNames = [], fallback = INTER_SUBJECT_CORRELATION, maxScore = 100, minScore = 0, cutoffDate = null) {
   try {
     const safeSimuladoRows = (Array.isArray(simuladoRows) ? simuladoRows : Object.values(simuladoRows || {})).filter(Boolean);
     if (!Array.isArray(safeSimuladoRows) || safeSimuladoRows.length < 5 || !Array.isArray(categoryNames) || categoryNames.length < 2) {
@@ -60,26 +60,41 @@ export function getAdaptiveInterSubjectCorrelation(_stats = [], simuladoRows = [
     const safeGlobalMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;
     const safeGlobalMin = Number.isFinite(Number(minScore)) && Number(minScore) < safeGlobalMax ? Number(minScore) : 0;
     const todayKey = getDateKey(new Date());
-    const maxAllowedDateKey = cutoffDate || todayKey;
+    const cutoffKey = getDateKey(cutoffDate);
+    const maxAllowedDateKey = cutoffKey && cutoffKey < todayKey ? cutoffKey : todayKey;
     const bucketsByDate = {};
+    const byId = new Map();
+    const byName = new Map();
+    const seriesKeys = categoryNames.map((name, index) => {
+      const category = stats?.[index];
+      const id = category?.id ?? category?.key;
+      const normalized = normalize(String(name ?? ''));
+      if (id != null && id !== '') byId.set(String(id), index);
+      if (normalized) byName.set(normalized, byName.has(normalized) ? null : index);
+      return 'series' + index;
+    });
 
     safeSimuladoRows.forEach(row => {
       if (!row || row.valid === false || row.validated === false || row.source === 'manual-error-notebook') return;
       const dateKey = getDateKey(row.date || row.createdAt);
       if (!dateKey) return;
       if (maxAllowedDateKey && dateKey > maxAllowedDateKey) return;
-      const subj = normalize(row.subject || row.categoryName || row.name);
-      if (!subj) return;
+      const name = normalize(row.subject || row.categoryName || row.name);
+      const rowId = String(row.categoryId ?? '');
+      const index = rowId && byId.size ? byId.get(rowId) : byName.get(name);
+      if (index == null) return;
+      const subj = seriesKeys[index];
+      const category = stats?.[index];
 
-      const rawRowMax = toStrictFiniteNumber(row.maxScore);
+      const rawRowMax = toStrictFiniteNumber(row.maxScore ?? category?.maxScore);
       const rowMax = Number.isFinite(rawRowMax) && rawRowMax > 0 ? rawRowMax : safeGlobalMax;
-      const rawRowMin = toStrictFiniteNumber(row.minScore);
+      const rawRowMin = toStrictFiniteNumber(row.minScore ?? category?.minScore);
       const rowMin = Number.isFinite(rawRowMin) && rawRowMin < rowMax ? rawRowMin : safeGlobalMin;
       const score = getSafeScore(row, rowMax, rowMin);
-      if (!Number.isFinite(score)) return;
+      if (!Number.isFinite(score) || isPhantomZeroTimeAttempt(row, score)) return;
 
       const normalizedScore = ((score - rowMin) / Math.max(1e-9, rowMax - rowMin)) * safeGlobalMax;
-      const rawWeight = toStrictFiniteNumber(row.total ?? row.questions);
+      const rawWeight = toStrictFiniteNumber(row.total ?? row.questoes ?? row.totalQuestoes ?? row.questions);
       const weight = Number.isFinite(rawWeight) && rawWeight > 0 ? rawWeight : 1;
 
       if (!bucketsByDate[dateKey]) bucketsByDate[dateKey] = {};
@@ -104,7 +119,7 @@ export function getAdaptiveInterSubjectCorrelation(_stats = [], simuladoRows = [
     if (alignedRows.length < 4) return fallback;
 
     // estimateInterSubjectCorrelation já aplica shrinkage Empírico-Bayesiano em espaço Fisher-Z
-    return estimateInterSubjectCorrelation(alignedRows, categoryNames, fallback);
+    return estimateInterSubjectCorrelation(alignedRows, seriesKeys, fallback);
   } catch {
     /* ignore */
     return fallback;

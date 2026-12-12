@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { resolveExamWeight, sanitizeWeightUnit } from '../../utils/weightedSubjectScore';
 import {
     Check,
     Minus,
@@ -14,7 +15,14 @@ import { formatDuration } from '../../utils/dateHelper';
 import { hexToRgba, normalizeHexColor } from '../../utils/colorHelper';
 
 const WeightRow = React.memo(({ cat, weight, manualTotal, updateWeight }) => {
-    const normalizedShare = manualTotal > 0 ? Math.round((weight / manualTotal) * 100) : 0;
+    const normalizedShare = manualTotal > 0 ? Math.round((weight / manualTotal) * 1000) / 10 : 0;
+    const displayWeight = String(weight).replace('.', ',');
+    const commitWeight = event => {
+        const field = event.currentTarget;
+        const value = /^\d*(?:[.,]\d+)?$/.test(field.value.trim()) ? sanitizeWeightUnit(field.value, weight) : weight;
+        field.value = String(value).replace('.', ',');
+        if (value !== weight) updateWeight(cat.id ?? cat.name, value);
+    };
     return (
         <div className={`bg-slate-800/40 backdrop-blur-md p-3 rounded-2xl border border-white/[0.03] flex flex-col sm:flex-row items-center gap-4 hover:border-indigo-500/20 transition-all ${weight === 0 ? 'opacity-50 grayscale' : ''}`}>
             <div className="flex items-center gap-4 w-full sm:w-auto">
@@ -30,16 +38,31 @@ const WeightRow = React.memo(({ cat, weight, manualTotal, updateWeight }) => {
                     <div className="h-full rounded-full transition-all duration-500" style={{ width: `${normalizedShare}%`, backgroundColor: normalizeHexColor(cat.color, '#3b82f6') }} />
                 </div>
                 <div className="flex items-center justify-between mt-1.5">
-                    <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Share</p>
+                    <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Participação</p>
                     <p className="text-[9px] font-black text-slate-400">{normalizedShare}%</p>
                 </div>
             </div>
             <div className="flex items-center gap-1 bg-slate-950/40 rounded-xl p-1 border border-white/5 w-full sm:w-auto justify-between sm:justify-start">
+                <input
+                    key={weight}
+                    type="text"
+                    inputMode="decimal"
+                    aria-label={`Peso de ${cat.name || 'matéria'}`}
+                    defaultValue={displayWeight}
+                    onBlur={commitWeight}
+                    onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                        }
+                    }}
+                    className="w-14 rounded-lg border border-white/10 bg-slate-900 px-1 py-2 text-center text-xs font-mono text-white focus:border-indigo-400"
+                />
                 {[0, 1, 2, 3].map(p => (
                     <button
                         type="button"
                         key={p}
-                        onClick={() => updateWeight(cat.id || cat.name, p)}
+                        onClick={() => updateWeight(cat.id ?? cat.name, p)}
                         className={`flex-1 sm:flex-none w-10 sm:w-8 h-10 sm:h-8 rounded-lg text-[10px] font-black transition-all ${weight === p ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
                     >
                         P{p}
@@ -147,11 +170,7 @@ export const MonteCarloConfig = ({
     // Otimização O(N) via useMemo para evitar loop no render do slider
     const manualTotal = useMemo(() => {
         if (safeCategories.length === 0) return 0;
-        return safeCategories.reduce((acc, cat) => {
-            const val = weights?.[cat.id] ?? weights?.[cat.name];
-            const parsed = val !== undefined && val !== null ? Number(val) : 1;
-            return acc + Math.max(0, Number.isFinite(parsed) ? parsed : 0);
-        }, 0);
+        return safeCategories.reduce((acc, cat) => acc + resolveExamWeight(cat, weights), 0);
     }, [safeCategories, weights]);
 
     useEffect(() => {
@@ -492,7 +511,7 @@ export const MonteCarloConfig = ({
                                     // se matérias foram removidas/renomeadas durante o modo igual)
                                     const validIds = new Set();
                                     safeCategories.forEach(c => {
-                                        if (c.id) validIds.add(c.id);
+                                        if (c.id != null) validIds.add(String(c.id));
                                         if (c.name) validIds.add(c.name);
                                     });
                                     const restored = {};
@@ -519,13 +538,10 @@ export const MonteCarloConfig = ({
                         ) : (
                             safeCategories.length > 0 ? (
                                 safeCategories.map(cat => {
-                                    const rawW = weights ? (weights[cat.id] ?? weights[cat.name]) : undefined;
-                                    const safeW = rawW !== undefined && rawW !== null
-                                        ? (Number.isFinite(Number(rawW)) ? Number(rawW) : 0)
-                                        : 1;
+                                    const safeW = resolveExamWeight(cat, weights);
                                     return (
                                         <WeightRow
-                                            key={cat.id || cat.name}
+                                            key={cat.id ?? cat.name}
                                             cat={cat}
                                             weight={safeW}
                                             manualTotal={manualTotal}
@@ -544,7 +560,7 @@ export const MonteCarloConfig = ({
                     </div>
 
                     {!equalWeightsMode && (
-                        <p className="text-[10px] text-slate-400 mt-3">No modo manual, você define pesos relativos (1, 2, 3...). O sistema converte automaticamente para percentual.</p>
+                        <p className="text-[10px] text-slate-400 mt-3">Digite o peso de 0 a 999, inclusive valores como 0,25. Peso zero exclui a matéria da projeção e das sugestões automáticas.</p>
                     )}
                 </div>
             </div>

@@ -8,7 +8,8 @@ import {
 } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
 import { normalizeDate, getDateKey, getAppTimezone, formatDisplayDate, formatDuration as globalFormatDuration } from '../utils/dateHelper';
-import { getRecordedTimestamp } from '../utils/studyRecords';
+import { getRecordedTimestamp, reconcileStudyRecords } from '../utils/studyRecords';
+import { useStudyDay } from '../hooks/useExamHistory';
 import ConfirmModal from './ConfirmModal';
 import { combinedPenaltyPerWrong, getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow, isRealSimuladoRow } from '../utils/simuladoReconciler';
 import { computeEffectiveScoreRatio } from '../utils/scoreHelper';
@@ -26,8 +27,14 @@ const getDayName = (date) => {
     return days[date.getDay()];
 };
 
-const StudyHistory = React.memo(function StudyHistory({
-    studySessions: rawStudySessions = [],
+const StudyHistory = React.memo(function StudyHistory(props) {
+    const activeId = useAppStore(state => state.appState?.activeId);
+    return <ContestHistory key={activeId} {...props} />;
+});
+
+function ContestHistory({
+    studySessions: rawStudySessions,
+    studyLogs,
     categories: rawCategories = [],
     simuladoRows: rawSimuladoRows = [],
     onDeleteSession,
@@ -42,10 +49,10 @@ const StudyHistory = React.memo(function StudyHistory({
     const effectiveContestPenalty = propPenalty !== undefined
         ? Math.max(0, Number(propPenalty) || 0)
         : storePenalty;
-    const studySessions = useMemo(
-        () => (Array.isArray(rawStudySessions) ? rawStudySessions : Object.values(rawStudySessions || {})).filter(Boolean),
-        [rawStudySessions]
-    );
+    const todayKeyStr = useStudyDay();
+    const studySessions = useMemo(() => mode === 'performance' ? [] : reconcileStudyRecords(
+        studyLogs, rawStudySessions, todayKeyStr, { includeSession: true }
+    ), [studyLogs, rawStudySessions, todayKeyStr, mode]);
     const categories = useMemo(
         () => (Array.isArray(rawCategories) ? rawCategories : Object.values(rawCategories || {})).filter(Boolean).map(c => ({
             ...c,
@@ -73,21 +80,6 @@ const StudyHistory = React.memo(function StudyHistory({
     );
     const showToast = useToast();
     const [requestedWeekOffset, setSelectedWeekOffset] = React.useState(0);
-    const [currentTime, setCurrentTime] = React.useState(() => Date.now()); // Fix B-13 Purity
-
-    React.useEffect(() => {
-        const interval = setInterval(() => {
-            if (!document.hidden) setCurrentTime(Date.now());
-        }, 60 * 1000);
-        const handleVisibility = () => {
-            if (!document.hidden) setCurrentTime(Date.now());
-        };
-        document.addEventListener('visibilitychange', handleVisibility);
-        return () => {
-            clearInterval(interval);
-            document.removeEventListener('visibilitychange', handleVisibility);
-        };
-    }, []);
     const [sessionToDelete, setSessionToDelete] = useState(null);
     const [simuladoToDelete, setSimuladoToDelete] = useState(null);
     const [selectedSimuladoKey, setSelectedSimuladoKey] = useState(null);
@@ -98,17 +90,16 @@ const StudyHistory = React.memo(function StudyHistory({
     const [sortOrder, setSortOrder] = useState('critical-first'); // 'critical-first' | 'best-first' | 'name-asc'
     const [collapsedSubjects, setCollapsedSubjects] = useState({});
 
-    const todayKeyStr = useMemo(() => getDateKey(currentTime), [currentTime]);
     const sessionCalendar = useMemo(() => {
         const days = new Map();
         let earliestDay = null;
         let totalMinutes = 0;
         for (const session of studySessions) {
-            const minutes = Number(session.duration) || 0;
+            const minutes = session.minutes;
             totalMinutes += minutes;
-            const timestamp = getRecordedTimestamp(session);
-            const dayKey = getDateKey(timestamp || session.date || session.startTime || session.timestamp || session.createdAt);
-            if (!dayKey) continue;
+            const dayKey = getDateKey(session.date);
+            const start = session.studySession && getRecordedTimestamp(session.studySession);
+            const timestamp = start && getDateKey(start) === dayKey ? start : getRecordedTimestamp(session);
 
             if (!earliestDay || dayKey < earliestDay) earliestDay = dayKey;
             if (!days.has(dayKey)) days.set(dayKey, { minutes: 0, sessions: [] });
@@ -160,9 +151,9 @@ const StudyHistory = React.memo(function StudyHistory({
     }, [sessionCalendar, selectedWeekOffset, todayKeyStr]);
 
     // Get category name by ID
-    const getCategoryName = (categoryId) => {
-        const cat = categories.find(c => c.id === categoryId);
-        return cat?.name || 'Estudo Geral';
+    const getCategoryName = (session) => {
+        const cat = categories.find(c => c.id != null && String(c.id) === String(session.categoryId));
+        return cat?.name || session.categoryName || session.subject || 'Estudo Geral';
     };
 
     // Get subject name by ID or fallback
@@ -176,7 +167,7 @@ const StudyHistory = React.memo(function StudyHistory({
         if (taskTitle && !isInternalId(taskTitle)) return taskTitle;
         if (!taskId) return '';
         
-        const cat = categories.find(c => c.id === categoryId);
+        const cat = categories.find(c => c.id != null && String(c.id) === String(categoryId));
         if (!cat || !cat.tasks) return isInternalId(taskId) ? '' : taskId;
         
         const task = cat.tasks.find(t => t && (t.id === taskId || t.text === taskId || t.title === taskId));
@@ -184,7 +175,7 @@ const StudyHistory = React.memo(function StudyHistory({
     };
 
     const getCategoryIcon = (categoryId) => {
-        const cat = categories.find(c => c.id === categoryId);
+        const cat = categories.find(c => c.id != null && String(c.id) === String(categoryId));
         return cat?.icon || '📚';
     };
 
@@ -203,6 +194,17 @@ const StudyHistory = React.memo(function StudyHistory({
         }
         return palette[Math.abs(hash) % palette.length];
     };
+
+    if (mode === 'sessions' && !studySessions.length) {
+        return (
+            <div className="min-h-[50vh] flex items-center justify-center text-center px-4">
+                <div>
+                    <p className="text-slate-300 font-bold uppercase tracking-wider text-xs">Sem dados de sessões</p>
+                    <p className="text-slate-500 text-[11px] mt-1">Inicie ciclos no cronômetro para preencher este histórico.</p>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="w-full space-y-5 animate-fade-in-down">
@@ -375,7 +377,7 @@ const StudyHistory = React.memo(function StudyHistory({
                                             <span className="text-lg">{getCategoryIcon(session.categoryId)}</span>
                                             <div>
                                                 <div className="text-sm font-medium text-white">
-                                                    {getCategoryName(session.categoryId)}
+                                                    {getCategoryName(session)}
                                                 </div>
                                                 {getSubjectName(session.categoryId, session.taskId, session.taskTitle) && (
                                                     <div className="text-xs text-slate-400 mt-0.5 font-medium">
@@ -392,17 +394,11 @@ const StudyHistory = React.memo(function StudyHistory({
                                         </div>
                                         <div className="flex items-center gap-3">
                                             <div className="text-sm font-bold text-emerald-400">
-                                                {formatDuration(session.duration)}
+                                                {formatDuration(session.minutes)}
                                             </div>
-                                            {typeof onDeleteSession === 'function' && (
+                                            {typeof onDeleteSession === 'function' && session.studySession?.id != null && (
                                                 <button
-                                                    onClick={() => {
-                                                        if (!session.id) {
-                                                            showToast('Erro: ID da sessão não encontrado.', 'error');
-                                                            return;
-                                                        }
-                                                        setSessionToDelete(session);
-                                                    }}
+                                                    onClick={() => setSessionToDelete(session.studySession)}
                                                     className="p-1.5 rounded-md bg-red-500/10 text-red-400 opacity-0 group-hover:opacity-100 transition-all hover:bg-red-500/20"
                                                     title="Excluir Sessão"
                                                 >
@@ -438,7 +434,7 @@ const StudyHistory = React.memo(function StudyHistory({
                             const groupedSimulados = Object.values(simuladoRows.reduce((acc, r) => {
                                 if (!r.date && !r.createdAt) return acc;
                                 const rDate = normalizeDate(r.date || r.createdAt);
-                                if (!rDate) return acc;
+                                if (!rDate || getDateKey(rDate) > todayKeyStr) return acc;
                                 const isAi = isAISimuladoRow(r);
                                 const key = (isAi && r.batchId) ? String(r.batchId) : (isAi ? `ai-${getDateKey(rDate)}` : `manual-${getDateKey(rDate)}`);
                                 if (!acc[key]) {
@@ -1235,7 +1231,7 @@ const StudyHistory = React.memo(function StudyHistory({
                 isOpen={!!sessionToDelete}
                 onClose={() => setSessionToDelete(null)}
                 onConfirm={() => {
-                    if (sessionToDelete?.id) {
+                    if (sessionToDelete?.id != null) {
                         try {
                             if (typeof onDeleteSession === 'function') {
                                 onDeleteSession(sessionToDelete.id);
@@ -1284,7 +1280,7 @@ const StudyHistory = React.memo(function StudyHistory({
             />
         </div>
     );
-});
+}
 
 export default StudyHistory;
 

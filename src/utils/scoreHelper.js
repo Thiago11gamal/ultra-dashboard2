@@ -150,6 +150,22 @@ export function resolveExamScoreDomain(categories, rawMax, rawMin) {
   return { minScore, maxScore: max > minScore ? max : minScore + 100 };
 }
 
+// A local subject scale (0–100) may be entirely below the exam scale (200–1000).
+export function categoryMinimum(localMin, globalMin, maxScore) {
+  const own = toFiniteNumber(localMin, null);
+  if (own !== null && own < maxScore) return own;
+  const inherited = toFiniteNumber(globalMin, null);
+  return inherited !== null && inherited < maxScore ? inherited : 0;
+}
+
+export function resolveCategoryScoreDomain(category, contestMaxScore = 100, contestMinScore = 0) {
+  const localMax = toFiniteNumber(category?.maxScore);
+  const globalMax = toFiniteNumber(contestMaxScore);
+  const maxScore = localMax > 0 ? localMax : globalMax > 0 ? globalMax : 100;
+  const minScore = categoryMinimum(category?.minScore, contestMinScore, maxScore);
+  return { maxScore, minScore, range: Math.max(1e-9, maxScore - minScore) };
+}
+
 export function resolveUserTargetScorePoints(userProfile, minScore = 0, maxScore = 100, defaultRatio = 0.8, historicalCutoffs = []) {
   const { safeMin, range, clamp: clampScore } = normalizeScoreDomain(minScore, maxScore);
   const isScore = value => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value));

@@ -1,29 +1,36 @@
+import { sanitizeWeightUnit } from './weightedSubjectScore.js';
+
 export function allocateQuestionShares(weights, totalQuestions) {
-  const safeWeights = Array.isArray(weights) ? weights : [];
-  if (safeWeights.length === 0) return [];
+  if (!Array.isArray(weights)) return [];
+  const shares = Array(weights.length).fill(0);
+  const total = Math.round(Number(totalQuestions));
+  if (!Number.isSafeInteger(total) || total <= 0) return shares;
 
-  const count = safeWeights.length;
-  const safeTotal = Math.max(count, Math.round(Number(totalQuestions) || count));
-  const remainingQuestions = safeTotal - count;
-  const normalizedWeights = safeWeights.map((weight) => Math.max(1, Number(weight) || 10));
-  const totalWeight = normalizedWeights.reduce((sum, weight) => sum + weight, 0) || 1;
+  // Se faltam questões, prioriza as maiores ponderações e desempata pela ordem do edital.
+  const eligible = weights
+    .map((value, index) => ({ index, weight: sanitizeWeightUnit(value, 10) }))
+    .filter(item => item.weight > 0)
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, total);
+  if (!eligible.length) return shares;
 
-  const allocations = normalizedWeights.map((weight) => {
-    const exact = (weight / totalWeight) * remainingQuestions;
-    return {
-      share: 1,
-      floor: Math.floor(exact),
-      remainder: exact - Math.floor(exact),
-    };
+  // Reserva o mínimo apenas onde necessário, sem distorcer proporções já inteiras.
+  let remaining = total;
+  let weightSum = eligible.reduce((sum, item) => sum + item.weight, 0);
+  while (eligible.length > 1 && eligible.at(-1).weight * remaining < weightSum) {
+    const smallest = eligible.pop();
+    shares[smallest.index] = 1;
+    remaining -= 1;
+    weightSum -= smallest.weight;
+  }
+
+  const quotas = eligible.map(({ index, weight }) => {
+    const exact = (weight / weightSum) * remaining;
+    shares[index] = Math.floor(exact);
+    return { index, remainder: exact - shares[index] };
   });
-
-  let remaining = remainingQuestions - allocations.reduce((sum, item) => sum + item.floor, 0);
-  [...allocations]
-    .sort((a, b) => b.remainder - a.remainder)
-    .slice(0, remaining)
-    .forEach((item) => {
-      item.floor += 1;
-    });
-
-  return allocations.map((item) => item.share + item.floor);
+  const extra = total - shares.reduce((sum, value) => sum + value, 0);
+  quotas.sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (const { index } of quotas.slice(0, extra)) shares[index] += 1;
+  return shares;
 }
