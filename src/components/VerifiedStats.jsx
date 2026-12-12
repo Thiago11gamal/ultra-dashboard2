@@ -15,7 +15,7 @@ import { useAppStore } from '../store/useAppStore';
 // ✅ LOTE-02 FIX (A1): shallow comparison para seletores que retornam arrays novos
 import { useShallow } from 'zustand/react/shallow';
 import { analyzeProgressState } from '../utils/ProgressStateEngine';
-import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt, resolveUserTargetScorePoints } from '../utils/scoreHelper';
+import { getSafeScore, getSyntheticTotal, formatValue, isPhantomZeroTimeAttempt, resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { calculateSlope } from '../engine';
 import { getDateKey, normalizeDate, parseNoonLocal, APP_TIMEZONE } from '../utils/dateHelper';
 import { getFlashcardDueTodayCount, getFlashcardMasteryPct, getFlashcardTotalCards, getFlashcardDeckCount } from '../utils/analytics';
@@ -312,15 +312,8 @@ const SubjectBreakdownTable = React.memo(({ categoryBreakdown, maxScore = 100, m
     );
 });
 
-export default function VerifiedStats({ categories = [], user, flashcardDecks: propFlashcardDecks, dayTick }) {
+export default function VerifiedStats({ categories = [], simuladoRows, user, flashcardDecks: propFlashcardDecks, dayTick }) {
     const safeCategories = useMemo(() => Array.isArray(categories) ? categories : Object.values(categories || {}), [categories]);
-
-    // ✅ FIX: usar hash leve das categorias como dependência (sem JSON.stringify pesado)
-    const categoriesHash = useMemo(() => {
-        return safeCategories
-            .map(c => `${c?.id ?? c?.name ?? ''}:${c?.maxScore ?? ''}:${c?.minScore ?? ''}`)
-            .join('|');
-    }, [safeCategories]);
 
     const activeId = useAppStore(state => state.appState?.activeId);
     const contestSettings = useAppStore(
@@ -334,33 +327,10 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
         })
     );
 
-    // ✅ LOTE-02 FIX (M5) + D2 FIX: Priorizar contestSettings.maxScore/minScore e garantir maxScore > minScore
-    const { minScore, maxScore } = useMemo(() => {
-        const toOptNum = (v) => (isStrictNum(v) ? Number(v) : NaN);
-
-        let resolvedMax = toOptNum(contestSettings?.maxScore);
-        if (!Number.isFinite(resolvedMax) || resolvedMax <= 0) {
-            const scores = safeCategories.map(c => toOptNum(c.maxScore)).filter(s => Number.isFinite(s) && s > 0);
-            resolvedMax = (scores.length > 0 && scores.length === safeCategories.length && new Set(scores).size === 1)
-                ? scores[0]
-                : 100;
-        }
-
-        let resolvedMin = toOptNum(contestSettings?.minScore);
-        if (!Number.isFinite(resolvedMin)) {
-            const scores = safeCategories.map(c => toOptNum(c.minScore)).filter(Number.isFinite);
-            resolvedMin = (scores.length > 0 && scores.length === safeCategories.length && new Set(scores).size === 1)
-                ? scores[0]
-                : 0;
-        }
-
-        if (resolvedMax <= resolvedMin) {
-            resolvedMax = resolvedMin + 100;
-        }
-
-        return { minScore: resolvedMin, maxScore: resolvedMax };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [categoriesHash, contestSettings?.maxScore, contestSettings?.minScore]);
+    const { minScore, maxScore } = useMemo(() =>
+        resolveExamScoreDomain(safeCategories, contestSettings.maxScore, contestSettings.minScore),
+        [safeCategories, contestSettings.maxScore, contestSettings.minScore]
+    );
 
     // T-039 FIX: estabilizar a prop unit para ajudar na memoização do gauge
     const gaugeUnit = useMemo(() => {
@@ -397,19 +367,33 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
         };
     }, [flashcardDecks, dayTick]);
 
-    const targetScore = resolveUserTargetScorePoints(user, minScore, maxScore);
+    const rawHistoricalCutoffs = useAppStore(
+        state => {
+            const currentActiveId = state.appState?.activeId;
+            return state.appState?.contests?.[currentActiveId]?.historicalCutoffs;
+        }
+    );
+    const historicalCutoffs = useMemo(() => {
+        if (Array.isArray(rawHistoricalCutoffs)) return rawHistoricalCutoffs;
+        if (rawHistoricalCutoffs && typeof rawHistoricalCutoffs === 'object') {
+            return Object.values(rawHistoricalCutoffs);
+        }
+        return EMPTY_ARRAY;
+    }, [rawHistoricalCutoffs]);
+
+    const targetScore = resolveUserTargetScorePoints(user, minScore, maxScore, 0.8, historicalCutoffs);
     const setUserData = useAppStore(state => state.setData);
     const handleSetTargetScore = React.useCallback((points) => {
         if (!Number.isFinite(points) || points < minScore || points > maxScore) return;
         setUserData(contest => {
             const profile = contest.user || {};
-            if (resolveUserTargetScorePoints(profile, minScore, maxScore) === points) return contest;
+            if (resolveUserTargetScorePoints(profile, minScore, maxScore, 0.8, historicalCutoffs) === points) return contest;
             return {
                 ...contest,
                 user: { ...profile, targetScore: points, targetScoreIsPercentage: false, targetScoreUnit: 'points' }
             };
         });
-    }, [minScore, maxScore, setUserData]);
+    }, [minScore, maxScore, historicalCutoffs, setUserData]);
 
     const [showConfig, setShowConfig] = React.useState(false);
     const [showSubjects, setShowSubjects] = React.useState(false);
@@ -447,19 +431,6 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
     const setEqualWeightsMode = useAppStore(state => state.setMcEqualWeights);
     // T-008 FIX: Normalizar para array. Se vier como objeto Firebase,
     // convertemos com Object.values para evitar crash em .map().
-    const rawHistoricalCutoffs = useAppStore(
-        state => {
-            const currentActiveId = state.appState?.activeId;
-            return state.appState?.contests?.[currentActiveId]?.historicalCutoffs;
-        }
-    );
-    const historicalCutoffs = useMemo(() => {
-        if (Array.isArray(rawHistoricalCutoffs)) return rawHistoricalCutoffs;
-        if (rawHistoricalCutoffs && typeof rawHistoricalCutoffs === 'object') {
-            return Object.values(rawHistoricalCutoffs);
-        }
-        return EMPTY_ARRAY;
-    }, [rawHistoricalCutoffs]);
     const setHistoricalCutoffs = useAppStore(state => state.setHistoricalCutoffs);
 
     // B3 FIX: alinhar getEqualWeights e updateWeight com MonteCarloGauge (atualizando id e name)
@@ -1049,6 +1020,7 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch relative z-10">
                     <MonteCarloGauge
+                        simuladoRows={simuladoRows}
                         categories={safeCategories}
                         goalDate={user?.goalDate}
                         forcedMode="today"
@@ -1063,6 +1035,7 @@ export default function VerifiedStats({ categories = [], user, flashcardDecks: p
                     />
                     {mountFutureGauge ? (
                         <MonteCarloGauge
+                            simuladoRows={simuladoRows}
                             categories={safeCategories}
                             goalDate={user?.goalDate}
                             forcedMode="future"

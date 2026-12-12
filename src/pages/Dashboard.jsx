@@ -18,7 +18,7 @@ import { normalize } from '../utils/normalization';
 import { normalizePriority } from '../utils/colorHelper';
 import { clearUrgencyCache, clearTopicsCache } from '../utils/coachCaches';
 import { clearMcCache } from '../utils/coachAdaptive';
-import { resolveUserTargetScorePoints } from '../utils/scoreHelper';
+import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { getDateKey } from '../utils/dateHelper';
 import { removeCategoryTombstone } from '../utils/tombstones';
 import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
@@ -73,7 +73,7 @@ export default function Dashboard() {
         studySessions,
         contestMaxScore,
         contestMinScore,
-        contestPenalty
+        contestPenalty, historicalCutoffs
     } = useAppStore(useShallow(state => {
         const currentActiveId = state.appState?.activeId;
         const contest = state.appState?.contests?.[currentActiveId] || {};
@@ -89,6 +89,7 @@ export default function Dashboard() {
             studySessions: contest.studySessions,
             contestMaxScore: contest.maxScore,
             contestMinScore: contest.minScore,
+            historicalCutoffs: contest.historicalCutoffs,
             contestPenalty: contest.penaltyPerWrong
         };
     }));
@@ -264,14 +265,12 @@ const handleClearPriorityFilter = React.useCallback(() => {
 }, [activeId]);
 
 const pulseScoreConfig = React.useMemo(() => {
-    const dashMin = Number.isFinite(Number(data.minScore ?? data.settings?.minScore))
-        ? Number(data.minScore ?? data.settings?.minScore)
-        : 0;
-    const rawDashMax = Number(data.maxScore ?? data.settings?.maxScore);
-    const dashMax = Number.isFinite(rawDashMax) && rawDashMax > dashMin ? rawDashMax : Math.max(dashMin + 1, 100);
-    const dashTarget = resolveUserTargetScorePoints(data.user, dashMin, dashMax, 0.8);
+    const { minScore: dashMin, maxScore: dashMax } = resolveExamScoreDomain(
+        data.categories, data.maxScore ?? data.settings?.maxScore, data.minScore ?? data.settings?.minScore
+    );
+    const dashTarget = resolveUserTargetScorePoints(data.user, dashMin, dashMax, 0.8, historicalCutoffs);
     return { dashMin, dashMax, dashTarget };
-}, [data.minScore, data.maxScore, data.settings?.minScore, data.settings?.maxScore, data.user]);
+}, [data.categories, data.minScore, data.maxScore, data.settings?.minScore, data.settings?.maxScore, data.user, historicalCutoffs]);
 
 const handleImportSyllabusCategories = React.useCallback((newCategories = []) => {
     if (!Array.isArray(newCategories) || newCategories.length === 0) return;

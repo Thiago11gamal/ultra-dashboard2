@@ -19,6 +19,7 @@ const EMPTY_WEIGHTS = Object.freeze({});
  */
 // T-039 FIX: memoizar o gauge para reduzir re-renderizações desnecessárias.
 const MonteCarloGaugeBase = ({
+    simuladoRows,
     categories = [],
     goalDate,
     targetScore,
@@ -147,6 +148,7 @@ const MonteCarloGaugeBase = ({
     // --- HOOK DE LÓGICA ESTATÍSTICA ---
     // CORRIGIDO: hook sempre é chamado; escolhemos a fonte depois.
     const hookStats = useMonteCarloStats({
+        simuladoRows,
         categories,
         goalDate,
         targetScore,

@@ -5,7 +5,9 @@ import EvolutionChart from '../components/EvolutionChart';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { useAppStore } from '../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
-import { normalizeProbability } from '../utils/evolutionGuards';
+import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
+import { reconcileStudyRecords } from '../utils/studyRecords';
+import { useStudyDay } from '../hooks/useExamHistory';
 
 const EMPTY_ARRAY = Object.freeze([]);
 const hasValidNumber = (v) =>
@@ -19,7 +21,8 @@ const hasScoreField = (obj) =>
 
 export default function Evolution() {
   const navigate = useNavigate();
-  const { categories, rawStudyLogs, monteCarloHistory, user, unit, minScore, maxScore, simuladoRows } = useAppStore(
+  const day = useStudyDay();
+  const { categories, rawStudyLogs, rawStudySessions, historicalCutoffs, monteCarloHistory, user, unit, minScore, maxScore, simuladoRows } = useAppStore(
     useShallow(state => {
       const contests = state?.appState?.contests || {};
       const activeId = state?.appState?.activeId;
@@ -27,19 +30,21 @@ export default function Evolution() {
       return {
         categories: contest.categories ?? EMPTY_ARRAY,
         rawStudyLogs: contest.studyLogs,
+        rawStudySessions: contest.studySessions,
+        historicalCutoffs: contest.historicalCutoffs,
         monteCarloHistory: contest.monteCarloHistory ?? EMPTY_ARRAY,
         user: contest.user,
         unit: contest.unit || '%',
-        minScore: contest.minScore ?? 0,
-        maxScore: contest.maxScore ?? 100,
+        minScore: contest.minScore ?? contest.settings?.minScore,
+        maxScore: contest.maxScore ?? contest.settings?.maxScore,
         simuladoRows: contest.simuladoRows ?? EMPTY_ARRAY
       };
     })
   );
 
   const studyLogs = React.useMemo(() => {
-    return Array.isArray(rawStudyLogs) ? rawStudyLogs : Object.values(rawStudyLogs || {});
-  }, [rawStudyLogs]);
+    return reconcileStudyRecords(rawStudyLogs, rawStudySessions, day);
+  }, [rawStudyLogs, rawStudySessions, day]);
 
   const safeCategories = React.useMemo(() => {
     return Array.isArray(categories) ? categories : Object.values(categories || {});
@@ -53,10 +58,7 @@ export default function Evolution() {
     return Array.isArray(monteCarloHistory) ? monteCarloHistory : Object.values(monteCarloHistory || {});
   }, [monteCarloHistory]);
 
-  const safeMinScore = hasValidNumber(minScore) ? Number(minScore) : 0;
-  const safeMaxScore = hasValidNumber(maxScore) && Number(maxScore) > safeMinScore
-    ? Number(maxScore)
-    : Math.max(100, safeMinScore + 100);
+  const { minScore: safeMinScore, maxScore: safeMaxScore } = resolveExamScoreDomain(safeCategories, maxScore, minScore);
 
   const hasEvolutionData = (Array.isArray(safeCategories) && safeCategories.some(category => {
     const h = category?.simuladoStats?.history;
@@ -75,36 +77,7 @@ export default function Evolution() {
     return topics.some(t => t && (Number(t.total ?? t.questoes ?? t.totalQuestoes ?? t.questions) > 0 || hasScoreField(t)));
   }));
 
-  // ✅ FIX: Converter targetProbability (percentual) para pontos na escala da prova
-  const targetScorePoints = React.useMemo(() => {
-    const safeMin = safeMinScore;
-    const safeMax = safeMaxScore;
-    const clamp = (value) => Math.min(safeMax, Math.max(safeMin, Number.isFinite(Number(value)) ? Number(value) : safeMin));
-    
-    // 1) Se existir targetScore explícito, ele é a meta em pontos
-    if (hasValidNumber(user?.targetScore)) {
-      let ts = Number(user.targetScore);
-      // Compatibilidade legada: converte para pontos apenas quando o valor está estritamente abaixo
-      // do piso da escala (ex: default 75 no ENEM com piso 200) ou explicitamente marcado como %.
-      // Não converter valores já dentro de [safeMin, safeMax] em escalas como Cebraspe (-120..120) ou 0..200.
-      const isPercentileRange = ts >= 0 && ts <= 100 && (safeMax - safeMin) > 0;
-      const isBelowMin = ts < safeMin;
-      const isExplicitPct = user?.targetScoreIsPercentage === true || user?.targetScoreUnit === '%';
-      if (isPercentileRange && (isBelowMin || isExplicitPct)) {
-        ts = safeMin + (ts / 100) * (safeMax - safeMin);
-      }
-      return clamp(ts);
-    }
-    
-    // 2) Fallback: targetProbability é percentual (0-100) e deve virar pontos
-    if (hasValidNumber(user?.targetProbability)) {
-      const pct = normalizeProbability(user.targetProbability);
-      return clamp(safeMin + (pct / 100) * (safeMax - safeMin));
-    }
-    
-    // 3) Default seguro: 80% da escala
-    return clamp(safeMin + (safeMax - safeMin) * 0.8);
-  }, [user, safeMinScore, safeMaxScore]);
+  const targetScorePoints = resolveUserTargetScorePoints(user, safeMinScore, safeMaxScore, 0.8, historicalCutoffs);
 
   return (
     <ErrorBoundary>

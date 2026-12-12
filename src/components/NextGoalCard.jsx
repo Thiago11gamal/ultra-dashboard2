@@ -6,7 +6,7 @@ import { normalizePriority, getPriorityConfig } from '../utils/colorHelper';
 import { isSubjectMatch } from '../utils/normalization';
 import { parseNoonLocal } from '../utils/dateHelper';
 import { useAppStore } from '../store/useAppStore';
-import { resolveUserTargetScorePoints } from '../utils/scoreHelper';
+import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 
 const EMPTY_SIMULADOS = Object.freeze([]);
 
@@ -38,30 +38,20 @@ function NextGoalCard({
 }) {
     const storeActiveId = useAppStore(state => state.appState?.activeId);
     const storeContest = useAppStore(state =>
-        state.appState?.contests?.[state.appState?.activeId] || null
+        state.appState?.contests?.[propContestId ?? state.appState?.activeId] || null
     );
 
     const effectiveContestId = propContestId ?? storeActiveId ?? 'default';
     const effectiveUser = propUser ?? storeContest?.user;
-    const pickValidNumber = (...candidates) => {
-        for (const val of candidates) {
-            if (val !== null && val !== undefined && typeof val !== 'boolean' && String(val).trim() !== '' && Number.isFinite(Number(val))) {
-                return Number(val);
-            }
-        }
-        return null;
-    };
-    const resolvedMax = pickValidNumber(propMaxScore, storeContest?.maxScore, storeContest?.settings?.maxScore);
-    const effectiveMaxScore = resolvedMax !== null && resolvedMax > 0 ? resolvedMax : 100;
-    const resolvedMin = pickValidNumber(propMinScore, storeContest?.minScore, storeContest?.settings?.minScore);
-    const effectiveMinScore = resolvedMin !== null
-        ? Math.min(resolvedMin, effectiveMaxScore - 1)
-        : 0;
+    const { minScore: effectiveMinScore, maxScore: effectiveMaxScore } = resolveExamScoreDomain(
+        categories, propMaxScore ?? storeContest?.maxScore ?? storeContest?.settings?.maxScore,
+        propMinScore ?? storeContest?.minScore ?? storeContest?.settings?.minScore
+    );
     const effectiveTargetScore = propTargetScore ?? resolveUserTargetScorePoints(
         effectiveUser,
         effectiveMinScore,
         effectiveMaxScore,
-        0.8
+        0.8, storeContest?.historicalCutoffs
     );
     const effectiveSimuladoRows = propSimuladoRows ?? storeContest?.simuladoRows;
     const effectiveAllSimulados = useMemo(
@@ -72,6 +62,9 @@ function NextGoalCard({
     const effectiveFlashcardDecks = propFlashcardDecks ?? storeContest?.flashcardDecks;
     const effectiveCoachPlan = storeContest?.coachPlan;
     const effectiveCoachPlanner = storeContest?.coachPlanner;
+    const studySessions = storeContest?.studySessions;
+    const historicalCutoffs = storeContest?.historicalCutoffs;
+    const penaltyPerWrong = storeContest?.penaltyPerWrong;
     const effectiveAgenda = storeContest?.agenda;
     const adaptiveCalibrationEnabled = storeContest?.settings?.adaptiveCalibrationEnabled !== false;
 
@@ -121,6 +114,7 @@ function NextGoalCard({
                     simulados: effectiveAllSimulados,
                     simuladoRows: effectiveSimuladoRows,
                     studyLogs,
+                    studySessions, historicalCutoffs, penaltyPerWrong,
                     coachPlan: effectiveCoachPlan,
                     coachPlanner: effectiveCoachPlanner,
                     agenda: effectiveAgenda,
@@ -191,6 +185,7 @@ function NextGoalCard({
         effectiveCoachPlan,
         effectiveCoachPlanner,
         effectiveAgenda,
+        studySessions, historicalCutoffs, penaltyPerWrong,
         effectiveSimuladoRows,
         effectiveAllSimulados,
         adaptiveCalibrationEnabled,

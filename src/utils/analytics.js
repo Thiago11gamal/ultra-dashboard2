@@ -1025,8 +1025,7 @@ export const getCompleteReport = (data) => {
  * VerifiedStats, Retention, Coach, buildAchievementStats, etc).
  * Standardized mastery threshold: >= 3 reviews AND interval >= 6.
  */
-export function getFlashcardDueTodayCount(decks = []) {
-    const todayKey = getFlashcardTodayKey();
+export function getFlashcardDueTodayCount(decks = [], todayKey = getFlashcardTodayKey()) {
     let due = 0;
     const decksArray = toArray(decks);
     decksArray.forEach(deck => {

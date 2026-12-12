@@ -40,7 +40,9 @@ import { ensureCoachTaskId } from '../utils/coachTaskId';
 import { getCalibrationKey, getCalibrationHistoryFor } from '../utils/coachSafe';
 import { isSystemAlertTask } from '../utils/coachText';
 import { resolveUserTargetScorePoints } from '../utils/scoreHelper';
-import { computeCategorySimCounts, reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { useStudyDay, useExamHistory } from '../hooks/useExamHistory';
+import { reconcileStudyRecords } from '../utils/studyRecords';
+import { computeCategorySimCounts, isScoredAttempt } from '../utils/simuladoReconciler';
 import { getCoachFeature } from '../utils/coachFeatures';
 import { setCoachFeatureContestScope, readFlags, subscribeFlags } from '../utils/coachFeatureStore';
 import { loadPersistedCoachFlags } from '../engine/optimization/flagOptimizer';
@@ -190,6 +192,7 @@ export default function Coach() {
             maxScore: contest.maxScore,
             minScore: contest.minScore,
             studyLogs: contest.studyLogs,
+            studySessions: contest.studySessions,
             settings: contest.settings,
             coachPlan: contest.coachPlan,
             coachPlanner: contest.coachPlanner,
@@ -214,39 +217,22 @@ export default function Coach() {
         showToastRef.current = showToast;
     }, [showToast]);
 
-    const rawHistory = data?.simuladoRows || EMPTY_ARRAY;
-    const history = useMemo(() => (Array.isArray(rawHistory) ? rawHistory : Object.values(rawHistory || {})).filter(Boolean), [rawHistory]);
-
-    const rawSimulados = data?.simulados || EMPTY_ARRAY;
-    const simulados = useMemo(() => (Array.isArray(rawSimulados) ? rawSimulados : Object.values(rawSimulados || {})).filter(Boolean), [rawSimulados]);
-
-    const rawCategories = data?.categories || EMPTY_ARRAY;
-    const currentMaxScoreForReconcile = data?.maxScore ?? data?.settings?.maxScore ?? 100;
-    const currentMinScoreForReconcile = data?.minScore ?? data?.settings?.minScore ?? 0;
-    const contestPenaltyForReconcile = Number(data?.penaltyPerWrong) || 0;
-    const categories = useMemo(() => {
-        const baseCats = (Array.isArray(rawCategories) ? rawCategories : Object.values(rawCategories || {})).filter(Boolean).map(c => ({
-            ...c,
-            tasks: (Array.isArray(c.tasks) ? c.tasks : Object.values(c.tasks || {})).filter(Boolean)
-        }));
-        if (!baseCats.length || !history.some(isRealSimuladoRow)) return baseCats;
-        return reconcileContestCategoriesHistory(
-            baseCats,
-            history,
-            currentMaxScoreForReconcile,
-            currentMinScoreForReconcile,
-            { penaltyPerWrong: contestPenaltyForReconcile }
-        );
-    }, [rawCategories, history, currentMaxScoreForReconcile, currentMinScoreForReconcile, contestPenaltyForReconcile]);
+    const dayTick = useStudyDay();
+    const examHistory = useExamHistory(
+        data.categories, data.simuladoRows, data.maxScore ?? data.settings?.maxScore,
+        data.minScore ?? data.settings?.minScore, data.penaltyPerWrong, dayTick
+    );
+    const { categories, simuladoRows: history, maxScore: currentMaxScore, minScore: currentMinScore } = examHistory;
+    const simulados = useMemo(() => Object.values(data.simulados || {}).filter(entry =>
+        isScoredAttempt(entry, currentMaxScore, currentMinScore, dayTick)
+    ), [data.simulados, currentMaxScore, currentMinScore, dayTick]);
 
     const rawFlashcardDecks = data?.flashcardDecks || EMPTY_ARRAY;
     const flashcardDecks = useMemo(() => (Array.isArray(rawFlashcardDecks) ? rawFlashcardDecks : Object.values(rawFlashcardDecks || {})).filter(Boolean), [rawFlashcardDecks]);
 
-    const rawStudyLogs = data?.studyLogs || EMPTY_ARRAY;
-    const studyLogs = useMemo(() => (Array.isArray(rawStudyLogs) ? rawStudyLogs : Object.values(rawStudyLogs || {})).filter(Boolean), [rawStudyLogs]);
-    const flashcardDue = useMemo(() => {
-        return getFlashcardDueTodayCount(flashcardDecks);
-    }, [flashcardDecks]);
+    const studyLogs = useMemo(() => reconcileStudyRecords(data.studyLogs, data.studySessions, dayTick),
+        [data.studyLogs, data.studySessions, dayTick]);
+    const flashcardDue = useMemo(() => getFlashcardDueTodayCount(flashcardDecks, dayTick), [flashcardDecks, dayTick]);
     const userProfile = data?.user;
 
     const updateCoachScore = useAppStore(state => state.updateCoachScore);
@@ -472,13 +458,11 @@ export default function Coach() {
     }, [setData]);
 
     // BUG-11 FIX: Pass explicit defaults for timeIndex and timelineDates
-    const currentMaxScore = data?.maxScore ?? data?.settings?.maxScore ?? 100;
-    const currentMinScore = data?.minScore ?? data?.settings?.minScore ?? 0;
 
     // BUG-26 FIX: Deduplicating history entries safely with correct scale
     const combinedHistory = useMemo(
-        () => getCombinedHistory(history, simulados, currentMaxScore, currentMinScore),
-        [history, simulados, currentMaxScore, currentMinScore]
+        () => getCombinedHistory(history, simulados, currentMaxScore, currentMinScore, data.penaltyPerWrong),
+        [history, simulados, currentMaxScore, currentMinScore, data.penaltyPerWrong]
     );
 
     // Converte targetScore ou targetProbability em pontos na escala da prova (com fallback para média de cortes históricos)
@@ -491,24 +475,10 @@ export default function Coach() {
     const examBoard = data?.examBoard;
     const penaltyPerWrong = data?.penaltyPerWrong;
 
-    const targetScorePoints = useMemo(() => {
-        const safeMax = Math.max(1, Number(currentMaxScore) || 100);
-        const safeMin = Number.isFinite(Number(currentMinScore)) ? Math.min(Number(currentMinScore), safeMax - 1) : 0;
-        const hasExplicitUserTarget =
-            (userProfile?.targetScore != null && String(userProfile.targetScore).trim() !== '' && Number.isFinite(Number(userProfile.targetScore))) ||
-            (userProfile?.targetProbability != null && String(userProfile.targetProbability).trim() !== '' && Number.isFinite(Number(userProfile.targetProbability)));
-        if (!hasExplicitUserTarget && Array.isArray(historicalCutoffs)) {
-            const validHist = historicalCutoffs
-                .filter(v => v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '')
-                .map(Number)
-                .filter(n => Number.isFinite(n) && n >= safeMin && n <= safeMax);
-            if (validHist.length > 0) {
-                const meanCut = validHist.reduce((a, b) => a + b, 0) / validHist.length;
-                return Math.max(safeMin, Math.min(safeMax, meanCut));
-            }
-        }
-        return resolveUserTargetScorePoints(userProfile, safeMin, safeMax, 0.8);
-    }, [userProfile, currentMinScore, currentMaxScore, historicalCutoffs]);
+    const targetScorePoints = useMemo(() =>
+        resolveUserTargetScorePoints(userProfile, currentMinScore, currentMaxScore, 0.8, historicalCutoffs),
+        [userProfile, currentMinScore, currentMaxScore, historicalCutoffs]
+    );
 
     const mcStats = useMonteCarloStats({
         categories: categories,
@@ -518,7 +488,7 @@ export default function Coach() {
         timelineDates: EMPTY_ARRAY,
         minScore: currentMinScore,
         maxScore: currentMaxScore,
-        simuladoRows: data?.simuladoRows || EMPTY_ARRAY
+        simuladoRows: history
     });
 
     const isMcStatsReady = mcStats?.simulationData?.status === 'ready';
@@ -624,7 +594,7 @@ export default function Coach() {
                     .map(h => Number(h.calibrationPenalty));
                 const avgBrier7d = brierVals.length > 0 ? brierVals.reduce((acc, v) => acc + v, 0) / brierVals.length : null;
                 const avgPen7d = penVals.length > 0 ? penVals.reduce((acc, v) => acc + v, 0) / penVals.length : 0;
-                const latest = history[history.length - 1];
+                const latest = history.reduce((last, entry) => getTs(entry) >= getTs(last) ? entry : last, null);
                 if (Boolean(latest?.degraded) || (avgBrier7d !== null && avgBrier7d >= CRITICAL_BRIER_THRESHOLD) || avgPen7d >= HIGH_PENALTY_THRESHOLD) {
                     count++;
                 }
@@ -759,8 +729,8 @@ export default function Coach() {
                     // Pass global MC stats for richer integration (see analysis of Coach + MC)
                     // FIX-#185: Read from ref (stable) instead of the reactive mcStatsContext
                     globalMcStats: mcStatsContextRef.current,
-                    simuladoRows: data?.simuladoRows,
-                    allSimulados: data?.simulados,
+                    simuladoRows: history,
+                    allSimulados: simulados,
                     mcWeights,
                     mcEqualWeights,
                     historicalCutoffs,
@@ -1104,8 +1074,8 @@ export default function Coach() {
         isHydrated,
         activeId,
         data?.categories,
-        data?.simuladoRows,
-        data?.simulados,
+        history,
+        simulados,
         categories,
         combinedHistory,
         studyLogs,
@@ -1289,6 +1259,9 @@ export default function Coach() {
                                                 </div>
                                             )}
                                             <AICoachView
+                                                examHistory={examHistory}
+                                                simulados={simulados}
+                                                studyLogs={studyLogs}
                                                 suggestedFocus={suggestedFocus}
                                                 onClearHistory={handleClearHistory}
                                                 onRegeneratePlan={handleRegeneratePlan}
@@ -1316,7 +1289,7 @@ export default function Coach() {
                                             calibrationHistoryByCategory={data?.calibrationHistoryByCategory}
                                         />
                                     ) : (
-                                        <RaioXDashboard data={data} />
+                                        <RaioXDashboard data={{ ...data, categories, simuladoRows: history, simulados, maxScore: currentMaxScore, minScore: currentMinScore }} />
                                     )}
                                 </div>
                             </Motion.div>

@@ -370,6 +370,8 @@ function PomodoroTimer({
         const nextId = match ? match.id : 'custom';
 
         const prevWork = prevWorkSettingRef.current;
+        // O mostrador pode adotar a nova duração antes do registro dos minutos anteriores.
+        const previousTimeLeft = timeRef.current;
         const workChanged = prevWork !== w;
         const breakChanged = prevBreakSettingRef.current !== b;
         const longBreakChanged = prevLongBreakSettingRef.current !== lb;
@@ -396,7 +398,7 @@ function PomodoroTimer({
                     activeSubjectRef.current
                 ) {
                     const prevWorkSec = ((Number(prevWork) || 25) * 60) + (addedSecondsInPhaseRef.current || 0);
-                    const currentLeft = Number(timeRef.current ?? stateRefs.current?.timeLeft);
+                    const currentLeft = Number(previousTimeLeft);
                     const safePrev = Number.isFinite(currentLeft) && currentLeft >= 0 ? currentLeft : prevWorkSec;
                     const elapsedSec = Math.max(0, prevWorkSec - safePrev);
                     const unflushedSec = Math.max(0, elapsedSec - (flushedSecondsInPhaseRef.current || 0));
@@ -1482,38 +1484,26 @@ function PomodoroTimer({
             isLastWorkSession &&
             (source === 'natural' || source === 'skip');
 
-        let sessionMinutes = 0;
+        let minutesToLog = 0;
         let totalPhaseMinutes = 0;
         if (completedMode === 'work') {
             const totalWorkSeconds = Math.max(60, (safeSettings.pomodoroWork * 60) + (addedSecondsInPhaseRef.current || 0));
-            totalPhaseMinutes = Number((totalWorkSeconds / 60).toFixed(2));
-            if (!isManual) {
-                const unflushedSec = Math.max(0, totalWorkSeconds - (flushedSecondsInPhaseRef.current || 0));
-                sessionMinutes = Number((unflushedSec / 60).toFixed(2));
-            } else if (source === 'skip') {
-                const totalElapsedSec = Math.max(0, totalWorkSeconds - liveRemainingBeforeClear);
-                const unflushedSec = Math.max(0, totalElapsedSec - (flushedSecondsInPhaseRef.current || 0));
-                const rawSkipMins = Number((unflushedSec / 60).toFixed(2));
-                sessionMinutes = rawSkipMins >= 0.25 ? rawSkipMins : 0;
-            }
-            flushedSecondsInPhaseRef.current = 0;
-            addedSecondsInPhaseRef.current = 0;
-            setAddedSeconds(0);
-        } else {
-            flushedSecondsInPhaseRef.current = 0;
-            addedSecondsInPhaseRef.current = 0;
-            setAddedSeconds(0);
+            const elapsedSeconds = isManual ? Math.max(0, totalWorkSeconds - liveRemainingBeforeClear) : totalWorkSeconds;
+            const loggedSeconds = Math.min(elapsedSeconds, Math.max(0, flushedSecondsInPhaseRef.current || 0));
+            const remainingMinutes = Number(((elapsedSeconds - loggedSeconds) / 60).toFixed(2));
+            minutesToLog = isManual && remainingMinutes < 0.25 ? 0 : remainingMinutes;
+            totalPhaseMinutes = Number((loggedSeconds / 60 + minutesToLog).toFixed(2));
         }
+        flushedSecondsInPhaseRef.current = 0;
+        addedSecondsInPhaseRef.current = 0;
+        setAddedSeconds(0);
 
         const targetSubject = activeSubjectRef.current;
 
-        if (targetSubject && completedMode === 'work' && sessionMinutes > 0) {
-            if (!Number.isFinite(sessionMinutes) || sessionMinutes <= 0) {
-                sessionMinutes = 0;
-            }
+        if (targetSubject && Number.isFinite(minutesToLog) && minutesToLog > 0) {
             safeOnUpdateStudyTime(
                 targetSubject.categoryId,
-                sessionMinutes,
+                minutesToLog,
                 targetSubject.taskId,
                 targetSubject.task || targetSubject.title || targetSubject.name || ''
             );
@@ -1521,7 +1511,7 @@ function PomodoroTimer({
         }
 
         const actualSeriesMinutes = Number(
-            ((stateRefs.current.accumulatedMinutes || 0) + (isManual ? sessionMinutes : totalPhaseMinutes)).toFixed(1)
+            ((stateRefs.current.accumulatedMinutes || 0) + totalPhaseMinutes).toFixed(2)
         );
 
         const finalizeTransition = ({ fromUnmount = false } = {}) => {
@@ -1529,16 +1519,7 @@ function PomodoroTimer({
                 return;
             }
 
-            const manualMinutes =
-                completedMode === 'work' && isManual
-                    ? Number(sessionMinutes.toFixed(2))
-                    : 0;
-            const naturalMinutes =
-                completedMode === 'work' && !isManual && totalPhaseMinutes > 0
-                    ? totalPhaseMinutes
-                    : null;
-
-            completePomodoroPhase(isManual, manualMinutes, naturalMinutes);
+            completePomodoroPhase(isManual, isManual ? totalPhaseMinutes : 0, isManual ? null : totalPhaseMinutes);
 
             if (typeof onSessionComplete === 'function') {
                 onSessionComplete();
@@ -1640,9 +1621,10 @@ function PomodoroTimer({
                 const workMins = Number(liveSettings?.pomodoroWork) || 25;
                 const rawSeriesMin = Number(newState.lastCompletedSeriesMinutes);
                 const validRawSeriesMin = Number.isFinite(rawSeriesMin) && rawSeriesMin > 0 ? rawSeriesMin : 0;
-                const seriesTotalMinutes = isManual
-                    ? Math.max(0, Math.round(validRawSeriesMin || actualSeriesMinutes))
-                    : Math.max(1, Math.round(validRawSeriesMin || actualSeriesMinutes || (currentTarget * workMins)));
+                const seriesTotalMinutes = Math.max(
+                    0,
+                    validRawSeriesMin || actualSeriesMinutes || (isManual ? 0 : currentTarget * workMins)
+                );
                 safeOnFullCycleComplete(
                     seriesTotalMinutes,
                     source === 'natural'

@@ -281,6 +281,12 @@ describe('Coach AI & Control Center — 22-Bug Audit Regression Suite', () => {
           { id: 'q3', correct: false, wasAnswered: false, confidence: 'certeza' }, // blank -> ignored
         ],
       },
+      { id: 'later', date: '2099-12-31', questionTelemetry: [
+        { id: 'future-q', wasCorrect: false, wasAnswered: true, confidence: 'certeza' },
+      ] },
+      { id: 'later-note', source: 'manual-error-notebook', date: '2099-12-31', questionTelemetry: [
+        { id: 'future-note-q', wasCorrect: false, wasAnswered: true, confidence: 'certeza' },
+      ] },
     ];
     const { container } = render(<AdaptiveTacticalAlerts categories={[]} studyLogs={[]} simuladoRows={simRows} />);
     expect(container.textContent).toContain('2 erros com "Certeza"');

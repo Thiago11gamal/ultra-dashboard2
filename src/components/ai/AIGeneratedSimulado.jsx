@@ -1285,18 +1285,17 @@ export default function AIGeneratedSimulado({ drillRequest = null, onDrillConsum
     if (!timerActive || step !== 'playing') return;
 
     let lastTick = Date.now();
+    let remainingSecs = latestTimeLeftRef.current;
 
     const interval = setInterval(() => {
       const now = Date.now();
-      const elapsedSecs = Math.floor((now - lastTick) / 1000);
+      const elapsedSecs = Math.min(remainingSecs, Math.floor((now - lastTick) / 1000));
 
       if (elapsedSecs > 0) {
         lastTick += elapsedSecs * 1000;
+        remainingSecs -= elapsedSecs;
         activeElapsedSecsRef.current += elapsedSecs;
-        setTimeLeft((prev) => {
-          const next = prev - elapsedSecs;
-          return next <= 0 ? 0 : next;
-        });
+        setTimeLeft(remainingSecs);
 
         const qId = activeQIdRef.current;
         if (qId) {

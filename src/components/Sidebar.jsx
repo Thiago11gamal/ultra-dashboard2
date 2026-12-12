@@ -610,6 +610,7 @@ const Sidebar = React.memo(function Sidebar({
                                         <div key={item.path} className="sidebar-item-wrapper">
                                             <Link
                                                 to={item.path}
+                                                aria-label={collapsed ? item.label : undefined}
                                                 className={`sidebar-item focus-visible:outline-none ${isMeuPainel ? 'meu-painel-item' : ''} ${isCronometro ? 'cronometro-item' : ''} ${isCoach ? 'coach-ia-item' : ''} ${item.isAi ? 'ai-menu-item' : ''} ${isActive ? 'active' : ''} ${item.path === '/pomodoro' ? 'tour-step-3' : ''}`}
                                                 aria-current={isActive ? "page" : undefined}
                                                 style={{
@@ -690,6 +691,7 @@ const Sidebar = React.memo(function Sidebar({
                                 type="button"
                                 onClick={handleToggleSettingsFlyout}
                                 className="sidebar-item group bg-white/[0.02] hover:bg-white/[0.04] border border-white/5"
+                                aria-label={collapsed ? 'Configurações' : undefined}
                                 aria-expanded={collapsed ? flyoutMenu === 'settings' : settingsExpanded}
                                 aria-controls="sidebar-settings-panel"
                                 aria-haspopup="true"

@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
+import { addDays, addWeeks, differenceInCalendarWeeks, format, parseISO, startOfWeek } from 'date-fns';
 import {
     Clock, Calendar, TrendingUp, TrendingDown, BarChart3, Zap, BrainCircuit,
     AlertCircle, Trophy, Siren, Trash2, Search, Filter, ChevronDown, ChevronUp,
     ArrowUpDown, CheckCircle2, Columns, LayoutList, CalendarDays, BookOpen, Layers,
-    Eye, Sparkles, X
+    Eye, Sparkles, X, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { useToast } from '../hooks/useToast';
-import { normalizeDate, getDateKey, formatDuration as globalFormatDuration } from '../utils/dateHelper';
+import { normalizeDate, getDateKey, getAppTimezone, formatDisplayDate, formatDuration as globalFormatDuration } from '../utils/dateHelper';
+import { getRecordedTimestamp } from '../utils/studyRecords';
 import ConfirmModal from './ConfirmModal';
 import { combinedPenaltyPerWrong, getSimuladoRowCorrect, getSimuladoRowTotal, isAISimuladoRow, isRealSimuladoRow } from '../utils/simuladoReconciler';
 import { computeEffectiveScoreRatio } from '../utils/scoreHelper';
@@ -15,6 +17,8 @@ import { useAppStore } from '../store/useAppStore';
 const formatDuration = (minutes) => {
     return globalFormatDuration((minutes || 0) / 60);
 };
+
+const WEEKS_PER_PAGE = 8;
 
 // Get day name in Portuguese - Full names to avoid browser translation bugs (Sex -> Gender)
 const getDayName = (date) => {
@@ -68,7 +72,7 @@ const StudyHistory = React.memo(function StudyHistory({
         [rawSimuladoRows]
     );
     const showToast = useToast();
-    const [selectedWeekOffset, setSelectedWeekOffset] = React.useState(0);
+    const [requestedWeekOffset, setSelectedWeekOffset] = React.useState(0);
     const [currentTime, setCurrentTime] = React.useState(() => Date.now()); // Fix B-13 Purity
 
     React.useEffect(() => {
@@ -94,107 +98,66 @@ const StudyHistory = React.memo(function StudyHistory({
     const [sortOrder, setSortOrder] = useState('critical-first'); // 'critical-first' | 'best-first' | 'name-asc'
     const [collapsedSubjects, setCollapsedSubjects] = useState({});
 
-    // P09 PERF FIX: Cache today's dateString to avoid new Date() in render path
-    const todayKeyStr = useMemo(() => getDateKey(normalizeDate(new Date(currentTime))), [currentTime]);
+    const todayKeyStr = useMemo(() => getDateKey(currentTime), [currentTime]);
+    const sessionCalendar = useMemo(() => {
+        const days = new Map();
+        let earliestDay = null;
+        let totalMinutes = 0;
+        for (const session of studySessions) {
+            const minutes = Number(session.duration) || 0;
+            totalMinutes += minutes;
+            const timestamp = getRecordedTimestamp(session);
+            const dayKey = getDateKey(timestamp || session.date || session.startTime || session.timestamp || session.createdAt);
+            if (!dayKey) continue;
 
-    // Calculate total weeks available (Sunday to Sunday boundaries)
-    const availableWeeks = useMemo(() => {
-        if (studySessions.length === 0) return 0;
+            if (!earliestDay || dayKey < earliestDay) earliestDay = dayKey;
+            if (!days.has(dayKey)) days.set(dayKey, { minutes: 0, sessions: [] });
+            const day = days.get(dayKey);
+            day.minutes += minutes;
+            day.sessions.push({ session, timestamp, dayKey });
+        }
+        return { days, earliestDay, totalMinutes };
+    }, [studySessions]);
 
-        // Find the earliest session
-        const earliestTimeArr = studySessions.map(s => {
-            if (!s) return currentTime;
-            const d = normalizeDate(s.startTime);
-            const t = d ? d.getTime() : currentTime;
-            return isNaN(t) ? currentTime : t;
-        });
+    const availableWeeks = sessionCalendar.earliestDay
+        ? Math.max(1, 1 + differenceInCalendarWeeks(parseISO(todayKeyStr), parseISO(sessionCalendar.earliestDay), { weekStartsOn: 0 }))
+        : 0;
+    const selectedWeekOffset = Math.max(requestedWeekOffset, Math.min(0, 1 - availableWeeks));
+    const firstWeekIndex = Math.floor(-selectedWeekOffset / WEEKS_PER_PAGE) * WEEKS_PER_PAGE;
 
-        // FIX: Removido useMemo aninhado que causava erro #300. 
-        // Hooks devem ser chamados apenas no nível superior.
-        const earliestTime = earliestTimeArr.reduce((min, cur) => Math.min(min, cur), currentTime);
-
-        const firstSession = new Date(earliestTime);
-
-        // Get start of week (Sunday) for both earliest session and now
-        const firstSunday = new Date(firstSession);
-        firstSunday.setDate(firstSession.getDate() - firstSession.getDay());
-        firstSunday.setHours(0, 0, 0, 0);
-
-        const todaySunday = new Date(currentTime);
-        todaySunday.setDate(todaySunday.getDate() - todaySunday.getDay());
-        todaySunday.setHours(0, 0, 0, 0);
-
-        // Count weeks between Sundays
-        const diffTime = Math.abs(todaySunday - firstSunday);
-        const diffWeeks = Math.round(diffTime / (1000 * 60 * 60 * 24 * 7)) + 1;
-
-        return Math.max(diffWeeks, 1);
-    }, [studySessions, currentTime]); // BUG-23 FIX: currentTime adicionado
-
-    // Calculate stats
     const stats = useMemo(() => {
-        const formatYmd = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-        const todayKey = todayKeyStr || formatYmd(new Date(currentTime));
-        const [ty, tm, td] = todayKey.split('-').map(Number);
-        const now = (ty && tm && td) ? new Date(ty, tm - 1, td, 12, 0, 0, 0) : new Date(currentTime);
-        // Adjust now based on selected week offset (selectedWeekOffset is 0 for current week, -1 for last week, etc.)
-        const referenceDate = new Date(now);
-        referenceDate.setDate(now.getDate() + (selectedWeekOffset * 7));
-
-        const startOfWeek = new Date(referenceDate);
-        startOfWeek.setDate(referenceDate.getDate() - referenceDate.getDay()); // Sunday
-        startOfWeek.setHours(0, 0, 0, 0);
-
-        // Reference week sessions
-        const refWeekEnd = new Date(startOfWeek);
-        refWeekEnd.setDate(startOfWeek.getDate() + 7);
-
-        const sessionsByDateKey = {};
-        studySessions.forEach(s => {
-            const rawStart = s?.startTime || s?.date || s?.createdAt;
-            const d = normalizeDate(rawStart);
-            if (!d) return;
-            const dKey = getDateKey(rawStart) || getDateKey(d) || formatYmd(d);
-            if (!sessionsByDateKey[dKey]) {
-                sessionsByDateKey[dKey] = { minutes: 0, sessions: [] };
-            }
-            sessionsByDateKey[dKey].minutes += (Number(s.duration) || 0);
-            sessionsByDateKey[dKey].sessions.push(s);
-        });
-
-        // Today's sessions (always actual today in APP_TIMEZONE)
-        const todaySessions = sessionsByDateKey[todayKey]?.sessions || [];
-        const todayMinutes = sessionsByDateKey[todayKey]?.minutes || 0;
+        const weekStart = addWeeks(startOfWeek(parseISO(todayKeyStr), { weekStartsOn: 0 }), selectedWeekOffset);
+        const today = sessionCalendar.days.get(todayKeyStr);
 
         // Selected week's data (group by day)
         const weekData = [];
         const weekSessions = [];
         for (let i = 0; i < 7; i++) {
-            const date = new Date(startOfWeek);
-            date.setDate(startOfWeek.getDate() + i);
-            const dateKey = formatYmd(date);
-
-            const daySessions = sessionsByDateKey[dateKey]?.sessions || [];
-            weekSessions.push(...daySessions);
-
+            const date = addDays(weekStart, i);
+            const dateKey = format(date, 'yyyy-MM-dd');
+            const day = sessionCalendar.days.get(dateKey);
+            if (day) weekSessions.push(...day.sessions);
             weekData.push({
                 day: getDayName(date),
                 date: date.getDate(),
-                minutes: sessionsByDateKey[dateKey]?.minutes || 0,
-                isToday: dateKey === todayKey
+                minutes: day?.minutes || 0,
+                isToday: dateKey === todayKeyStr
             });
         }
 
-        // Total all time
-        const totalMinutes = studySessions.reduce((acc, s) => acc + (Number(s.duration) || 0), 0);
-        const totalSessions = studySessions.length;
-
-        // Max for chart scaling
-        // BUG-110: Garantir que minutes seja numérico antes de Math.max
+        weekSessions.sort((a, b) => b.dayKey.localeCompare(a.dayKey)
+            || (b.timestamp?.getTime() ?? Number.MIN_SAFE_INTEGER) - (a.timestamp?.getTime() ?? Number.MIN_SAFE_INTEGER));
         const maxDayMinutes = Math.max(...weekData.map(d => Number(d.minutes) || 0), 30);
-
-        return { todaySessions, weekSessions, todayMinutes, weekData, totalMinutes, totalSessions, maxDayMinutes, weekStart: startOfWeek, weekEnd: refWeekEnd };
-    }, [studySessions, selectedWeekOffset, currentTime, todayKeyStr]);
+        return {
+            todaySessions: today?.sessions || [],
+            todayMinutes: today?.minutes || 0,
+            weekSessions,
+            weekData,
+            maxDayMinutes,
+            weekStart,
+            weekEnd: addDays(weekStart, 6)
+        };
+    }, [sessionCalendar, selectedWeekOffset, todayKeyStr]);
 
     // Get category name by ID
     const getCategoryName = (categoryId) => {
@@ -262,7 +225,7 @@ const StudyHistory = React.memo(function StudyHistory({
                         <div className="flex-1 glass p-4 border-l-4 border-blue-500">
                             <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider mb-2">
                                 <Calendar size={14} />
-                                Esta Semana
+                                {selectedWeekOffset === 0 ? 'Esta Semana' : 'Semana selecionada'}
                             </div>
                             <div className="text-2xl font-black text-white">{formatDuration(stats.weekData.reduce((acc, d) => acc + d.minutes, 0))}</div>
                             <div className="text-xs text-slate-500 mt-1">
@@ -275,9 +238,9 @@ const StudyHistory = React.memo(function StudyHistory({
                                 <TrendingUp size={14} />
                                 Total Geral
                             </div>
-                            <div className="text-2xl font-black text-white">{formatDuration(stats.totalMinutes)}</div>
+                            <div className="text-2xl font-black text-white">{formatDuration(sessionCalendar.totalMinutes)}</div>
                             <div className="text-xs text-slate-500 mt-1">
-                                {stats.totalSessions} sessões totais
+                                {studySessions.length} sessões totais
                             </div>
                         </div>
                     </div>
@@ -300,13 +263,25 @@ const StudyHistory = React.memo(function StudyHistory({
                             {/* Week Selector - Wrapped for Mobile */}
                             <div className="w-full sm:w-auto min-w-0">
                                 <div className="flex items-center gap-1.5 overflow-x-auto pb-2 custom-scrollbar scroll-smooth w-full">
-                                    {Array.from({ length: Math.min(availableWeeks, 8) }).map((_, i) => {
+                                    {firstWeekIndex + WEEKS_PER_PAGE < availableWeeks && (
+                                        <button
+                                            aria-label="Semanas anteriores"
+                                            title="Semanas anteriores"
+                                            className="shrink-0 rounded-xl p-2 text-slate-300 hover:bg-white/10"
+                                            onClick={() => setSelectedWeekOffset(-(firstWeekIndex + WEEKS_PER_PAGE))}
+                                        >
+                                            <ChevronLeft size={16} />
+                                        </button>
+                                    )}
+                                    {Array.from({ length: Math.min(availableWeeks - firstWeekIndex, WEEKS_PER_PAGE) }).map((_, index) => {
+                                        const i = firstWeekIndex + index;
                                         const offset = -i;
                                         const isSelected = selectedWeekOffset === offset;
                                         return (
                                             <button
                                                 key={i}
                                                 onClick={() => setSelectedWeekOffset(offset)}
+                                                aria-pressed={isSelected}
                                                 className={`
                                                     relative px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest
                                                     transition-all duration-300 ease-out flex items-center gap-2 shrink-0
@@ -322,6 +297,16 @@ const StudyHistory = React.memo(function StudyHistory({
                                             </button>
                                         );
                                     }).reverse()}
+                                    {firstWeekIndex > 0 && (
+                                        <button
+                                            aria-label="Semanas mais recentes"
+                                            title="Semanas mais recentes"
+                                            className="shrink-0 rounded-xl p-2 text-slate-300 hover:bg-white/10"
+                                            onClick={() => setSelectedWeekOffset(-(firstWeekIndex - WEEKS_PER_PAGE))}
+                                        >
+                                            <ChevronRight size={16} />
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -331,7 +316,7 @@ const StudyHistory = React.memo(function StudyHistory({
                                 <span className="text-[11px] font-semibold text-slate-400 tracking-wide tabular-nums">
                                     {stats.weekStart.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
                                     <span className="mx-1.5 text-slate-600">—</span>
-                                    {new Date(stats.weekEnd.getTime() - 1).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
+                                    {stats.weekEnd.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
                                 </span>
                             </div>
                         )}
@@ -384,7 +369,7 @@ const StudyHistory = React.memo(function StudyHistory({
 
                         {stats.weekSessions.length > 0 ? (
                             <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar">
-                                {[...stats.weekSessions].sort((a, b) => new Date(normalizeDate(b.startTime) || 0).getTime() - new Date(normalizeDate(a.startTime) || 0).getTime()).map((session, idx) => (
+                                {stats.weekSessions.map(({ session, dayKey, timestamp }, idx) => (
                                     <div key={session.id || idx} className="flex items-center justify-between p-2.5 rounded-lg bg-white/5 border border-white/5 hover:bg-white/10 transition-colors group">
                                         <div className="flex items-center gap-2.5">
                                             <span className="text-lg">{getCategoryIcon(session.categoryId)}</span>
@@ -398,7 +383,10 @@ const StudyHistory = React.memo(function StudyHistory({
                                                     </div>
                                                 )}
                                                 <div className="text-[10px] text-slate-500 mt-0.5">
-                                                    {(normalizeDate(session.startTime) || new Date()).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                                    <time dateTime={timestamp?.toISOString() || dayKey}>
+                                                        {formatDisplayDate(dayKey)}
+                                                        {timestamp && ` · ${timestamp.toLocaleTimeString('pt-BR', { timeZone: getAppTimezone(), hour: '2-digit', minute: '2-digit' })}`}
+                                                    </time>
                                                 </div>
                                             </div>
                                         </div>

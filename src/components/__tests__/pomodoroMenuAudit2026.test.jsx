@@ -240,6 +240,45 @@ describe('Cronômetro / Pomodoro Menu — 2026 Audit Bugfixes & Improvements', (
         expect(sendNotifMock).not.toHaveBeenCalled();
     });
 
+    it('reducing an unused focus block externally updates the timer without logging study', () => {
+        vi.useFakeTimers();
+        const props = { activeSubject: seedStoreForPomodoro(), onUpdateStudyTime: vi.fn() };
+        const { rerender } = render(<PomodoroTimer {...props} settings={{ pomodoroWork: 25 }} />);
+        act(() => { vi.advanceTimersByTime(10); });
+
+        rerender(<PomodoroTimer {...props} settings={{ pomodoroWork: 15 }} />);
+        act(() => { vi.advanceTimersByTime(10); });
+
+        expect(screen.getByRole('timer').textContent).toBe('15:00');
+        expect(props.onUpdateStudyTime).not.toHaveBeenCalled();
+    });
+
+    it('skipping a restored focus block includes previously logged minutes once in the series', () => {
+        vi.useFakeTimers();
+        const props = {
+            settings: { pomodoroWork: 25 },
+            activeSubject: seedStoreForPomodoro(),
+            onUpdateStudyTime: vi.fn(),
+            onFullCycleComplete: vi.fn(),
+        };
+        const { unmount } = render(<PomodoroTimer {...props} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Iniciar (Espaço)' }));
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        unmount();
+        expect(props.onUpdateStudyTime.mock.calls.map(([, minutes]) => minutes)).toEqual([5]);
+
+        render(<PomodoroTimer {...props} />);
+        expect(screen.getByRole('timer').textContent).toBe('20:00');
+        fireEvent.click(screen.getByRole('button', { name: 'Iniciar (Espaço)' }));
+        vi.setSystemTime(Date.now() + 2.5 * 60_000);
+        fireEvent.click(screen.getByRole('button', { name: /Pular fase/i }));
+        act(() => { vi.advanceTimersByTime(100); });
+
+        expect(props.onUpdateStudyTime.mock.calls.map(([, minutes]) => minutes)).toEqual([5, 2.5]);
+        expect(props.onFullCycleComplete).toHaveBeenCalledWith(7.5, false);
+        expect(useAppStore.getState().appState.pomodoro.lastCompletedSeriesMinutes).toBe(7.5);
+    });
+
     it('4. external pomodoroWork change (ACWR) while paused mid-work flushes studied minutes before resetting', () => {
         vi.useFakeTimers();
         const t0 = new Date('2026-05-01T12:00:00Z').getTime();

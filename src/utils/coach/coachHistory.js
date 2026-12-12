@@ -1,16 +1,15 @@
 import { getSortedHistory } from '../../engine/stats.js';
 import { computeForgettingRisk } from '../../engine/diagnostics.js';
 import { rankDecisionCandidates } from '../../engine/probabilistic/decisionEngine.js';
-import { kahanSum } from '../../engine/math/kahan.js';
 import { getSafeScore } from '../scoreHelper.js';
-import { computeEffectiveScoreRatio } from '../measurement.js';
+import { summarizeExamRows, getSimuladoRowCorrect, getSimuladoRowTotal } from '../simuladoReconciler.js';
 import { normalizeDate, getDateKey } from '../dateHelper.js';
 import { computeACWR } from '../../engine/adaptive/workloadACWR.js';
 import { normalize, isSubjectMatch } from '../normalization.js';
 import { normalizePriority } from '../colorHelper.js';
 import { getCoachFeature } from '../coachFeatures.js';
 import { safeArray } from '../coachSafe.js';
-import { sanitizeMinutes, sanitizeNum, parseOptionalFinite, clamp, MS_PER_DAY } from './coachPureHelpers.js';
+import { sanitizeNum, parseOptionalFinite, clamp } from './coachPureHelpers.js';
 import { ensureCoachTaskId } from '../coachTaskId.js';
 
 export function analisarDesempenhoHistorico(historico) {
@@ -53,48 +52,21 @@ export function analisarDesempenhoHistorico(historico) {
 
 export const getCognitiveState = (studyLogs = [], options = {}) => {
     const safeOpts = options && typeof options === 'object' ? options : {};
-    const safeLogs = safeArray(studyLogs).filter(log => {
-        if (!log || typeof log !== 'object' || log.type === 'flashcard') return false;
-        const hasDate = log.date || log.createdAt || log.lastUpdated;
-        if (!hasDate) return false;
-        const parsed = normalizeDate(hasDate);
-        if (!parsed || Number.isNaN(parsed.getTime())) return false;
-        return sanitizeMinutes(log.minutes ?? log.minutos ?? log.duration) > 0;
-    });
-
-    let referenceDate = new Date();
-    if (safeOpts.now) {
-        const parsed = normalizeDate(safeOpts.now);
-        if (parsed && !Number.isNaN(parsed.getTime())) {
-            referenceDate = parsed;
-        }
-    }
-    const nowMs = referenceDate.getTime();
-    const todayKey = getDateKey(referenceDate);
-
-    const getLogDate = (l) => l?.date || l?.createdAt || l?.lastUpdated;
-
-    const minutesToday = safeLogs
-        .filter(l => getDateKey(getLogDate(l)) === todayKey)
-        .reduce((acc, l) => acc + sanitizeMinutes(l.minutes ?? l.minutos ?? l.duration), 0);
-
-    const last7DaysLogs = safeLogs.filter(l => {
-        const t = (normalizeDate(getLogDate(l)) || new Date(0)).getTime();
-        return t > 0 && (nowMs - t) >= -MS_PER_DAY && (nowMs - t) <= 7 * MS_PER_DAY;
-    });
-    const hours7d = last7DaysLogs.reduce((acc, l) => acc + sanitizeMinutes(l.minutes ?? l.minutos ?? l.duration), 0) / 60;
+    const referenceDate = normalizeDate(safeOpts.now ?? safeOpts.referenceDate) || new Date();
+    const acwrMetrics = computeACWR(studyLogs, { now: referenceDate });
+    const hours7d = acwrMetrics.acuteHours;
+    const minutesToday = acwrMetrics.hoursToday * 60;
 
     const dailyLoad = Math.min(1, (minutesToday / 60) / 6);
     const weeklyLoad = Math.min(1, hours7d / 40);
     const staticFatigue = clamp(Math.round((dailyLoad * 0.6 + weeklyLoad * 0.4) * 100), 0, 100);
 
     // Fadiga adaptativa ACWR (7d agudo vs 28d crônico): entra suavemente quando há histórico crônico
-    const acwrMetrics = computeACWR(safeLogs, { now: referenceDate });
     const fatigue = acwrMetrics.hasChronicle
         ? clamp(Math.round(staticFatigue * 0.3 + acwrMetrics.adaptiveFatigue * 0.7), 0, 100)
         : staticFatigue;
 
-    const streakDays = Math.min(7, new Set(last7DaysLogs.map(l => getDateKey(getLogDate(l))).filter(Boolean)).size);
+    const streakDays = acwrMetrics.series.slice(-7).filter(day => day.hoursToday > 0).length;
     const focus = clamp(Math.round((streakDays / 7) * 100), 0, 100);
 
     let recommendation = 'Ritmo saudável — mantenha o plano.';
@@ -209,7 +181,7 @@ export const getBestTask = (categories = [], excludeTaskId = null, options = {})
     return best;
 };
 
-export function getCombinedHistory(history, simulados, maxScore = 100, minScore = 0) {
+export function getCombinedHistory(history, simulados, maxScore = 100, minScore = 0, defaultPenalty = 0) {
     const parsedMax = parseOptionalFinite(maxScore);
     const safeMaxScore = parsedMax !== null && parsedMax > 0 ? parsedMax : 100;
     const parsedMin = parseOptionalFinite(minScore);
@@ -220,7 +192,9 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
         s => s && s.valid !== false && s.validated !== false && s.source !== 'manual-error-notebook'
     );
 
-    allSimulados.forEach((s) => {
+    allSimulados.forEach((record) => {
+        const s = record.penaltyPerWrong == null && defaultPenalty > 0
+            ? { ...record, penaltyPerWrong: defaultPenalty } : record;
         const safeScore = getSafeScore(s, safeMaxScore, safeMinScore);
         if (!Number.isFinite(safeScore)) return;
         const safeScoreStr = String(Math.round(safeScore * 100));
@@ -229,44 +203,21 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
         const sTotal = s.total ?? s.questoes ?? s.totalQuestoes ?? s.questions;
         const sCorrect = s.correct ?? s.acertos ?? s.correctCount;
         const sig = `${sSub}|${s.date || s.createdAt}|${safeScoreStr}|${norm(sTotal)}|${norm(sCorrect)}`;
-        const key = s.id ? `sim:${s.id}:${safeScoreStr}` : `sig:${sig}`;
+        const key = s.id != null ? `sim:${s.id}:${safeScoreStr}` : `sig:${norm(s.batchId)}|${sig}`;
         deduplicatedMap.set(key, { ...s, type: 'simulado' });
     });
 
-    const hasSimuladoForDate = new Set();
-    const hasGenericSimuladoForDate = new Set();
-    const hasSimuladoForDateSubject = new Set();
     const coveredBatchIds = new Set();
-    const subjectsByDate = new Map();
+    const summariesByDay = new Map();
+    for (const summary of deduplicatedMap.values()) {
+        if (summary.batchId) coveredBatchIds.add(String(summary.batchId));
+        const day = getDateKey(summary.date || summary.createdAt);
+        if (!day) continue;
+        if (!summariesByDay.has(day)) summariesByDay.set(day, []);
+        summariesByDay.get(day).push(summary);
+    }
 
-    allSimulados.forEach((s) => {
-        const safeScore = getSafeScore(s, safeMaxScore, safeMinScore);
-        if (!Number.isFinite(safeScore)) return;
-        if (s.batchId) coveredBatchIds.add(String(s.batchId));
-        const dKey = getDateKey(s.date || s.createdAt);
-        if (!dKey) return;
-        hasSimuladoForDate.add(dKey);
-        const rawSub = s.subject || s.categoryName || s.materia || s.disciplina;
-        const normSub = rawSub ? normalize(String(rawSub)) : '';
-        const catId = s.categoryId !== undefined && s.categoryId !== null && s.categoryId !== '' ? String(s.categoryId) : '';
-        const catIdLower = catId.trim().toLowerCase();
-        const isMixedGlobal = catIdLower === 'mixed' || normSub === 'simulado misto ia' || normSub === 'simulado misto';
-        const isGenericGlobal =
-            ((!normSub || normSub === 'simulado geral' || normSub === 'geral' || normSub === 'global') && (!catIdLower || catIdLower === 'geral' || catIdLower === 'global')) ||
-            (isMixedGlobal && !s.batchId);
-        if (isGenericGlobal) {
-            hasGenericSimuladoForDate.add(dKey);
-        } else if (!isMixedGlobal) {
-            if (normSub) {
-                hasSimuladoForDateSubject.add(`${dKey}|subj:${normSub}`);
-                if (!subjectsByDate.has(dKey)) subjectsByDate.set(dKey, []);
-                subjectsByDate.get(dKey).push(String(rawSub));
-            }
-            if (catId) hasSimuladoForDateSubject.add(`${dKey}|cat:${catId}`);
-        }
-    });
-
-    const rowsByGroup = {};
+    const rowsByGroup = new Map();
     safeArray(history).forEach(r => {
         if (!r || r.valid === false || r.validated === false || r.source === 'manual-error-notebook') return;
         const dKey = getDateKey(r.date || r.createdAt);
@@ -274,42 +225,40 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
         const rBatchId = r.batchId ? String(r.batchId) : '';
         const rSubj = r.subject || r.categoryName || r.materia || r.disciplina;
         const rSubjNorm = rSubj ? normalize(String(rSubj)) : '';
-        const rCatId = r.categoryId !== undefined && r.categoryId !== null && r.categoryId !== '' ? String(r.categoryId) : '';
-
-        const dateSubs = subjectsByDate.get(dKey) || [];
-        const matchesDateAlias = Boolean(rSubj && dateSubs.some(sName => isSubjectMatch(sName, String(rSubj))));
-        const isCoveredBySimulado = (rBatchId && coveredBatchIds.has(rBatchId))
-            ? true
-            : ((!rSubjNorm && !rCatId)
-                ? hasSimuladoForDate.has(dKey)
-                : (hasGenericSimuladoForDate.has(dKey) ||
-                    (rSubjNorm && hasSimuladoForDateSubject.has(`${dKey}|subj:${rSubjNorm}`)) ||
-                    matchesDateAlias ||
-                    (rCatId && hasSimuladoForDateSubject.has(`${dKey}|cat:${rCatId}`))));
+        const rCatId = String(r.categoryId ?? '');
+        const isCoveredBySimulado = coveredBatchIds.has(rBatchId) || (summariesByDay.get(dKey) || []).some(summary => {
+            if (rBatchId && summary.batchId) return false;
+            if (!rCatId && !rSubjNorm) return true;
+            const name = summary.subject || summary.categoryName || summary.materia || summary.disciplina || '';
+            const subject = normalize(String(name));
+            const id = String(summary.categoryId ?? '');
+            const mixed = id.toLowerCase() === 'mixed' || ['simulado misto ia', 'simulado misto'].includes(subject);
+            if (mixed) return !summary.batchId;
+            if (['', 'simulado geral', 'geral', 'global'].includes(subject) && ['', 'geral', 'global'].includes(id.toLowerCase())) return true;
+            if (rCatId && id) return rCatId === id;
+            return Boolean(name && rSubj && isSubjectMatch(String(name), String(rSubj)));
+        });
 
         if (!isCoveredBySimulado) {
-            const groupKey = rSubjNorm
-                ? `${dKey}|subj:${rSubjNorm}`
-                : (rCatId ? `${dKey}|cat:${rCatId}` : dKey);
-            if (!rowsByGroup[groupKey]) {
-                rowsByGroup[groupKey] = {
+            const legacyKey = rCatId ? `${dKey}|cat:${rCatId}` : (rSubjNorm ? `${dKey}|subj:${rSubjNorm}` : dKey);
+            const groupKey = rBatchId ? `batch:${rBatchId}` : legacyKey;
+            if (!rowsByGroup.has(groupKey)) {
+                rowsByGroup.set(groupKey, {
                     dKey,
-                    correct: 0,
-                    total: 0,
-                    blanks: 0,
-                    penaltyPerWrong: 0,
-                    directScores: [],
+                    batchId: rBatchId,
+                    rows: [],
                     subjects: new Set(),
                     categoryIds: new Set(),
                     topics: []
-                };
+                });
             }
-            const bucket = rowsByGroup[groupKey];
+            const bucket = rowsByGroup.get(groupKey);
+            bucket.rows.push(r);
             const _toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-            const rCorrect = _toNum(r.correct ?? r.acertos ?? r.correctCount);
-            const rTotal = _toNum(r.total ?? r.questoes ?? r.totalQuestoes ?? r.questions);
+            const rCorrect = getSimuladoRowCorrect(r);
+            const rTotal = getSimuladoRowTotal(r);
             const rBlanks = Math.min(Math.max(0, rTotal - rCorrect), Math.max(0, _toNum(r.blanks)));
-            const rPenalty = Math.max(0, _toNum(r.penaltyPerWrong));
+            const rPenalty = Math.max(0, _toNum(r.penaltyPerWrong ?? defaultPenalty));
             if (rSubj) bucket.subjects.add(String(rSubj).trim());
             if (r.categoryId !== undefined && r.categoryId !== null && r.categoryId !== '') {
                 bucket.categoryIds.add(r.categoryId);
@@ -319,64 +268,35 @@ export function getCombinedHistory(history, simulados, maxScore = 100, minScore 
                 bucket.topics.push({
                     name: String(rTopic).trim(),
                     total: rTotal > 0 ? rTotal : undefined,
-                    correct: rTotal > 0 ? Math.min(rTotal, Math.max(0, rCorrect)) : undefined,
+                    correct: rTotal > 0 && parseOptionalFinite(r.correct ?? r.acertos ?? r.correctCount) !== null ? rCorrect : undefined,
                     ...(rBlanks > 0 ? { blanks: rBlanks } : {}),
                     ...(rPenalty > 0 ? { penaltyPerWrong: rPenalty } : {}),
-                    score: r.score,
-                    isPercentage: r.isPercentage
+                    score: (r.scorePoints ?? r.scorePct ?? r.score ?? r.value) != null ? getSafeScore(r, safeMaxScore, safeMinScore) : undefined,
+                    scoreUnit: 'points'
                 });
             } else if (Array.isArray(r.topics) && r.topics.length > 0) {
                 bucket.topics.push(...r.topics);
             }
-            if (rTotal > 0) {
-                bucket.correct += Math.min(rTotal, Math.max(0, rCorrect));
-                bucket.total += rTotal;
-                bucket.blanks += rBlanks;
-                bucket.penaltyPerWrong = Math.max(bucket.penaltyPerWrong, rPenalty);
-            } else {
-                const s = getSafeScore(r, safeMaxScore, safeMinScore);
-                if (Number.isFinite(s)) {
-                    bucket.directScores.push(s);
-                }
-            }
         }
     });
 
-    Object.entries(rowsByGroup).forEach(([groupKey, stats]) => {
+    rowsByGroup.forEach((stats, groupKey) => {
         const dKey = stats.dKey;
-        let score = null;
-        const effStats = stats.total > 0
-            ? computeEffectiveScoreRatio(stats.correct, stats.total, {
-                blanks: stats.blanks,
-                penaltyPerWrong: stats.penaltyPerWrong,
-                minScore: safeMinScore,
-                maxScore: safeMaxScore,
-            })
-            : null;
-        if (stats.total > 0 && stats.directScores && stats.directScores.length > 0) {
-            const qScore = safeMinScore + effStats.ratio * (safeMaxScore - safeMinScore);
-            const dScore = kahanSum(stats.directScores) / stats.directScores.length;
-            score = (qScore + dScore * stats.directScores.length) / (1 + stats.directScores.length);
-        } else if (stats.total > 0) {
-            score = safeMinScore + effStats.ratio * (safeMaxScore - safeMinScore);
-        } else if (stats.directScores && stats.directScores.length > 0) {
-            score = kahanSum(stats.directScores) / stats.directScores.length;
-        }
-        if (score !== null && Number.isFinite(score)) {
+        const result = summarizeExamRows(stats.rows, safeMaxScore, safeMinScore, defaultPenalty);
+        if (result) {
+            const { score } = result;
             const safeScoreStr = String(Math.round(score * 100));
             const key = `legacy-${groupKey}|${dKey}|${safeScoreStr}`;
             if (!deduplicatedMap.has(key)) {
-                const singleSubject = stats.subjects.size >= 1 ? Array.from(stats.subjects)[0] : undefined;
-                const singleCategoryId = stats.categoryIds.size >= 1 ? Array.from(stats.categoryIds)[0] : undefined;
+                const singleSubject = stats.subjects.size === 1 ? Array.from(stats.subjects)[0] : (stats.subjects.size > 1 ? 'Simulado Misto' : undefined);
+                const singleCategoryId = stats.categoryIds.size === 1 ? Array.from(stats.categoryIds)[0] : (stats.categoryIds.size > 1 ? 'mixed' : undefined);
                 deduplicatedMap.set(key, {
                     id: groupKey === dKey ? `legacy-${dKey}` : `legacy-${groupKey}`,
                     date: dKey,
-                    score,
+                    ...(stats.batchId ? { batchId: stats.batchId } : {}),
+                    ...result,
                     sourceMinScore: safeMinScore,
                     sourceMaxScore: safeMaxScore,
-                    ...(stats.total > 0 ? { total: stats.total, correct: stats.correct } : {}),
-                    ...(effStats?.blanks > 0 ? { blanks: effStats.blanks } : {}),
-                    ...(effStats?.penaltyApplied ? { penaltyPerWrong: stats.penaltyPerWrong, netPoints: effStats.netPoints } : {}),
                     ...(singleSubject ? { subject: singleSubject, categoryName: singleSubject } : {}),
                     ...(singleCategoryId !== undefined ? { categoryId: singleCategoryId } : {}),
                     ...(stats.topics.length > 0 ? { topics: stats.topics } : {}),

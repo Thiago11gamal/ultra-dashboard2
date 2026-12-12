@@ -134,23 +134,44 @@ export function normalizeProbability(value, fallback = 0) {
   return Math.max(0, Math.min(100, n));
 }
 
-export function resolveUserTargetScorePoints(userProfile, minScore = 0, maxScore = 100, defaultRatio = 0.8) {
-  const { safeMin, range, clamp: clampScore } = normalizeScoreDomain(minScore, maxScore);
+// Um limite implícito só pertence à escala global se todas as disciplinas concordarem.
+export function resolveExamScoreDomain(categories, rawMax, rawMin) {
+  const list = Object.values(categories || {}).filter(Boolean);
+  const read = value => typeof value === 'number' || (typeof value === 'string' && value.trim())
+    ? Number(value) : NaN;
+  const bound = (explicit, key, fallback, valid) => {
+    const value = read(explicit);
+    if (valid(value)) return value;
+    const first = read(list[0]?.[key]);
+    return valid(first) && list.every(cat => read(cat[key]) === first) ? first : fallback;
+  };
+  const minScore = bound(rawMin, 'minScore', 0, Number.isFinite);
+  const max = bound(rawMax, 'maxScore', 100, n => Number.isFinite(n) && n > 0);
+  return { minScore, maxScore: max > minScore ? max : minScore + 100 };
+}
 
-  if (userProfile?.targetScore != null && String(userProfile.targetScore).trim() !== '' && Number.isFinite(Number(userProfile.targetScore))) {
+export function resolveUserTargetScorePoints(userProfile, minScore = 0, maxScore = 100, defaultRatio = 0.8, historicalCutoffs = []) {
+  const { safeMin, range, clamp: clampScore } = normalizeScoreDomain(minScore, maxScore);
+  const isScore = value => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value));
+
+  if (isScore(userProfile?.targetScore)) {
     let ts = Number(userProfile.targetScore);
     const isExplicitPct = userProfile?.targetScoreIsPercentage === true || userProfile?.targetScoreUnit === '%';
-    if ((ts < safeMin || isExplicitPct) && ts >= 0 && ts <= 100 && range > 0) {
+    const legacyPct = !userProfile.targetScoreUnit && ts < safeMin;
+    if ((legacyPct || isExplicitPct) && ts >= 0 && ts <= 100 && range > 0) {
       ts = safeMin + (ts / 100) * range;
     }
     return clampScore(ts);
   }
 
-  if (userProfile?.targetProbability != null && String(userProfile.targetProbability).trim() !== '' && Number.isFinite(Number(userProfile.targetProbability))) {
+  if (isScore(userProfile?.targetProbability)) {
     const pct = normalizeProbability(userProfile.targetProbability);
     return clampScore(safeMin + (pct / 100) * range);
   }
 
+  const cutoffs = Object.values(historicalCutoffs || {}).filter(isScore).map(Number)
+    .filter(score => score >= safeMin && score <= safeMin + range);
+  if (cutoffs.length) return cutoffs.reduce((sum, score) => sum + score, 0) / cutoffs.length;
   return clampScore(safeMin + range * defaultRatio);
 }
 

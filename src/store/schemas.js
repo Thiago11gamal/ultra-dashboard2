@@ -708,7 +708,7 @@ export const sanitizeContest = (data, contestId = '') => {
         ...s,
         id: String(s.id || generateId('session')),
         duration: Math.min(720, Math.max(0, Number(s.duration) || 0)),
-        startTime: s.startTime || s.date || new Date().toISOString()
+        startTime: s.startTime || s.timestamp || s.date || s.createdAt || new Date().toISOString()
       })),
     notes: typeof source.notes === 'string' ? source.notes : "",
     // NEW TOOLS

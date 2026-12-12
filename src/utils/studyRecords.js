@@ -30,7 +30,7 @@ function normalizeRecord(entry, todayKey) {
     .find(value => Number.isFinite(value) && value > 0);
   if (!minutes) return null;
   const timestamp = getRecordedTimestamp(entry);
-  const day = getDateKey(timestamp || entry.date || entry.startTime || entry.timestamp || entry.createdAt);
+  const day = getDateKey(timestamp || entry.date || entry.startTime || entry.timestamp || entry.createdAt || entry.lastUpdated);
   if (!day || day > todayKey) return null;
   return { ...entry, date: timestamp ? timestamp.toISOString() : day, minutes: Math.min(720, minutes) };
 }

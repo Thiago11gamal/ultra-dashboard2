@@ -70,11 +70,13 @@ export const AdaptiveTacticalAlerts = React.memo(function AdaptiveTacticalAlerts
     ];
     const seenSimKeys = new Set();
     const allEntries = [];
+    const today = getDateKey(new Date());
     rawEntries.forEach((entry, idx) => {
       if (!entry || entry.valid === false || entry.validated === false || entry.source === 'manual-error-notebook') return;
       const rawDate = entry.date || entry.createdAt;
       const d = normalizeDate(rawDate);
       const dayKey = getDateKey(d || rawDate) || '';
+      if (dayKey > today) return;
       const subjKey = String(entry.categoryId || entry.subject || entry.categoryName || '').trim().toLowerCase();
       const scoreSig = entry.score != null ? Math.round(Number(entry.score) * 10) : `${entry.correct ?? ''}/${entry.total ?? ''}`;
       const dedupKey = entry.id && !String(entry.id).startsWith('legacy-')
@@ -104,7 +106,7 @@ export const AdaptiveTacticalAlerts = React.memo(function AdaptiveTacticalAlerts
       if (!r || r.valid === false || r.validated === false) return false;
       const d = normalizeDate(r.date || r.createdAt);
       if (!d || !Number.isFinite(d.getTime())) return true; // preserva linhas sem data
-      return (nowMs - d.getTime()) <= ILLUSION_WINDOW_MS;
+      return getDateKey(d) <= today && (nowMs - d.getTime()) <= ILLUSION_WINDOW_MS;
     });
     const seenTelIds = new Set();
     const allTelemetry = recentRows.flatMap((r) => safeArr(r?.questionTelemetry)).filter((q, qIdx) => {

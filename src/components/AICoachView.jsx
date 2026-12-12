@@ -230,12 +230,15 @@ function AICoachCard({ task, idx, onStartPomodoro, categories, maxScore = 100, m
     );
 }
 
-export default function AICoachView({ suggestedFocus, onClearHistory, onRegeneratePlan }) {
+export default function AICoachView({ suggestedFocus, studyLogs, examHistory, simulados, onClearHistory, onRegeneratePlan }) {
     const [isExporting, setIsExporting] = useState(false);
     const [viewMode, setViewMode] = useState('planner');
     const [showClearConfirm, setShowClearConfirm] = useState(false);
     const activeId = useAppStore(state => state.appState?.activeId);
     const activeContest = useAppStore(state => state.appState?.contests?.[state.appState?.activeId] || null);
+    const categories = examHistory?.categories ?? activeContest?.categories;
+    const maxScore = examHistory?.maxScore ?? activeContest?.maxScore ?? activeContest?.settings?.maxScore ?? 100;
+    const minScore = examHistory?.minScore ?? activeContest?.minScore ?? activeContest?.settings?.minScore ?? 0;
     const coachPlanner = useMemo(() => {
         const raw = activeContest?.coachPlanner || {};
         const normalized = {};
@@ -467,12 +470,12 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
             {/* Alertas táticos e alertas críticos do sistema sempre visíveis em ambas as abas (Planner e Pendências) */}
             <AdaptiveTacticalAlerts
                 contestId={activeId}
-                categories={activeContest?.categories}
-                studyLogs={activeContest?.studyLogs}
+                categories={categories}
+                studyLogs={studyLogs ?? activeContest?.studyLogs}
                 simuladoRows={activeContest?.simuladoRows}
-                simulados={activeContest?.simulados}
-                minScore={activeContest?.minScore ?? activeContest?.settings?.minScore ?? 0}
-                maxScore={activeContest?.maxScore ?? activeContest?.settings?.maxScore ?? 100}
+                simulados={simulados ?? activeContest?.simulados}
+                minScore={minScore}
+                maxScore={maxScore}
             />
 
             {systemAlerts.length > 0 && (
@@ -647,15 +650,13 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                 return (
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 items-start">
                                         {cardTasks.map((task, idx) => {
-                                            // FIX: aceitar activeContest.categories como array ou mapa objeto do Firebase
-                                            const matchedCat = (activeContest?.categories && typeof activeContest.categories === 'object')
-                                                ? (Array.isArray(activeContest.categories) ? activeContest.categories : Object.values(activeContest.categories)).find(c => c && (
-                                                    (task.categoryId && c.id != null && String(c.id) === String(task.categoryId)) ||
-                                                    (task.category && c.name && (c.name === task.category || isSubjectMatch(c.name, task.category)))
-                                                ))
-                                                : null;
-                                            const taskMaxScore = matchedCat?.maxScore ?? task.analysis?.maxScore ?? activeContest?.maxScore ?? activeContest?.settings?.maxScore ?? 100;
-                                            const taskMinScore = matchedCat?.minScore ?? task.analysis?.minScore ?? activeContest?.minScore ?? activeContest?.settings?.minScore ?? 0;
+                                            const matchedCat = Object.values(categories || {}).find(c => c && (
+                                                task.categoryId != null
+                                                    ? String(c.id) === String(task.categoryId)
+                                                    : task.category && c.name && isSubjectMatch(c.name, task.category)
+                                            ));
+                                            const taskMaxScore = matchedCat?.maxScore ?? task.analysis?.maxScore ?? maxScore;
+                                            const taskMinScore = matchedCat?.minScore ?? task.analysis?.minScore ?? minScore;
 
                                             return (
                                                 <AICoachCard
@@ -663,7 +664,7 @@ export default function AICoachView({ suggestedFocus, onClearHistory, onRegenera
                                                     task={task}
                                                     idx={idx}
                                                     onStartPomodoro={handleStartNeural}
-                                                    categories={activeContest?.categories}
+                                                    categories={categories}
                                                     maxScore={taskMaxScore}
                                                     minScore={taskMinScore}
                                                 />

@@ -10,12 +10,15 @@ const toCategoriesArray = (rawCategories) => {
 
 const contestHasUserData = (contest) => {
     if (!contest || typeof contest !== 'object') return false;
-    const cats = toCategoriesArray(contest.categories);
-    if (Array.isArray(cats) && cats.length > 0) return true;
-    if (Array.isArray(contest.studyLogs) && contest.studyLogs.length > 0) return true;
-    if (Array.isArray(contest.studySessions) && contest.studySessions.length > 0) return true;
-    if (Array.isArray(contest.simuladoRows) && contest.simuladoRows.length > 0) return true;
-    if (Array.isArray(contest.simulados) && contest.simulados.length > 0) return true;
+    const hasEntries = (entries) => Array.isArray(entries)
+        ? entries.length > 0
+        : entries && typeof entries === 'object' && Object.keys(entries).length > 0;
+    const studyCollections = [
+        contest.categories, contest.studyLogs, contest.studySessions, contest.simuladoRows,
+        contest.simulados, contest.flashcardDecks, contest.studyNotes, contest.agenda,
+        contest.historicalCutoffs, contest.calibrationEvents, contest.coachPlan,
+    ];
+    if (studyCollections.some(hasEntries) || Object.values(contest.coachPlanner || {}).some(hasEntries)) return true;
     if (typeof contest.notes === 'string' && contest.notes.trim().length > 0) return true;
     const customContestName = typeof contest.contestName === 'string' ? contest.contestName.trim() : '';
     if (customContestName && customContestName !== 'Novo Concurso' && customContestName !== 'Estudante') return true;

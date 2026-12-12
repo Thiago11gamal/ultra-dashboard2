@@ -15,7 +15,7 @@ import {
   computeUplift,
 } from '../../utils/coachBacktest.js';
 import {
-  computeBrierScore,
+  computeBrierScore, parseBinaryOutcome,
   computeLogLoss,
   computeCalibrationDiagnostics,
 } from '../../utils/calibration.js';
@@ -60,15 +60,10 @@ export function evaluateProbabilityPrediction(
   observedSuccess,
   _options = {}
 ) {
-  const predictedPct = clampFinite(predictedProbabilityPct, 0, 100, 50);
+  const predictedPct = clampFinite(predictedProbabilityPct, 0, 100, null);
+  const observed = parseBinaryOutcome(observedSuccess);
+  if (predictedPct === null || observed === null) return null;
   const predictedProbability01 = predictedPct / 100;
-  const observed =
-    observedSuccess === true ||
-      observedSuccess === 1 ||
-      observedSuccess === '1' ||
-      observedSuccess === 'true'
-      ? 1
-      : 0;
   const brier = computeBrierScore(predictedProbability01, observed);
   const logLoss = computeLogLoss(predictedProbability01, observed);
 

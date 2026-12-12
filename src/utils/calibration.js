@@ -5,7 +5,13 @@ export { backfillObservedFromSimulados } from './simuladoCalibration.js';
 import { generateId } from './idGenerator.js';
 
 const isStrictFiniteNum = (v) =>
-  v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
+  (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+
+export function parseBinaryOutcome(value) {
+  if ([true, 1, '1', 'true'].includes(value)) return 1;
+  if ([false, 0, '0', 'false'].includes(value)) return 0;
+  return null;
+}
 
 const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
 
@@ -48,19 +54,17 @@ function pavBlocks(blocks) {
 }
 
 export function computeBrierScore(probability01, observedBinary) {
-  const rawP = Number(probability01);
-  if (!Number.isFinite(rawP)) return null;
-  const p = Math.max(0, Math.min(1, rawP));
-  const y = observedBinary === true || observedBinary === 1 || observedBinary === '1' || observedBinary === 'true' ? 1 : 0;
+  const y = parseBinaryOutcome(observedBinary);
+  if (y === null || !isStrictFiniteNum(probability01)) return null;
+  const p = clamp01(probability01);
   return (p - y) ** 2;
 }
 
 export function computeLogLoss(probability01, observedBinary) {
   const epsilon = 1e-15;
-  const rawP = Number(probability01);
-  const safeP = Number.isFinite(rawP) ? rawP : 0.5;
-  const p = Math.max(epsilon, Math.min(1 - epsilon, safeP));
-  const y = observedBinary === true || observedBinary === 1 || observedBinary === '1' || observedBinary === 'true' ? 1 : 0;
+  const y = parseBinaryOutcome(observedBinary);
+  if (y === null || !isStrictFiniteNum(probability01)) return null;
+  const p = Math.max(epsilon, Math.min(1 - epsilon, Number(probability01)));
   return -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
 }
 
@@ -92,8 +96,9 @@ export function computeCalibrationDiagnostics(pairs = [], options = {}) {
   if (cleanPairs.length === 0) return { ece: null, mce: null, reliability: [], brierDecomposition: null };
 
   // Regra de Sturges adaptada quando bins não for especificado explicitamente
-  const bins = options.bins != null
-    ? Math.max(2, Number(options.bins))
+  const requestedBins = Number(options.bins);
+  const bins = isStrictFiniteNum(options.bins)
+    ? Math.max(2, Math.floor(requestedBins))
     : Math.max(3, Math.min(12, Math.round(Math.log2(cleanPairs.length) + 1)));
 
   const sorted = [...cleanPairs].sort((a, b) => a.probability - b.probability);
@@ -107,13 +112,18 @@ export function computeCalibrationDiagnostics(pairs = [], options = {}) {
   const strategy = options.binStrategy || 'auto';
   const useQuantile = strategy === 'quantile' || (strategy === 'auto' && (cleanPairs.length < 20 || cleanPairs.length >= 100));
 
-  let edges = [];
+  let occupiedBins;
   if (!useQuantile) {
-    for (let i = 0; i <= bins; i++) {
-      if (i === 0) edges.push(-0.01);
-      else if (i === bins) edges.push(1.01);
-      else edges.push(i / bins);
+    const groups = new Map();
+    for (const pair of sorted) {
+      const index = Math.min(bins - 1, Math.floor(pair.probability * bins));
+      if (!groups.has(index)) groups.set(index, []);
+      groups.get(index).push(pair);
     }
+    occupiedBins = Array.from(groups, ([index, slice]) => ({
+      bin: index + 1, binMin: index === 0 ? -0.01 : index / bins,
+      binMax: index === bins - 1 ? 1.01 : (index + 1) / bins, slice
+    }));
   } else {
     // Usar quantis reais com interpolação e garantir bins não-vazios
     const quantile = (arr, q) => {
@@ -124,19 +134,24 @@ export function computeCalibrationDiagnostics(pairs = [], options = {}) {
     };
     const probs = sorted.map(p => p.probability);
     const interiorEdges = [];
-    for (let i = 1; i < bins; i++) {
-      interiorEdges.push(quantile(probs, i / bins));
+    const quantileCount = Math.min(bins, probs.length);
+    for (let i = 1; i < quantileCount; i++) {
+      interiorEdges.push(quantile(probs, i / quantileCount));
     }
     // Remover edges duplicados em vez de adicionar epsilon
     const uniqueInterior = [...new Set(interiorEdges.map(e => Number(e.toFixed(6))))].sort((a, b) => a - b);
-    edges = [-0.01, ...uniqueInterior, 1.01];
+    const edges = [-0.01, ...uniqueInterior, 1.01];
+    let start = 0;
+    occupiedBins = [];
+    for (let i = 1; i < edges.length; i++) {
+      let end = start;
+      while (end < sorted.length && sorted[end].probability < edges[i]) end++;
+      if (end > start) occupiedBins.push({ bin: i, binMin: edges[i - 1], binMax: edges[i], slice: sorted.slice(start, end) });
+      start = end;
+    }
   }
 
-  for (let i = 0; i < edges.length - 1; i++) {
-    const binMin = edges[i];
-    const binMax = edges[i + 1];
-    const slice = sorted.filter(p => p.probability >= binMin && p.probability < binMax);
-    if (slice.length === 0) continue;
+  for (const { bin, binMin, binMax, slice } of occupiedBins) {
     const meanPred = kahanSum(slice.map(p => p.probability)) / slice.length;
     const observedRate = kahanSum(slice.map(p => p.observed)) / slice.length;
     const gap = Math.abs(meanPred - observedRate);
@@ -145,7 +160,7 @@ export function computeCalibrationDiagnostics(pairs = [], options = {}) {
     mce = Math.max(mce, gap);
     relTerm += weight * ((meanPred - observedRate) ** 2);
     resTerm += weight * ((observedRate - overallObserved) ** 2);
-    reliability.push({ bin: i + 1, binMin, binMax, count: slice.length, meanPred, observedRate, gap });
+    reliability.push({ bin, binMin, binMax, count: slice.length, meanPred, observedRate, gap });
   }
   const uncertainty = overallObserved * (1 - overallObserved);
   return {
@@ -184,14 +199,13 @@ export function shrinkProbabilityLogistic(probabilityPct, penalty, neutralPct = 
 
 // FIX: sem storeUpdateFn — retorna evento validado (loop de aprendizagem)
 export function recordPredictionEvent(prediction = {}) {
-  const prob = clamp01(prediction.probability);
+  const prob = isStrictFiniteNum(prediction.probability) ? clamp01(prediction.probability) : null;
   const event = {
     id: prediction.id || generateId('calib'),
     timestamp: isStrictFiniteNum(prediction.timestamp) ? Number(prediction.timestamp) : Date.now(),
     probability: prob,
     probabilityRaw: isStrictFiniteNum(prediction.probabilityRaw) ? clamp01(prediction.probabilityRaw) : prob,
-    observed: [true, 1, '1', 'true'].includes(prediction.observed) ? 1
-      : ([false, 0, '0', 'false'].includes(prediction.observed) ? 0 : null),
+    observed: parseBinaryOutcome(prediction.observed),
     targetScore: isStrictFiniteNum(prediction.targetScore) ? Number(prediction.targetScore) : null,
     sims: Number(prediction.sims) || 5000,
     category: prediction.category || 'global',
@@ -509,12 +523,17 @@ export function conformalizedCalibrationInterval(probability01, pairs = [], alph
 export function computeStackingWeights(candidateProbs = [], observed = [], complexityParams = [0, 4, 6]) {
   const k = Array.isArray(candidateProbs) ? candidateProbs.length : 0;
   if (k === 0) return [];
-  const n = Array.isArray(observed) ? observed.length : 0;
+  const known = Array.isArray(observed) ? observed.flatMap((value, i) => parseBinaryOutcome(value) === null ? [] : [i]) : [];
+  const n = known.length;
   if (n === 0) return new Array(k).fill(1 / k);
   const logLoss = candidateProbs.map(series => {
-    if (!Array.isArray(series) || series.length !== n) return 1e6;
+    if (!Array.isArray(series) || series.length !== observed.length) return 1e6;
     let acc = 0;
-    for (let i = 0; i < n; i++) acc += computeLogLoss(series[i], observed[i]);
+    for (const i of known) {
+      const loss = computeLogLoss(series[i], observed[i]);
+      if (loss === null) return 1e6;
+      acc += loss;
+    }
     return acc / n;
   });
   const aic = logLoss.map((lossValue, m) => {

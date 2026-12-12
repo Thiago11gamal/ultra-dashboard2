@@ -2,31 +2,18 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Core User Journey', () => {
   test('Dashboard loads correctly and navigation works', async ({ page }) => {
-    // Navigate to the app
     await page.goto('/');
+    await page.getByLabel('E-mail', { exact: true }).fill('test@example.com');
+    await page.getByLabel('Senha', { exact: true }).fill('123456');
+    await page.getByRole('button', { name: 'ENTRAR', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Bem-vindo' })
+      .getByRole('button', { name: 'Entrar no Método Arraia' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Pular' }).click();
 
-    // Wait for the app to hydrate
-    await expect(page.locator('#root')).toBeVisible({ timeout: 10000 });
-    
-    // Handle Local Mode Login Screen
-    await page.fill('input[type="email"]', 'test@example.com');
-    await page.fill('input[type="password"]', '123456');
-    const loginButton = page.locator('button', { hasText: 'ENTRAR' });
-    await expect(loginButton).toBeVisible({ timeout: 15000 });
-    await loginButton.click();
-    
-    // Dismiss the welcome screen
-    // Since the first ENTRAR button is unmounted, 'text=Entrar' might just match the welcome screen one
-    await expect(page.locator('text=Bem-vindo')).toBeVisible({ timeout: 10000 });
-    await page.locator('button:has-text("Entrar")').click();
-
-    // Check if the sidebar or main navigation is present (adjust selectors based on actual DOM)
-    // Assuming there is a nav element or a sidebar
-    const dashboardTitle = page.locator('text=/Sequência|Eficiência|Equilíbrio|Flashcards/i').first();
-    await expect(dashboardTitle).toBeVisible({ timeout: 15000 });
-
-    // Ensure no severe errors exist on the page
-    const errorBoundaryMessage = page.locator('text=Algo deu errado');
-    await expect(errorBoundaryMessage).toHaveCount(0);
+    const menu = page.getByRole('navigation', { name: 'Menu principal de navegação' });
+    await expect(menu.getByRole('button', { name: 'Configurações' })).toBeVisible();
+    await menu.getByRole('link', { name: 'Flashcards', exact: true }).click();
+    await expect(page).toHaveURL(/\/flashcards$/);
+    await expect(page.getByRole('heading', { name: 'Flashcards', level: 1 })).toBeVisible();
   });
 });

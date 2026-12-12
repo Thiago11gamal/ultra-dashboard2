@@ -10,13 +10,20 @@ import { getCoachFeature } from './coachFeatures.js';
 import { isSystemAlertTask, parseCoachTask } from './coachText.js';
 import { normalize, isSubjectMatch } from './normalization.js';
 import { normalizePriority } from './colorHelper.js';
-import { getDateKey, normalizeDate, parseNoonLocal } from './dateHelper.js';
+import { getDateKey, normalizeDate } from './dateHelper.js';
 import { getFlashcardDueTodayCount } from './analytics.js';
-import { resolveUserTargetScorePoints } from './scoreHelper.js';
+import { reconcileStudyRecords } from './studyRecords.js';
+import { getExamHistoryForDay, isScoredAttempt } from './simuladoReconciler.js';
+import { resolveExamScoreDomain, resolveUserTargetScorePoints } from './scoreHelper.js';
 
 const DAY_KEYS_BY_JS_DAY = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 const toArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
+
+function findMissionCategory(categories, id, name) {
+  if (id != null && id !== '') return categories.find(cat => String(cat.id) === String(id));
+  return name ? categories.find(cat => cat.name && isSubjectMatch(name, cat.name)) : null;
+}
 
 function matchCategoryAndSyllabusTask(candidate, normalizedCategories, { allowFallback = true } = {}) {
   if (!candidate) return null;
@@ -24,11 +31,7 @@ function matchCategoryAndSyllabusTask(candidate, normalizedCategories, { allowFa
   const candCatId = candidate.categoryId || candidate.catId || null;
   const candCatName = candidate.category || candidate.catName || candidate.subject || parsed.subjectRaw || '';
 
-  const category = normalizedCategories.find((c) => {
-    if (!c) return false;
-    if (candCatId && c.id && String(c.id) === String(candCatId)) return true;
-    return Boolean(candCatName && c.name && isSubjectMatch(candCatName, c.name));
-  });
+  const category = findMissionCategory(normalizedCategories, candCatId, candCatName);
   if (!category) return null;
 
   const pendingTasks = toArr(category.tasks).filter(
@@ -89,48 +92,48 @@ export function resolveCanonicalNextMission({
   simulados = [],
   simuladoRows = [],
   studyLogs = [],
+  studySessions = [],
+  historicalCutoffs = [],
+  penaltyPerWrong = 0,
   coachPlan = [],
   coachPlanner = null,
   agenda = [],
   flashcardDecks = [],
   user = null,
-  minScore = 0,
-  maxScore = 100,
+  minScore,
+  maxScore,
   targetScore = null,
   calibrationHistoryByCategory = null,
   contestId = 'default',
   adaptiveCalibrationEnabled = true,
   now = null,
 } = {}) {
-  const normalizedCategories = toArr(categories).map((cat) => ({
+  const baseCategories = toArr(categories).map((cat) => ({
     ...cat,
     tasks: toArr(cat?.tasks).filter((t) => t && (t.title || t.text || t.id)),
   }));
 
-  const categoriesWithPending = normalizedCategories.filter((cat) =>
-    cat.tasks.some((t) => !t.completed && String(t.status || '').toLowerCase() !== 'completed')
-  );
-
-  if (categoriesWithPending.length === 0) return null;
+  const hasPending = cat => cat.tasks.some(t => !t.completed && String(t.status || '').toLowerCase() !== 'completed');
+  if (!baseCategories.some(hasPending)) return null;
 
   const refDate = now ? (normalizeDate(now) || new Date()) : new Date();
   const todayKey = getDateKey(refDate);
-  const manausNoon = (todayKey && parseNoonLocal(todayKey)) || refDate;
-  const todayDayKey = DAY_KEYS_BY_JS_DAY[manausNoon.getDay()];
+  const todayDayKey = DAY_KEYS_BY_JS_DAY[new Date(todayKey).getUTCDay()];
 
-  const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;
-  const safeMin = Number.isFinite(Number(minScore)) ? Math.min(Number(minScore), safeMax - 1) : 0;
-  const effectiveTarget = Number.isFinite(Number(targetScore))
-    ? Number(targetScore)
-    : resolveUserTargetScorePoints(user, safeMin, safeMax, 0.85);
-  const flashcardDue = getFlashcardDueTodayCount(flashcardDecks);
-
-  const combinedSims = getCombinedHistory(
-    toArr(simuladoRows),
-    toArr(simulados),
-    safeMax,
-    safeMin
+  const { maxScore: safeMax, minScore: safeMin } = resolveExamScoreDomain(baseCategories, maxScore, minScore);
+  const { categories: normalizedCategories, simuladoRows: rows } = getExamHistoryForDay(
+    baseCategories, simuladoRows, safeMax, safeMin, penaltyPerWrong, todayKey
   );
+  const categoriesWithPending = normalizedCategories.filter(hasPending);
+  const explicitTarget = typeof targetScore === 'number' || (typeof targetScore === 'string' && targetScore.trim());
+  const effectiveTarget = explicitTarget && Number.isFinite(Number(targetScore))
+    ? Math.max(safeMin, Math.min(safeMax, Number(targetScore)))
+    : resolveUserTargetScorePoints(user, safeMin, safeMax, 0.8, historicalCutoffs);
+  const flashcardDue = getFlashcardDueTodayCount(flashcardDecks, todayKey);
+  const records = reconcileStudyRecords(studyLogs, studySessions, todayKey);
+  const scored = entry => isScoredAttempt(entry, safeMax, safeMin, todayKey);
+  const exams = toArr(simulados).filter(scored);
+  const combinedSims = getCombinedHistory(rows, exams, safeMax, safeMin, penaltyPerWrong);
 
   const coachOptions = {
     contestId,
@@ -141,8 +144,10 @@ export function resolveCanonicalNextMission({
     calibrationHistoryByCategory,
     flashcardDecks: toArr(flashcardDecks),
     flashcardDue,
-    simuladoRows: toArr(simuladoRows),
-    allSimulados: toArr(simulados),
+    simuladoRows: rows,
+    allSimulados: exams,
+    historicalCutoffs,
+    penaltyPerWrong,
     allCategories: normalizedCategories,
     now: refDate,
     config: {
@@ -155,7 +160,7 @@ export function resolveCanonicalNextMission({
   for (const cat of categoriesWithPending) {
     const studyingTask = cat.tasks.find((t) => !t.completed && t.status === 'studying');
     if (studyingTask) {
-      const focusCat = getSuggestedFocus([cat], combinedSims, toArr(studyLogs), coachOptions) || cat;
+      const focusCat = getSuggestedFocus([cat], combinedSims, records, coachOptions) || cat;
       return {
         category: focusCat,
         task: enrichTaskForConsumers(studyingTask, cat, {
@@ -177,7 +182,7 @@ export function resolveCanonicalNextMission({
     for (const item of todayPlanned) {
       const matched = matchCategoryAndSyllabusTask(item, categoriesWithPending);
       if (matched) {
-        const focusCat = getSuggestedFocus([matched.category], combinedSims, toArr(studyLogs), coachOptions) || matched.category;
+        const focusCat = getSuggestedFocus([matched.category], combinedSims, records, coachOptions) || matched.category;
         return {
           category: focusCat,
           task: enrichTaskForConsumers(matched.task, matched.category, {
@@ -210,7 +215,7 @@ export function resolveCanonicalNextMission({
       { allowFallback: !block.autoGenerated }
     );
     if (matched) {
-      const focusCat = getSuggestedFocus([matched.category], combinedSims, toArr(studyLogs), coachOptions) || matched.category;
+      const focusCat = getSuggestedFocus([matched.category], combinedSims, records, coachOptions) || matched.category;
       return {
         category: focusCat,
         task: enrichTaskForConsumers(matched.task, matched.category, {
@@ -226,11 +231,9 @@ export function resolveCanonicalNextMission({
         sourceBadge: block.time ? `Agenda ${block.time}` : 'Agenda de Hoje',
       };
     }
-    const blockCat = normalizedCategories.find(
-      (c) => c && ((block.categoryId && String(c.id) === String(block.categoryId)) || (block.subject && isSubjectMatch(block.subject, c.name)))
-    );
+    const blockCat = findMissionCategory(normalizedCategories, block.categoryId, block.subject);
     if (blockCat) {
-      const focusCat = getSuggestedFocus([blockCat], combinedSims, toArr(studyLogs), coachOptions) || blockCat;
+      const focusCat = getSuggestedFocus([blockCat], combinedSims, records, coachOptions) || blockCat;
       const syntheticTask = {
         id: block.taskId || `agenda_block_${block.id}`,
         title: block.title || 'Bloco da Agenda',
@@ -259,7 +262,7 @@ export function resolveCanonicalNextMission({
   const suggestedCategory = getSuggestedFocus(
     categoriesWithPending,
     combinedSims,
-    toArr(studyLogs),
+    records,
     coachOptions
   );
 
@@ -269,7 +272,7 @@ export function resolveCanonicalNextMission({
   );
   if (candidateGoals.length === 0) {
     try {
-      candidateGoals = toArr(generateDailyGoals(categoriesWithPending, combinedSims, toArr(studyLogs), coachOptions)).filter(
+      candidateGoals = toArr(generateDailyGoals(categoriesWithPending, combinedSims, records, coachOptions)).filter(
         (t) => t && !t.completed && !isSystemAlertTask(t)
       );
     } catch {
@@ -300,7 +303,7 @@ export function resolveCanonicalNextMission({
     const goalForSuggested = candidateGoals.find((g) => {
       const gCatId = g.categoryId || g.catId;
       const gSubj = g.category || g.catName || g.subject || '';
-      if (gCatId && suggestedCategory.id && String(gCatId) === String(suggestedCategory.id)) return true;
+      if (gCatId != null && gCatId !== '') return String(gCatId) === String(suggestedCategory.id);
       return Boolean(gSubj && suggestedCategory.name && isSubjectMatch(gSubj, suggestedCategory.name));
     });
 
@@ -323,7 +326,7 @@ export function resolveCanonicalNextMission({
 
     const priorityOrder = { high: 0, medium: 1, low: 2 };
     const sortedTasks = toArr(suggestedCategory.tasks)
-      .filter((t) => t && !t.completed)
+      .filter((t) => t && !t.completed && String(t.status || '').toLowerCase() !== 'completed')
       .slice()
       .sort((a, b) => {
         const diff = (priorityOrder[normalizePriority(a?.priority)] ?? 1) - (priorityOrder[normalizePriority(b?.priority)] ?? 1);
@@ -350,7 +353,7 @@ export function resolveCanonicalNextMission({
   // 5. Fallback final via getBestTask com contexto completo
   const fallbackBest = getBestTask(categoriesWithPending, null, {
     contestId,
-    studyLogs: toArr(studyLogs),
+    studyLogs: records,
     now: refDate,
   });
   if (!fallbackBest) return null;

@@ -60,12 +60,13 @@ let exportRevokeUrl = null;
 export const exportData = (state) => {
     let serialized = '{}';
     try {
-        const seen = new WeakSet();
-        serialized = JSON.stringify(state ?? {}, (_key, value) => {
-            if (typeof value === 'object' && value !== null) {
-                if (seen.has(value)) return undefined;
-                seen.add(value);
-            }
+        const ancestors = [];
+        serialized = JSON.stringify(state ?? {}, function omitCycles(_key, value) {
+            if (value === null || typeof value !== 'object') return value;
+            // Apenas uma referência a um ancestral forma um ciclo no ramo atual.
+            while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+            if (ancestors.includes(value)) return undefined;
+            ancestors.push(value);
             return value;
         }, 2);
     } catch (err) {
