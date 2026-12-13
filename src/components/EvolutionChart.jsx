@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useNavigate, useLocation } from 'react-router-dom';
 import { evaluateContestMaturity } from "../engine/adaptive/adaptiveMaturityEngine";
-import { buildExamWeights } from "../utils/weightedSubjectScore";
+import { buildExamWeights, sanitizeWeightUnit } from "../utils/weightedSubjectScore";
 import { useChartData } from "../hooks/useChartData";
 import { useEvolutionMC } from "../hooks/useEvolutionMC";
 import { useCategoryLevels } from "../hooks/useCategoryLevels";
@@ -785,12 +785,44 @@ const ENGINE_ICONS = {
     metacognition_fatigue: Flame,
 };
 
+const SECONDARY_CHART_SECTIONS = [
+    {
+        id: 'sec_performance',
+        title: 'Desempenho & Assuntos',
+        ids: ['raw_weekly', 'subtopics', 'raw', 'stats', 'weekly_diff', 'today_vs_general', 'consistency_boxplot'],
+    },
+    {
+        id: 'sec_projection',
+        title: 'Projeções & Riscos',
+        ids: ['compare', 'tornado_whatif', 'projection_fan', 'kalman_latent', 'mc_density'],
+    },
+    {
+        id: 'sec_speed',
+        title: 'Velocidade & Prova',
+        ids: ['time_spent', 'speed_accuracy', 'exam_pacing'],
+    },
+    {
+        id: 'sec_psychometrics',
+        title: 'Psicometria & Fadiga',
+        ids: ['correlation_regimes', 'irt_psychometric', 'metacognition_fatigue'],
+    },
+];
+
+const ENGINE_SECTION_TITLE_BY_ID = SECONDARY_CHART_SECTIONS.reduce((acc, sec) => {
+    sec.ids.forEach((id) => {
+        acc[id] = sec.title;
+    });
+    return acc;
+}, {});
+
+const ORDERED_ALL_SECONDARY_IDS = SECONDARY_CHART_SECTIONS.flatMap((sec) => sec.ids);
+
 const BASE_ENGINE_GROUPS = [
     { id: 'all', label: 'Todos', ids: null },
     { id: 'recommended', label: '★ Recomendados', ids: ['raw_weekly', 'subtopics', 'compare', 'tornado_whatif'] },
-    { id: 'performance', label: 'Desempenho', ids: ['raw_weekly', 'raw', 'stats', 'subtopics', 'weekly_diff', 'today_vs_general', 'consistency_boxplot'] },
+    { id: 'performance', label: 'Desempenho', ids: ['raw_weekly', 'subtopics', 'raw', 'stats', 'weekly_diff', 'today_vs_general', 'consistency_boxplot'] },
+    { id: 'projection', label: 'Projeção & Risco', ids: ['compare', 'tornado_whatif', 'projection_fan', 'kalman_latent', 'mc_density'] },
     { id: 'speed', label: 'Tempo & Ritmo', ids: ['time_spent', 'speed_accuracy', 'exam_pacing'] },
-    { id: 'projection', label: 'Projeção & Risco', ids: ['compare', 'mc_density', 'projection_fan', 'kalman_latent', 'tornado_whatif'] },
     { id: 'psychometrics', label: 'Psicometria & Erros', ids: ['correlation_regimes', 'irt_psychometric', 'metacognition_fatigue'] },
 ];
 
@@ -883,7 +915,13 @@ export default React.memo(function EvolutionChart({
 
     const [activeEngine, setActiveEngine] = useState(initialUiPrefs.activeEngine);
     const [selectedSubjectId, setFocusSubjectId] = useState(null);
-    const { timeline, heatmapData, globalMetrics, activeCategories } = useChartData(categories, effectiveMcWeights, maxScore, minScore);
+    const effectiveStudyDay = useMemo(() => {
+        if (typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim())) {
+            return getDateKey(studyDay.trim()) || getDateKey(new Date());
+        }
+        return getDateKey(new Date());
+    }, [studyDay]);
+    const { timeline, heatmapData, globalMetrics, activeCategories } = useChartData(categories, effectiveMcWeights, maxScore, minScore, effectiveStudyDay);
 
     const isSameId = useCallback(
         (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b),
@@ -955,6 +993,7 @@ export default React.memo(function EvolutionChart({
     const exportErrorTimerRef = useRef(null);
     const isMountedRef = useRef(true);
     const tabsScrollRef = useRef(null);
+    const secondarySectionRef = useRef(null);
 
     if (activeContestId !== prevContestIdForPrefs) {
         setPrevContestIdForPrefs(activeContestId);
@@ -1025,10 +1064,27 @@ export default React.memo(function EvolutionChart({
     }, [location?.search]);
 
     const visibleSecondaryEngines = useMemo(() => {
+        const byId = new Map(SECONDARY_ENGINES.map((eng) => [eng.id, eng]));
         const group = ENGINE_GROUPS.find((g) => g.id === engineGroup);
-        if (!group || !group.ids) return SECONDARY_ENGINES;
-        return SECONDARY_ENGINES.filter((eng) => group.ids.includes(eng.id));
+        if (!group || !group.ids) {
+            const ordered = ORDERED_ALL_SECONDARY_IDS.map((id) => byId.get(id)).filter(Boolean);
+            const remaining = SECONDARY_ENGINES.filter((eng) => !ORDERED_ALL_SECONDARY_IDS.includes(eng.id));
+            return [...ordered, ...remaining];
+        }
+        return group.ids.map((id) => byId.get(id)).filter(Boolean);
     }, [engineGroup, ENGINE_GROUPS]);
+
+    const handleJumpToEngine = useCallback((targetEngineId) => {
+        if (!targetEngineId || !SECONDARY_ENGINES.some((e) => e.id === targetEngineId)) return;
+        const currentGroup = ENGINE_GROUPS.find((g) => g.id === engineGroup);
+        if (currentGroup?.ids && !currentGroup.ids.includes(targetEngineId)) {
+            setEngineGroup('all');
+        }
+        setActiveEngine(targetEngineId);
+        if (secondarySectionRef.current && typeof secondarySectionRef.current.scrollIntoView === 'function') {
+            secondarySectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }, [ENGINE_GROUPS, engineGroup]);
 
     useEffect(() => {
         if (visibleSecondaryEngines.length > 0 && !visibleSecondaryEngines.some((eng) => eng.id === activeEngine)) {
@@ -1206,10 +1262,27 @@ export default React.memo(function EvolutionChart({
         return targetScore;
     }, [focusCategory?.minCutoff, focusMin, focusMax, targetScore, maxScore, minScore]);
 
+    const getCategoryExamWeight = useCallback(
+        (cat) => sanitizeWeightUnit(effectiveMcWeights?.[cat?.id] ?? effectiveMcWeights?.[cat?.name] ?? cat?.weight, 1),
+        [effectiveMcWeights]
+    );
+
+    const hasPositiveWeightCategory = useMemo(
+        () => categories.some((cat) => cat && getCategoryExamWeight(cat) > 0),
+        [categories, getCategoryExamWeight]
+    );
+
     const categoryLevels = useCategoryLevels(categories, timeline, 'bayesian', maxScore, minScore);
 
     const subjectAggData = useSubjectAggData({
-        categories, showOnlyFocus, focusCategory, timeWindow, maxScore, minScore
+        categories,
+        showOnlyFocus,
+        focusCategory,
+        timeWindow,
+        maxScore,
+        minScore,
+        mcWeights: effectiveMcWeights,
+        studyDay: effectiveStudyDay,
     });
 
     const safeGlobalMetrics = useMemo(() => {
@@ -1246,7 +1319,7 @@ export default React.memo(function EvolutionChart({
         if (timeWindow === 'all') return null;
         const days = Number.parseInt(String(timeWindow), 10);
         if (!Number.isFinite(days) || days <= 0) return null;
-        const todayKey = getDateKey(new Date());
+        const todayKey = effectiveStudyDay;
         const todayNoon = todayKey ? parseNoonLocal(todayKey) : new Date();
         const currStartNoon = todayNoon ? addDaysNoon(todayNoon, -days) : null;
         const prevStartNoon = todayNoon ? addDaysNoon(todayNoon, -(days * 2)) : null;
@@ -1256,7 +1329,9 @@ export default React.memo(function EvolutionChart({
 
         const targetCats = (showOnlyFocus && focusCategory?.id != null)
             ? categories.filter((c) => c && isSameId(c.id, focusCategory.id))
-            : categories;
+            : (hasPositiveWeightCategory
+                ? categories.filter((c) => c && getCategoryExamWeight(c) > 0)
+                : categories);
 
         let realQ = 0;
         let realC = 0;
@@ -1271,8 +1346,9 @@ export default React.memo(function EvolutionChart({
             const rawHist = cat.simuladoStats?.history;
             const list = (Array.isArray(rawHist) ? rawHist : Object.values(rawHist || {})).filter(Boolean);
             list.forEach((h) => {
-                if (!h || h.valid === false || h.validated === false) return;
+                if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return;
                 const dk = getDateKey(h.date || h.createdAt);
+                if (todayKey && dk && dk > todayKey) return;
                 const ms = dk ? toDateMs(dk) : NaN;
                 if (!Number.isFinite(ms) || ms < prevStartMs || ms >= currStartMs) return;
 
@@ -1316,7 +1392,7 @@ export default React.memo(function EvolutionChart({
             accuracy: ((realC + synthC) / combinedQ) * 100,
             days,
         };
-    }, [timeWindow, categories, showOnlyFocus, focusCategory, maxScore, minScore, isSameId]);
+    }, [timeWindow, categories, showOnlyFocus, focusCategory, maxScore, minScore, isSameId, effectiveStudyDay, hasPositiveWeightCategory, getCategoryExamWeight]);
 
     const { mcLoading, activeMcResult, activeMcProjectionSeries } = useEvolutionMC({
         focusCategory, categoryLevels, projectDays, targetScore, minScore, maxScore, activeEngine
@@ -1349,7 +1425,7 @@ export default React.memo(function EvolutionChart({
                     const ms = toDateMs(item.date);
                     return Number.isNaN(ms) ? Number.NaN : ms;
                 };
-                const todayKey = getDateKey(new Date());
+                const todayKey = effectiveStudyDay;
                 const todayNoon = todayKey ? parseNoonLocal(todayKey) : new Date();
                 const cutoffDate = todayNoon ? addDaysNoon(todayNoon, -days) : null;
                 const limit = cutoffDate ? toDateMs(getDateKey(cutoffDate)) : NaN;
@@ -1360,7 +1436,7 @@ export default React.memo(function EvolutionChart({
             }
         }
         return { result, future };
-    }, [chartData, timeWindow]);
+    }, [chartData, timeWindow, effectiveStudyDay]);
 
     // 2. Determinar a chave de downsampling (memoizada separadamente)
     const primaryKey = useMemo(() => {
@@ -1411,7 +1487,7 @@ export default React.memo(function EvolutionChart({
             if (timeWindow === "all" || !list.length) return list;
             const days = Number.parseInt(timeWindow, 10);
             if (!Number.isFinite(days) || days <= 0) return list;
-            const todayKey = getDateKey(new Date());
+            const todayKey = effectiveStudyDay;
             const todayNoon = todayKey ? parseNoonLocal(todayKey) : new Date();
             const cutoffNoon = todayNoon ? addDaysNoon(todayNoon, -days) : null;
             const limit = cutoffNoon ? toDateMs(getDateKey(cutoffNoon)) : NaN;
@@ -1510,7 +1586,7 @@ export default React.memo(function EvolutionChart({
         if (!showOnlyFocus && globalDays >= 2) return globalList;
         if (fallbackList.length > 0) return fallbackList;
         return synth;
-    }, [monteCarloHistoryArray, timeWindow, filteredHistoricalData, focusCategory?.id, showOnlyFocus, minScore, maxScore, targetScore, focusMin, focusMax, focusTarget, activeMcResult]);
+    }, [monteCarloHistoryArray, timeWindow, filteredHistoricalData, focusCategory?.id, showOnlyFocus, minScore, maxScore, targetScore, focusMin, focusMax, focusTarget, activeMcResult, effectiveStudyDay]);
 
     const latestMetricsByCat = useMemo(() => {
         const map = {};
@@ -1563,9 +1639,13 @@ export default React.memo(function EvolutionChart({
     }, [historicalData.result, activeCategories]);
 
     const radarData = useMemo(() => {
-        const baseCats = Array.isArray(activeCategories) ? activeCategories : [];
+        const rawActive = Array.isArray(activeCategories) ? activeCategories : [];
+        const weightedActive = hasPositiveWeightCategory
+            ? rawActive.filter(c => c && getCategoryExamWeight(c) > 0)
+            : rawActive;
+        const baseCats = weightedActive.length > 0 ? weightedActive : rawActive;
         const sourceCats = (showOnlyFocus && focusCategory?.id != null)
-            ? baseCats.filter(c => isSameId(c?.id, focusCategory.id))
+            ? rawActive.filter(c => isSameId(c?.id, focusCategory.id))
             : baseCats;
         if (!sourceCats || !sourceCats.length) return [];
         const globalMin = hasValidNumber(minScore) ? Number(minScore) : 0;
@@ -1601,7 +1681,7 @@ export default React.memo(function EvolutionChart({
                 meta
             };
         }).filter(Boolean);
-    }, [activeCategories, showOnlyFocus, focusCategory?.id, timeWindow, studyDay, targetScore, categoryLevels, minScore, maxScore, isSameId]);
+    }, [activeCategories, showOnlyFocus, focusCategory?.id, timeWindow, studyDay, targetScore, categoryLevels, minScore, maxScore, isSameId, hasPositiveWeightCategory, getCategoryExamWeight]);
 
 const focusHistoricalCutoffs = useMemo(() => {
     if (!Array.isArray(historicalCutoffs) || historicalCutoffs.length === 0) return EMPTY_ARRAY;
@@ -1698,7 +1778,10 @@ const statusList = useMemo(() => {
         examDurationMinutes,
         examTotalQuestions,
         timeWindow,
-        showOnlyFocus
+        showOnlyFocus,
+        mcWeights: effectiveMcWeights,
+        examStatus,
+        studyDay: effectiveStudyDay
     });
 }, [
     timeline,
@@ -1719,7 +1802,10 @@ const statusList = useMemo(() => {
     examDurationMinutes,
     examTotalQuestions,
     timeWindow,
-    showOnlyFocus
+    showOnlyFocus,
+    effectiveMcWeights,
+    examStatus,
+    effectiveStudyDay
 ]);
 
 const selectedStatus = useMemo(() => {
@@ -1727,8 +1813,118 @@ const selectedStatus = useMemo(() => {
     return statusList.find((s) => s.id === selectedStatusId) || null;
 }, [statusList, selectedStatusId]);
 
+const { globalStatuses, focusStatuses, statusHealthCounts } = useMemo(() => {
+    const list = Array.isArray(statusList) ? statusList : [];
+    const globalItems = [];
+    const focusItems = [];
+    let ideal = 0;
+    let warning = 0;
+    let risk = 0;
+    list.forEach((s) => {
+        if (s.scope === 'global') globalItems.push(s);
+        else focusItems.push(s);
+        if (s.tone === 'success' || s.tone === 'progress') ideal++;
+        else if (s.tone === 'warning') warning++;
+        else if (s.tone === 'danger' || s.tone === 'critical') risk++;
+    });
+    return {
+        globalStatuses: globalItems,
+        focusStatuses: focusItems,
+        statusHealthCounts: { ideal, warning, risk },
+    };
+}, [statusList]);
+
+const disciplineStatusSummary = useMemo(() => {
+    let onTarget = 0;
+    let warning = 0;
+    let critical = 0;
+    let p0Count = 0;
+    const gMin = hasValidNumber(minScore) ? Number(minScore) : 0;
+    const gMax = hasValidNumber(maxScore) && Number(maxScore) > gMin ? Number(maxScore) : Math.max(100, gMin + 100);
+    const gRange = Math.max(1e-9, gMax - gMin);
+
+    activeCategories.forEach((cat) => {
+        if (!cat) return;
+        const isP0 = hasPositiveWeightCategory && getCategoryExamWeight(cat) <= 0;
+        if (isP0) {
+            p0Count++;
+            return;
+        }
+        const lvlRaw = categoryLevels[cat.id];
+        if (!hasValidNumber(lvlRaw)) return;
+        const val = Number(lvlRaw);
+        const cMax = hasValidNumber(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : gMax;
+        const cMin = hasValidNumber(cat.minScore) ? Math.min(Number(cat.minScore), cMax) : gMin;
+        const cRange = Math.max(1e-9, cMax - cMin);
+        const effTarget = hasValidNumber(cat.minCutoff) && Number(cat.minCutoff) > cMin
+            ? Math.min(cMax, Number(cat.minCutoff))
+            : (hasValidNumber(targetScore)
+                ? (Number(targetScore) <= cMax && Number(targetScore) >= cMin && cMax === gMax && cMin === gMin
+                    ? Number(targetScore)
+                    : cMin + ((Number(targetScore) - gMin) / gRange) * cRange)
+                : cMin + cRange * 0.8);
+        const midFloor = cMin + (effTarget - cMin) * 0.75;
+        if (val >= effTarget) onTarget++;
+        else if (val >= midFloor) warning++;
+        else critical++;
+    });
+
+    return { onTarget, warning, critical, p0Count };
+}, [activeCategories, categoryLevels, minScore, maxScore, targetScore, hasPositiveWeightCategory, getCategoryExamWeight]);
+
 const engine = ENGINES_WITH_GUIDE.find((e) => e.id === activeEngine) || ENGINES_WITH_GUIDE[0];
 const ActiveEngineIcon = ENGINE_ICONS[engine.id] || BarChart3;
+
+const activeChartScopeInfo = useMemo(() => {
+    const focusName = focusCategory?.name || 'Disciplina selecionada';
+    if (activeEngine === 'compare') {
+        return { isFocus: true, label: `Foco: ${focusName}` };
+    }
+    if (activeEngine === 'mc_density') {
+        const fromFocus = Boolean(effectiveMcHistoryData?.[0]?.__fromFocus);
+        return {
+            isFocus: fromFocus,
+            label: fromFocus ? `Foco: ${focusName}` : 'Concurso Completo',
+        };
+    }
+    if (activeEngine === 'correlation_regimes') {
+        return { isFocus: false, label: 'Concurso Completo' };
+    }
+    if (activeEngine === 'tornado_whatif') {
+        return {
+            isFocus: Boolean(showOnlyFocus && focusCategory),
+            label: showOnlyFocus && focusCategory ? `Destaque: ${focusName}` : 'Concurso Completo',
+        };
+    }
+    return {
+        isFocus: Boolean(showOnlyFocus && focusCategory),
+        label: showOnlyFocus && focusCategory ? `Foco: ${focusName}` : 'Concurso Completo',
+    };
+}, [activeEngine, focusCategory, showOnlyFocus, effectiveMcHistoryData]);
+
+const bayesianPrecisionInfo = useMemo(() => {
+    if (!Array.isArray(timeline) || timeline.length === 0) {
+        return { sampleText: '0 dias', precisionText: 'Sem amostra' };
+    }
+    const sampleText = `${timeline.length} ${timeline.length === 1 ? 'dia' : 'dias'}`;
+    if (focusCategory?.id != null) {
+        for (let i = timeline.length - 1; i >= 0; i--) {
+            const low = timeline[i]?.[`bay_ci_low_${focusCategory.id}`];
+            const high = timeline[i]?.[`bay_ci_high_${focusCategory.id}`];
+            if (hasValidNumber(low) && hasValidNumber(high)) {
+                const half = Math.abs(Number(high) - Number(low)) / 2;
+                return {
+                    sampleText,
+                    precisionText: `±${formatValue(half)}${resolvedFocusUnit}`,
+                };
+            }
+        }
+    }
+    return {
+        sampleText,
+        precisionText: timeline.length >= 2 ? 'Ativo' : 'Em calibração',
+    };
+}, [timeline, focusCategory?.id, resolvedFocusUnit]);
 
 const activeTargetDisplay = showOnlyFocus ? focusTarget : targetScore;
 const activeScaleMin = showOnlyFocus ? focusMin : minScore;
@@ -1928,6 +2124,20 @@ return (
                     <span>{showOnlyFocus ? 'Apenas Foco' : 'Ver todas'}</span>
                 </button>
 
+                {(showOnlyFocus || timeWindow !== 'all') && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setShowOnlyFocus(false);
+                            setTimeWindow('all');
+                        }}
+                        className="shrink-0 inline-flex items-center justify-center gap-1 px-2.5 h-[36px] rounded-xl text-xs font-bold border border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 transition-all active:scale-[0.985]"
+                        title="Restaurar visão completa do concurso e todo o histórico"
+                    >
+                        <span>Limpar filtros</span>
+                    </button>
+                )}
+
                 <div className="flex flex-col items-end">
                     <button
                         type="button"
@@ -2022,7 +2232,7 @@ return (
             })()}
         </motion.div>
 
-        {/* Status inteligente — painel enxuto sem redundância com os KPIs */}
+        {/* Status inteligente — organizado por escopo (Panorama do Concurso vs Disciplina em Foco) */}
         <motion.div
             variants={itemVariants}
             className="rounded-2xl border border-white/[0.08] bg-slate-900/65 backdrop-blur-xl px-4 py-3.5 shadow-[0_12px_36px_-18px_rgba(0,0,0,0.65)] space-y-3"
@@ -2032,8 +2242,28 @@ return (
                     <h2 className="text-xs font-black text-slate-200 uppercase tracking-wider">
                         Status inteligente do desempenho
                     </h2>
-                    <span className="hidden sm:inline text-xs text-slate-400">
-                        · Clique em qualquer indicador para abrir o diagnóstico
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {statusHealthCounts.ideal > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 tabular-nums">
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                {statusHealthCounts.ideal} {statusHealthCounts.ideal === 1 ? 'ideal' : 'ideais'}
+                            </span>
+                        )}
+                        {statusHealthCounts.warning > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/12 text-amber-300 border border-amber-500/25 tabular-nums">
+                                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                                {statusHealthCounts.warning} atenção
+                            </span>
+                        )}
+                        {statusHealthCounts.risk > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/12 text-rose-300 border border-rose-500/25 tabular-nums">
+                                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                                {statusHealthCounts.risk} {statusHealthCounts.risk === 1 ? 'prioridade' : 'prioridades'}
+                            </span>
+                        )}
+                    </div>
+                    <span className="hidden lg:inline text-xs text-slate-400">
+                        · Clique em qualquer indicador para diagnóstico e gráfico
                     </span>
                 </div>
 
@@ -2066,7 +2296,7 @@ return (
             </div>
 
             {statusViewMode === 'guide' ? (
-                <div className="space-y-3">
+                <div className="space-y-4" role="status" aria-live="polite">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 rounded-xl bg-slate-950/50 border border-white/[0.06] text-[11px] text-slate-400">
                         <span className="font-bold uppercase tracking-wider text-slate-300">Cores:</span>
                         <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-400" /><strong className="text-emerald-300">Verde</strong> = Ideal / na meta</span>
@@ -2074,50 +2304,163 @@ return (
                         <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-400" /><strong className="text-rose-300">Vermelho</strong> = Risco / prioridade</span>
                         <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-sky-400" /><strong className="text-sky-300">Azul/Roxo</strong> = Tendência / referência</span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3" role="status" aria-live="polite">
-                        {statusList.map((status) => (
-                            <StatusPill
-                                key={status.id}
-                                variant="card"
-                                label={status.label}
-                                value={status.value}
-                                tone={status.tone}
-                                icon={status.icon}
-                                help={status.help}
-                                statusText={status.statusText}
-                                scopeLabel={status.scopeLabel}
-                                howToRead={status.howToRead}
-                                scaleGuide={status.scaleGuide}
-                                actionHint={status.actionHint}
-                                isSelected={selectedStatusId === status.id}
-                                onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
-                            />
-                        ))}
-                    </div>
+
+                    {globalStatuses.length > 0 && (
+                        <div className="space-y-2">
+                            <div className="flex items-center gap-2 px-1">
+                                <Layers size={13} className="text-indigo-400 shrink-0" />
+                                <span className="text-[11px] font-black uppercase tracking-wider text-indigo-200">
+                                    Panorama do Concurso
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                    · Indicadores gerais da prova
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                                {globalStatuses.map((status) => (
+                                    <StatusPill
+                                        key={status.id}
+                                        variant="card"
+                                        label={status.label}
+                                        value={status.value}
+                                        tone={status.tone}
+                                        icon={status.icon}
+                                        help={status.help}
+                                        statusText={status.statusText}
+                                        scopeLabel={status.scopeLabel}
+                                        howToRead={status.howToRead}
+                                        scaleGuide={status.scaleGuide}
+                                        actionHint={status.actionHint}
+                                        isSelected={selectedStatusId === status.id}
+                                        onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {focusStatuses.length > 0 && (
+                        <div className="space-y-2">
+                            <div className="flex items-center gap-2 px-1">
+                                <Target size={13} className="text-pink-400 shrink-0" />
+                                <span className="text-[11px] font-black uppercase tracking-wider text-pink-200">
+                                    Disciplina em Foco{focusCategory?.name ? `: ${focusCategory.name}` : ''}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                    · Domínio, tendência e risco da matéria selecionada
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                                {focusStatuses.map((status) => (
+                                    <StatusPill
+                                        key={status.id}
+                                        variant="card"
+                                        label={status.label}
+                                        value={status.value}
+                                        tone={status.tone}
+                                        icon={status.icon}
+                                        help={status.help}
+                                        statusText={status.statusText}
+                                        scopeLabel={status.scopeLabel}
+                                        howToRead={status.howToRead}
+                                        scaleGuide={status.scaleGuide}
+                                        actionHint={status.actionHint}
+                                        isSelected={selectedStatusId === status.id}
+                                        onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {selectedStatus?.targetEngine && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-500/10 border border-indigo-400/30 px-3.5 py-2.5">
+                            <span className="text-xs text-indigo-100">
+                                Selecionado: <strong>{selectedStatus.label}</strong> ({selectedStatus.value})
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => handleJumpToEngine(selectedStatus.targetEngine)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-100 text-xs font-bold transition-colors"
+                            >
+                                <span>Ver no gráfico: {selectedStatus.targetEngineLabel}</span>
+                                <ArrowRight size={12} />
+                            </button>
+                        </div>
+                    )}
                 </div>
             ) : (
-                <div className="space-y-2.5" role="status" aria-live="polite">
-                    <div className="flex flex-wrap gap-2">
-                        {statusList.map((status) => (
-                            <StatusPill
-                                key={status.id}
-                                variant="pill"
-                                label={status.label}
-                                value={status.value}
-                                tone={status.tone}
-                                icon={status.icon}
-                                help={status.help}
-                                statusText={status.statusText}
-                                howToRead={status.howToRead}
-                                scaleGuide={status.scaleGuide}
-                                isSelected={selectedStatus?.id === status.id}
-                                onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
-                            />
-                        ))}
+                <div className="space-y-3" role="status" aria-live="polite">
+                    <div className={`grid grid-cols-1 ${globalStatuses.length > 0 && focusStatuses.length > 0 ? 'xl:grid-cols-12' : ''} gap-3`}>
+                        {globalStatuses.length > 0 && (
+                            <div className={`${focusStatuses.length > 0 ? 'xl:col-span-5' : ''} rounded-xl border border-white/[0.06] bg-slate-950/45 p-3 space-y-2`}>
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-indigo-300">
+                                        <Layers size={12} className="text-indigo-400" />
+                                        Panorama do Concurso
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                        Visão geral
+                                    </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {globalStatuses.map((status) => (
+                                        <StatusPill
+                                            key={status.id}
+                                            variant="pill"
+                                            label={status.label}
+                                            value={status.value}
+                                            tone={status.tone}
+                                            icon={status.icon}
+                                            help={status.help}
+                                            statusText={status.statusText}
+                                            howToRead={status.howToRead}
+                                            scaleGuide={status.scaleGuide}
+                                            isSelected={selectedStatus?.id === status.id}
+                                            onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
+                                        />
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {focusStatuses.length > 0 && (
+                            <div className={`${globalStatuses.length > 0 ? 'xl:col-span-7' : ''} rounded-xl border border-pink-400/15 bg-slate-950/45 p-3 space-y-2`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-pink-300 min-w-0">
+                                        <Target size={12} className="text-pink-400 shrink-0" />
+                                        <span className="truncate">
+                                            Disciplina em Foco{focusCategory?.name ? `: ${focusCategory.name}` : ''}
+                                        </span>
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                        Meta {formatValue(focusTarget)}{resolvedFocusUnit}
+                                    </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {focusStatuses.map((status) => (
+                                        <StatusPill
+                                            key={status.id}
+                                            variant="pill"
+                                            label={status.label}
+                                            value={status.value}
+                                            tone={status.tone}
+                                            icon={status.icon}
+                                            help={status.help}
+                                            statusText={status.statusText}
+                                            howToRead={status.howToRead}
+                                            scaleGuide={status.scaleGuide}
+                                            isSelected={selectedStatus?.id === status.id}
+                                            onClick={() => setSelectedStatusId((prev) => (prev === status.id ? null : status.id))}
+                                        />
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {selectedStatus && (
-                        <div className="rounded-xl border border-indigo-400/25 bg-slate-950/65 p-3.5 space-y-2">
+                        <div className="rounded-xl border border-indigo-400/25 bg-slate-950/65 p-3.5 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-xs font-black uppercase tracking-wider text-slate-100">
@@ -2129,7 +2472,7 @@ return (
                                         </span>
                                     )}
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                     {selectedStatus.statusText && (
                                         <span className="text-[11px] font-bold text-indigo-200 bg-indigo-500/15 border border-indigo-400/30 px-2.5 py-0.5 rounded-full">
                                             {selectedStatus.statusText}
@@ -2138,6 +2481,16 @@ return (
                                     <span className="text-sm font-black font-mono tabular-nums text-white">
                                         {selectedStatus.value}
                                     </span>
+                                    {selectedStatus.targetEngine && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleJumpToEngine(selectedStatus.targetEngine)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold transition-colors"
+                                        >
+                                            <span>Ver no gráfico: {selectedStatus.targetEngineLabel}</span>
+                                            <ArrowRight size={11} />
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                             <p className="text-xs text-slate-200 leading-relaxed">
@@ -2163,16 +2516,38 @@ return (
             )}
         </motion.div>
 
-        {/* Carrossel de Disciplinas — mask-image real (sem faixas escuras artificiais) + sparkline */}
+        {/* Carrossel de Disciplinas — resumo rápido de status + sparkline */}
         <motion.div variants={itemVariants} className="relative z-0">
-            <div className="flex items-center justify-between mb-2 px-1">
-                <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2 px-1">
+                <div className="flex flex-wrap items-center gap-2">
                     <p className="text-xs text-slate-200 uppercase font-black tracking-wider">
                         Nível por disciplina
                     </p>
                     <span className="text-[11px] font-medium text-slate-400 hidden sm:inline">
                         · {activeCategories.length} {activeCategories.length === 1 ? 'matéria' : 'matérias'} · clique para focar
                     </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {disciplineStatusSummary.onTarget > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 tabular-nums">
+                                {disciplineStatusSummary.onTarget} na meta
+                            </span>
+                        )}
+                        {disciplineStatusSummary.warning > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/12 text-amber-300 border border-amber-500/25 tabular-nums">
+                                {disciplineStatusSummary.warning} atenção
+                            </span>
+                        )}
+                        {disciplineStatusSummary.critical > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/12 text-rose-300 border border-rose-500/25 tabular-nums">
+                                {disciplineStatusSummary.critical} {disciplineStatusSummary.critical === 1 ? 'crítica' : 'críticas'}
+                            </span>
+                        )}
+                        {disciplineStatusSummary.p0Count > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800/80 text-slate-300 border border-slate-600/45 tabular-nums">
+                                {disciplineStatusSummary.p0Count} P0
+                            </span>
+                        )}
+                    </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                     <button
@@ -2223,6 +2598,8 @@ return (
                                 unit={cardUnit}
                                 maxScore={maxScore}
                                 minScore={minScore}
+                                studyDay={effectiveStudyDay}
+                                isZeroWeight={hasPositiveWeightCategory && getCategoryExamWeight(cat) <= 0}
                             />
                         </div>
                     );
@@ -2238,7 +2615,17 @@ return (
                         <Brain size={18} />
                     </div>
                     <div>
-                        <h3 className="text-base sm:text-lg font-black text-slate-100 tracking-tight">Evolução do domínio real</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base sm:text-lg font-black text-slate-100 tracking-tight">Evolução do domínio real</h3>
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${showOnlyFocus && focusCategory
+                                    ? 'bg-amber-500/15 text-amber-200 border-amber-400/35'
+                                    : 'bg-emerald-500/12 text-emerald-200 border-emerald-400/30'
+                                }`}>
+                                {showOnlyFocus && focusCategory
+                                    ? `Foco: ${focusCategory.name}`
+                                    : `Concurso Completo (${activeCategories.length})`}
+                            </span>
+                        </div>
                         <p className="text-[11px] text-emerald-400/85 font-semibold tracking-wide mt-0.5">
                             Histórico bayesiano e intervalo de confiança (95%)
                         </p>
@@ -2316,8 +2703,8 @@ return (
             </div>
         </motion.div>
 
-        {/* TABS E GRÁFICOS SECUNDÁRIOS — navegação lateral no desktop (xl:) + scroll com setas no mobile */}
-        <motion.div variants={itemVariants} className="relative z-10">
+        {/* TABS E GRÁFICOS SECUNDÁRIOS — navegação lateral categorizada no desktop (xl:) + scroll com setas no mobile */}
+        <motion.div ref={secondarySectionRef} variants={itemVariants} className="relative z-10">
             <div
                 className="relative z-10 rounded-2xl border border-white/[0.08] bg-slate-900/65 backdrop-blur-2xl p-4 sm:p-5 w-full min-w-0 transition-all duration-300 overflow-visible"
                 style={{ boxShadow: `0 12px 40px -20px ${engine.color}38, inset 0 1px 0 0 rgba(255,255,255,0.04)` }}
@@ -2384,62 +2771,77 @@ return (
                             >
                                 {(() => {
                                     const hasActiveTabInList = visibleSecondaryEngines.some((e) => e.id === activeEngine);
+                                    let lastRenderedSection = null;
                                     return visibleSecondaryEngines.map((eng, idx, arr) => {
                                         const active = activeEngine === eng.id;
                                         const isKeyboardStop = active || (!hasActiveTabInList && idx === 0);
                                         const TabIcon = ENGINE_ICONS[eng.id] || BarChart3;
+                                        const sectionTitle = engineGroup === 'all' ? ENGINE_SECTION_TITLE_BY_ID[eng.id] : null;
+                                        const showSectionHeader = Boolean(sectionTitle && sectionTitle !== lastRenderedSection);
+                                        if (showSectionHeader) {
+                                            lastRenderedSection = sectionTitle;
+                                        }
                                         return (
-                                            <button
-                                                type="button"
-                                                role="tab"
-                                                id={`engine-tab-${eng.id}`}
-                                                aria-selected={active}
-                                                aria-controls={`engine-panel-${eng.id}`}
-                                                key={eng.id}
-                                                ref={(el) => {
-                                                    if (el) engineTabRefs.current.set(eng.id, el);
-                                                    else engineTabRefs.current.delete(eng.id);
-                                                }}
-                                                onClick={() => setActiveEngine(eng.id)}
-                                                onKeyDown={(e) => {
-                                                    const activate = (id) => {
-                                                        setActiveEngine(id);
-                                                        focusEngineTab(id);
-                                                    };
+                                            <React.Fragment key={eng.id}>
+                                                {showSectionHeader && (
+                                                    <div
+                                                        aria-hidden="true"
+                                                        className={`hidden xl:flex items-center justify-between px-2.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500 select-none ${idx > 0 ? 'pt-3 mt-1 border-t border-white/[0.06]' : 'pt-1'}`}
+                                                    >
+                                                        <span>{sectionTitle}</span>
+                                                    </div>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    role="tab"
+                                                    id={`engine-tab-${eng.id}`}
+                                                    aria-selected={active}
+                                                    aria-controls={`engine-panel-${eng.id}`}
+                                                    ref={(el) => {
+                                                        if (el) engineTabRefs.current.set(eng.id, el);
+                                                        else engineTabRefs.current.delete(eng.id);
+                                                    }}
+                                                    onClick={() => setActiveEngine(eng.id)}
+                                                    onKeyDown={(e) => {
+                                                        const activate = (id) => {
+                                                            setActiveEngine(id);
+                                                            focusEngineTab(id);
+                                                        };
 
-                                                    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-                                                        e.preventDefault();
-                                                        activate(arr[(idx + 1) % arr.length].id);
-                                                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-                                                        e.preventDefault();
-                                                        activate(arr[(idx - 1 + arr.length) % arr.length].id);
-                                                    } else if (e.key === 'Home') {
-                                                        e.preventDefault();
-                                                        activate(arr[0].id);
-                                                    } else if (e.key === 'End') {
-                                                        e.preventDefault();
-                                                        activate(arr[arr.length - 1].id);
-                                                    }
-                                                }}
-                                                tabIndex={isKeyboardStop ? 0 : -1}
-                                            className={`shrink-0 relative group inline-flex items-center gap-2.5 px-3 py-2 rounded-lg transition-all duration-150 border text-xs font-bold whitespace-nowrap xl:w-full xl:justify-start ${active
-                                                    ? 'shadow-sm'
-                                                    : 'bg-transparent border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
-                                                }`}
-                                            style={active ? { backgroundColor: `${eng.color}1a`, borderColor: `${eng.color}4d`, color: eng.color } : {}}
-                                        >
-                                            {active && (
-                                                <span
-                                                    className="hidden xl:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
-                                                    style={{ backgroundColor: eng.color }}
-                                                    aria-hidden="true"
-                                                />
-                                            )}
-                                            <TabIcon size={14} className="shrink-0 opacity-90" aria-hidden="true" />
-                                            <span className="text-xs font-bold tracking-tight truncate">{eng.label}</span>
-                                        </button>
-                                    );
-                                });
+                                                        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                                                            e.preventDefault();
+                                                            activate(arr[(idx + 1) % arr.length].id);
+                                                        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                                                            e.preventDefault();
+                                                            activate(arr[(idx - 1 + arr.length) % arr.length].id);
+                                                        } else if (e.key === 'Home') {
+                                                            e.preventDefault();
+                                                            activate(arr[0].id);
+                                                        } else if (e.key === 'End') {
+                                                            e.preventDefault();
+                                                            activate(arr[arr.length - 1].id);
+                                                        }
+                                                    }}
+                                                    tabIndex={isKeyboardStop ? 0 : -1}
+                                                    className={`shrink-0 relative group inline-flex items-center gap-2.5 px-3 py-2 rounded-lg transition-all duration-150 border text-xs font-bold whitespace-nowrap xl:w-full xl:justify-start ${active
+                                                            ? 'shadow-sm'
+                                                            : 'bg-transparent border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                                                        }`}
+                                                    style={active ? { backgroundColor: `${eng.color}1a`, borderColor: `${eng.color}4d`, color: eng.color } : {}}
+                                                >
+                                                    {active && (
+                                                        <span
+                                                            className="hidden xl:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                                                            style={{ backgroundColor: eng.color }}
+                                                            aria-hidden="true"
+                                                        />
+                                                    )}
+                                                    <TabIcon size={14} className="shrink-0 opacity-90" aria-hidden="true" />
+                                                    <span className="text-xs font-bold tracking-tight truncate">{eng.label}</span>
+                                                </button>
+                                            </React.Fragment>
+                                        );
+                                    });
                                 })()}
                             </div>
 
@@ -2466,9 +2868,23 @@ return (
                                     <ActiveEngineIcon size={18} />
                                 </div>
                                 <div className="min-w-0">
-                                    <h4 className="font-black text-sm sm:text-base tracking-tight leading-snug" style={{ color: engine.color }}>
-                                        {engine.explain.titulo}
-                                    </h4>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <h4 className="font-black text-sm sm:text-base tracking-tight leading-snug" style={{ color: engine.color }}>
+                                            {engine.explain.titulo}
+                                        </h4>
+                                        {ENGINE_SECTION_TITLE_BY_ID[engine.id] && (
+                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/[0.06] text-slate-300 border border-white/[0.08]">
+                                                {ENGINE_SECTION_TITLE_BY_ID[engine.id]}
+                                            </span>
+                                        )}
+                                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${activeChartScopeInfo.isFocus
+                                                ? 'bg-pink-500/15 text-pink-200 border-pink-400/35'
+                                                : 'bg-indigo-500/15 text-indigo-200 border-indigo-400/30'
+                                            }`}>
+                                            {activeChartScopeInfo.isFocus ? <Target size={10} /> : <Layers size={10} />}
+                                            <span>{activeChartScopeInfo.label}</span>
+                                        </span>
+                                    </div>
                                     <p className="text-xs text-slate-400 mt-0.5 line-clamp-2 leading-relaxed">
                                         {engine.explain.simples}
                                     </p>
@@ -2521,6 +2937,8 @@ return (
                                     targetScore={showOnlyFocus ? focusTarget : targetScore}
                                     minScore={showOnlyFocus ? focusMin : minScore}
                                     maxScore={showOnlyFocus ? focusMax : maxScore}
+                                    studyDay={effectiveStudyDay}
+                                    mcWeights={effectiveMcWeights}
                                 />
                             ) : activeEngine === "time_spent" ? (
                                 <TimeSpentChart
@@ -3025,6 +3443,15 @@ return (
 
                         <div className="flex flex-col lg:flex-row gap-5 lg:items-center p-5 relative z-10">
                             <div className="flex-1 space-y-2.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-950/75 text-slate-300 border border-white/[0.09]">
+                                        <ActiveEngineIcon size={11} style={{ color: engine.color }} />
+                                        <span>Análise ativa: <strong className="text-white">{engine.label}</strong></span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/[0.05] text-slate-300 border border-white/[0.07]">
+                                        {activeChartScopeInfo.label}
+                                    </span>
+                                </div>
                                 <div className="flex items-start sm:items-center gap-3">
                                     <div className={`shrink-0 w-10 h-10 rounded-xl bg-slate-950/70 border border-white/[0.08] flex items-center justify-center text-lg ${colors.icon}`}>
                                         {insight.icon}
@@ -3072,9 +3499,15 @@ return (
                                     Diagnóstico sincronizado
                                 </span>
                                 <span className="inline-flex items-center gap-1.5">
-                                    Confiança do modelo:
+                                    Base amostral:
                                     <strong className="text-slate-200 font-mono tabular-nums bg-white/[0.06] px-1.5 py-0.5 rounded border border-white/[0.06]">
-                                        {timeline.length >= 2 ? `${Math.min(99.9, 85 + Math.min(14.9, timeline.length * 0.8)).toFixed(1)}%` : '—'}
+                                        {bayesianPrecisionInfo.sampleText}
+                                    </strong>
+                                </span>
+                                <span className="inline-flex items-center gap-1.5">
+                                    Margem IC 95%:
+                                    <strong className="text-slate-200 font-mono tabular-nums bg-white/[0.06] px-1.5 py-0.5 rounded border border-white/[0.06]">
+                                        {bayesianPrecisionInfo.precisionText}
                                     </strong>
                                 </span>
                                 {mcLoading && (
@@ -3155,6 +3588,8 @@ return (
                         showOnlyFocus={showOnlyFocus}
                         focusSubjectId={focusCategory?.id || focusSubjectId}
                         timeWindow={timeWindow}
+                        studyDay={effectiveStudyDay}
+                        mcWeights={effectiveMcWeights}
                         onGoToSimulados={() => navigate('/simulados')}
                     />
                 </div>

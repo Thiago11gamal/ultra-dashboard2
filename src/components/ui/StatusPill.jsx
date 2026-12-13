@@ -179,6 +179,11 @@ export const StatusPill = React.memo(function StatusPill({
       {value != null && value !== '' ? (
         <strong className="font-black font-mono tabular-nums">{value}</strong>
       ) : null}
+      {statusText ? (
+        <span className={`hidden sm:inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-bold leading-none ${styles.badge}`}>
+          {statusText}
+        </span>
+      ) : null}
     </PillTag>
   );
 });

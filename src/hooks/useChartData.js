@@ -11,7 +11,10 @@ const resolveCatGlobalWeight = (cat, weights) =>
 const isStrictNum = (v) =>
     v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
 
-const getHistoryArray = (cat) => Object.values(cat?.simuladoStats?.history || EMPTY_OBJECT).filter(Boolean).filter(r => r.valid !== false && r.validated !== false);
+const getHistoryArray = (cat) =>
+    Object.values(cat?.simuladoStats?.history || EMPTY_OBJECT)
+        .filter(Boolean)
+        .filter(r => r.valid !== false && r.validated !== false && r.source !== 'manual-error-notebook');
 const getHistoryDate = (entry) => entry?.date || entry?.createdAt || null;
 
 export function buildCumulativeStatsPerDate(history, sortedDates, maxScore = 100, minScore = 0, weight = 1) {
@@ -205,10 +208,13 @@ export function buildCumulativeStatsPerDate(history, sortedDates, maxScore = 100
     return dateToStats;
 }
 
-export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJECT, maxScore = 100, minScore = 0) {
+export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJECT, maxScore = 100, minScore = 0, studyDayInput = null) {
     const categories = Array.isArray(categoriesInput) ? categoriesInput : EMPTY_ARRAY;
     const safeMax = Math.max(1, Number(maxScore) || 100);
     const safeMin = Number.isFinite(Number(minScore)) ? Number(minScore) : 0;
+    const resolvedStudyDay = (typeof studyDayInput === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDayInput.trim()))
+        ? getDateKey(studyDayInput.trim())
+        : null;
 
     const categoriesVersion = useMemo(() => categories.map((cat) => {
         const history = getHistoryArray(cat);
@@ -287,7 +293,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
 
     const timeline = useMemo(() => {
         if (!activeCategories.length) return [];
-        const todayKey = getDateKey(new Date());
+        const todayKey = resolvedStudyDay || getDateKey(new Date());
         const allDatesSet = new Set();
         const historyByCat = new Map();
         activeCategories.forEach(cat => {
@@ -460,12 +466,12 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
 
         return dates.map(d => dataByDate[d]);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeCategories, weights, safeMax, safeMin, categoriesVersion]);
+    }, [activeCategories, weights, safeMax, safeMin, categoriesVersion, resolvedStudyDay]);
 
     const heatmapData = useMemo(() => {
         void categoriesVersion;
         if (!activeCategories.length) return { dates: [], rows: [] };
-        const todayKey = getDateKey(new Date());
+        const todayKey = resolvedStudyDay || getDateKey(new Date());
         const DAY_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
         const allDatesSet = new Set();
         const historyByCat = new Map();
@@ -585,7 +591,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
             return { cat, cells };
         });
         return { dates, rows };
-    }, [activeCategories, safeMax, safeMin, categoriesVersion]);
+    }, [activeCategories, safeMax, safeMin, categoriesVersion, resolvedStudyDay]);
 
     const globalMetrics = useMemo(() => {
         void categoriesVersion;
@@ -593,10 +599,12 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
         let totalCorrect = 0;
         let syntheticQuestions = 0;
         let syntheticCorrect = 0;
-        const todayKey = getDateKey(new Date());
+        const todayKey = resolvedStudyDay || getDateKey(new Date());
+        const positiveWeightCats = activeCategories.filter(cat => resolveCatGlobalWeight(cat, weights) > 0);
+        const metricsCategories = positiveWeightCats.length > 0 ? positiveWeightCats : activeCategories;
         let hasAnyNonFuture = false;
         if (todayKey) {
-            for (const cat of activeCategories) {
+            for (const cat of metricsCategories) {
                 if (getHistoryArray(cat).some(h => {
                     const dk = getDateKey(getHistoryDate(h));
                     return dk && dk <= todayKey;
@@ -606,7 +614,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
                 }
             }
         }
-        activeCategories.forEach(cat => {
+        metricsCategories.forEach(cat => {
             const { maxScore: catMax, minScore: catMin } = resolveCategoryScoreDomain(cat, safeMax, safeMin);
             const catRange = Math.max(1e-9, catMax - catMin);
             const toCatRatio = (score) => {
@@ -689,7 +697,7 @@ export function useChartData(categoriesInput = EMPTY_ARRAY, weights = EMPTY_OBJE
             syntheticCorrect: Number.isFinite(syntheticCorrect) ? syntheticCorrect : 0,
             globalAccuracy: Number.isFinite(globalAccuracy) ? globalAccuracy : 0
         };
-    }, [activeCategories, safeMax, safeMin, categoriesVersion]);
+    }, [activeCategories, weights, safeMax, safeMin, categoriesVersion, resolvedStudyDay]);
 
     return { activeCategories, timeline, heatmapData, globalMetrics };
 }

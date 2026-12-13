@@ -96,7 +96,9 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
     onSelectCategory,
     unit = '%',
     maxScore = 100,
-    minScore = 0
+    minScore = 0,
+    studyDay = null,
+    isZeroWeight = false
 }) {
     const globalMin = hasValidNumber(minScore) ? Number(minScore) : 0;
     const globalMax = hasValidNumber(maxScore) && Number(maxScore) > globalMin ? Number(maxScore) : Math.max(100, globalMin + 100);
@@ -115,10 +117,18 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
                 ? Number(target)
                 : safeMin + ((Number(target) - globalMin) / globalRange) * safeRange)
             : safeMin + safeRange * 0.8);
-    const ok = (val ?? safeMin) >= effectiveTarget;
+    const ok = hasLevel && val >= effectiveTarget;
     const midThreshold = safeMin + (effectiveTarget - safeMin) * 0.75;
-    const mid = (val ?? safeMin) >= midThreshold;
-    const statusColor = ok ? '#22c55e' : mid ? '#f59e0b' : '#ef4444';
+    const mid = hasLevel && val >= midThreshold;
+    const statusColor = !hasLevel ? '#64748b' : ok ? '#22c55e' : mid ? '#f59e0b' : '#ef4444';
+    const statusLabel = !hasLevel ? 'Sem dados' : ok ? 'Na meta' : mid ? 'Atenção' : 'Crítico';
+    const statusBadgeClass = !hasLevel
+        ? 'bg-slate-700/50 text-slate-300 border-slate-500/35'
+        : ok
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+            : mid
+                ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
+                : 'bg-rose-500/15 text-rose-300 border-rose-400/35';
     const catAccent = normalizeHexColor(cat?.color, '#6366f1');
 
     const handleClick = useCallback(() => {
@@ -133,9 +143,14 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
     if (!hasValidNumber(rawVal)) {
         const historyRaw = cat?.simuladoStats?.history;
         const rawList = Array.isArray(historyRaw) ? historyRaw : Object.values(historyRaw || {});
-        const validHistory = rawList.filter(h => h && h.valid !== false && h.validated !== false);
+        const validHistory = rawList.filter(
+            h => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook'
+        );
         if (validHistory.length > 0) {
-            const todayKey = getDateKey(new Date());
+            const explicitStudyDay = (typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim()))
+                ? getDateKey(studyDay.trim())
+                : null;
+            const todayKey = explicitStudyDay || getDateKey(new Date());
             const nonFutureHistory = todayKey
                 ? validHistory.filter(h => {
                     const dk = getDateKey(h?.date || h?.createdAt || h?.timestamp);
@@ -253,6 +268,14 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
                     </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                    {isZeroWeight && (
+                        <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border bg-slate-800/80 text-slate-300 border-slate-600/50"
+                            title="Disciplina com peso zero (P0) na nota ponderada da prova"
+                        >
+                            P0
+                        </span>
+                    )}
                     {isFocused && (
                         <span
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border"
@@ -266,11 +289,16 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
                             Foco
                         </span>
                     )}
-                    <div
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 transition-transform ${isFocused ? 'scale-110 ring-2 ring-offset-2 ring-offset-slate-900' : 'opacity-90 group-hover:opacity-100'}`}
-                        style={{ backgroundColor: statusColor, '--tw-ring-color': statusColor }}
-                        title={ok ? 'Na meta' : mid ? 'Em atenção' : 'Abaixo da meta'}
-                    />
+                    <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border whitespace-nowrap ${statusBadgeClass}`}
+                        title={!hasLevel ? 'Sem dados avaliados' : ok ? 'Na meta' : mid ? 'Em atenção' : 'Abaixo da meta'}
+                    >
+                        <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: statusColor }}
+                        />
+                        {statusLabel}
+                    </span>
                 </div>
             </div>
 

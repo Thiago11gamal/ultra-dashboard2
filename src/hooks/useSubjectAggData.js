@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { toDateMs, getDateKey } from '../utils/dateHelper';
 import { getSafeScore, getSyntheticTotal, resolveEffectiveCorrect, extractTopicsTotals } from '../utils/scoreHelper';
+import { sanitizeWeightUnit } from '../utils/weightedSubjectScore';
 
 const isStrictNum = (v) =>
   v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
@@ -9,13 +10,16 @@ const isStrictNum = (v) =>
  * Filtra um histórico por janela de tempo ('30' | '60' | '90' | 'all').
  * Movido do EvolutionChart.jsx (LOTE-05).
  */
-export function filterHistoryByTimeWindow(history, timeWindow) {
+export function filterHistoryByTimeWindow(history, timeWindow, studyDay = null) {
   const days = Number.parseInt(timeWindow, 10);
   const safeHistory = Array.isArray(history) ? history : Object.values(history || {});
-  const todayKey = getDateKey(new Date());
+  const explicitDay = typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim())
+    ? getDateKey(studyDay.trim())
+    : null;
+  const todayKey = explicitDay || getDateKey(new Date());
 
   const allDated = safeHistory.filter(Boolean).reduce((acc, h) => {
-    if (h?.valid === false || h?.validated === false) return acc;
+    if (h?.valid === false || h?.validated === false || h?.source === 'manual-error-notebook') return acc;
     const rawDate = h?.date || h?.createdAt;
     if (!rawDate) return acc;
     const key = getDateKey(rawDate);
@@ -47,15 +51,37 @@ export function filterHistoryByTimeWindow(history, timeWindow) {
  * Agregação por disciplina (questões, acertos, tempo) para os gráficos de
  * barras, radar e agilidade. Extraído do EvolutionChart.jsx (LOTE-05).
  */
-export function useSubjectAggData({ categories, showOnlyFocus, focusCategory, timeWindow, maxScore, minScore }) {
+export function useSubjectAggData({
+  categories,
+  showOnlyFocus,
+  focusCategory,
+  timeWindow,
+  maxScore,
+  minScore,
+  mcWeights = null,
+  studyDay = null,
+}) {
   const focusId = focusCategory?.id;
   return useMemo(() => {
     if (!Array.isArray(categories) || !categories.length) return [];
     const hasFocusId = focusId !== null && focusId !== undefined && String(focusId).trim() !== '';
+    const getCatWeight = (cat) =>
+      sanitizeWeightUnit(mcWeights?.[cat?.id] ?? mcWeights?.[cat?.name] ?? cat?.weight, 1);
+    const hasPositiveWeight = categories.some((cat) => cat && getCatWeight(cat) > 0);
+
     return categories
-      .filter((cat) => !showOnlyFocus || !hasFocusId || (cat?.id != null && String(cat.id) === String(focusId)))
+      .filter((cat) => {
+        if (!cat) return false;
+        if (showOnlyFocus && hasFocusId) {
+          return cat?.id != null && String(cat.id) === String(focusId);
+        }
+        if (hasPositiveWeight && getCatWeight(cat) <= 0) {
+          return false;
+        }
+        return true;
+      })
       .map((cat) => {
-        const history = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow)
+        const history = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow, studyDay)
           .filter((h) => h && h.materia !== 'Simulado Personalizado');
 
         const safeMin = isStrictNum(minScore) ? Number(minScore) : 0;
@@ -173,6 +199,10 @@ export function useSubjectAggData({ categories, showOnlyFocus, focusCategory, ti
           { ts: 0, tq: 0 }
         );
 
+        const combinedQ = realQ + synthQ;
+        const accuracyPct = combinedQ > 0 ? ((realC + synthC) / combinedQ) * 100 : null;
+        const avgTimePerQuestion = stats.tq > 0 && stats.ts > 0 ? stats.ts / stats.tq : null;
+
         const safeName = String(cat.name || 'Sem nome');
         const shortName = safeName.length > 30 ? safeName.substring(0, 28) + '…' : safeName;
         return {
@@ -188,11 +218,13 @@ export function useSubjectAggData({ categories, showOnlyFocus, focusCategory, ti
           timedQuestoes: stats.tq,
           acertos: totalCorrect,
           timeSpent: stats.ts,
+          avgTimePerQuestion,
+          accuracyPct,
           color: cat.color,
           id: cat.id
         };
       })
       .filter((d) => d.questoes > 0)
       .sort((a, b) => b.questoes - a.questoes);
-  }, [categories, showOnlyFocus, focusId, maxScore, minScore, timeWindow]);
+  }, [categories, showOnlyFocus, focusId, maxScore, minScore, timeWindow, mcWeights, studyDay]);
 }

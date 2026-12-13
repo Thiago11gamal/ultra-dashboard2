@@ -1,7 +1,8 @@
 import { formatValue } from './scoreHelper';
 import { getDateKey } from './dateHelper';
-import { addDaysNoon } from './parseNoonLocal';
+import { addDaysNoon, parseNoonLocal } from './parseNoonLocal';
 import { computeTrendStatus } from './trendStatus';
+import { sanitizeWeightUnit } from './weightedSubjectScore';
 
 export { computeTrendStatus };
 
@@ -48,10 +49,18 @@ export function computeEvolutionStatuses({
   timeWindow = 'all',
   examDurationMinutes = null,
   examTotalQuestions = null,
+  mcWeights = null,
+  examStatus = null,
+  studyDay = null,
   now = null
 }) {
   const statuses = [];
-  const refNow = (now instanceof Date && !Number.isNaN(now.getTime())) ? now : new Date();
+  const parsedStudyNoon = (typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim()))
+    ? parseNoonLocal(studyDay.trim())
+    : null;
+  const refNow = (now instanceof Date && !Number.isNaN(now.getTime()))
+    ? now
+    : (parsedStudyNoon instanceof Date && !Number.isNaN(parsedStudyNoon.getTime()) ? parsedStudyNoon : new Date());
 
   const safeMin = safeNum(minScore, 0);
   const safeMax = Math.max(safeMin + 1, safeNum(maxScore, 100));
@@ -137,6 +146,8 @@ export function computeEvolutionStatuses({
             : 'Abaixo da meta',
     scope: 'focus',
     scopeLabel: focusScopeLabel,
+    targetEngine: 'kalman_latent',
+    targetEngineLabel: 'Kalman Latente',
     howToRead: `Estima seu domínio real (modelo Bayesiano) na disciplina em foco (${windowLabel}), filtrando ruído de simulados isolados. Compare diretamente com a meta de ${fmtFocus(focusTarget)}.`,
     scaleGuide: `Verde: ≥ ${fmtFocus(focusTarget)} (na meta) · Amarelo: ${fmtFocus(warnFloorCurrent)} a ${fmtFocus(focusTarget)} · Vermelho: < ${fmtFocus(warnFloorCurrent)}.`,
     actionHint:
@@ -166,6 +177,8 @@ export function computeEvolutionStatuses({
         gap >= 0 ? 'Folga acima' : gapTone === 'warning' ? 'Quase lá' : 'Déficit alto',
       scope: 'focus',
       scopeLabel: focusScopeLabel,
+      targetEngine: 'subtopics',
+      targetEngineLabel: 'Raio-X de Assuntos',
       howToRead: `Mostra quantos pontos faltam (sinal −) ou sobram (sinal +) entre seu nível atual (${fmtFocus(current)}) e a meta (${fmtFocus(focusTarget)}).`,
       scaleGuide: `Verde: ≥ 0${effFocusUnit} (meta batida) · Amarelo: até −${formatValue(5 * focusScale)}${effFocusUnit} · Vermelho: abaixo de −${formatValue(5 * focusScale)}${effFocusUnit}.`,
       actionHint:
@@ -179,14 +192,16 @@ export function computeEvolutionStatuses({
   }
 
   // REFACTOR-TREND-01: usar computeTrendStatus centralizado
-  statuses.push(
-    computeTrendStatus(levelSeries, {
+  statuses.push({
+    ...computeTrendStatus(levelSeries, {
       formatValue,
       unit: effFocusUnit,
       scale: focusScale,
       scopeLabel: focusScopeLabel
-    })
-  );
+    }),
+    targetEngine: 'weekly_diff',
+    targetEngineLabel: 'Semanal'
+  });
 
   // Probabilidade Monte Carlo
   const probability = safeNum(activeMcResult?.probability, null);
@@ -204,6 +219,8 @@ export function computeEvolutionStatuses({
       statusText: p >= 70 ? 'Zona segura' : p >= 45 ? 'Disputa aberta' : 'Risco elevado',
       scope: 'focus',
       scopeLabel: focusScopeLabel,
+      targetEngine: 'tornado_whatif',
+      targetEngineLabel: 'Tornado & Risco',
       howToRead: `Percentual de cenários simulados (Monte Carlo) em que você atinge a meta (${fmtFocus(focusTarget)}) até a data da prova, levando em conta seu nível, ritmo e oscilação.`,
       scaleGuide: 'Verde: ≥ 70% (alta chance) · Amarelo: 45% a 69% (incerto) · Vermelho: < 45% (risco).',
       actionHint:
@@ -268,6 +285,8 @@ export function computeEvolutionStatuses({
       statusText: activeDays >= 8 ? 'Ritmo firme' : activeDays >= 4 ? 'Regular' : 'Baixa frequência',
       scope: showOnlyFocus && hasFocusId ? 'focus' : 'global',
       scopeLabel: showOnlyFocus && hasFocusId ? focusScopeLabel : 'Visão geral',
+      targetEngine: 'raw_weekly',
+      targetEngineLabel: 'Mapa de Calor',
       howToRead: 'Conta em quantos dias diferentes dos últimos 14 dias corridos você registrou pelo menos 1 simulado. Quanto maior o número, menor o risco de esquecimento.',
       scaleGuide: 'Verde: 8 a 14 dias ativos · Amarelo: 4 a 7 dias · Vermelho: 0 a 3 dias.',
       actionHint:
@@ -301,6 +320,8 @@ export function computeEvolutionStatuses({
         statusText: volTone === 'success' ? 'Muito estável' : volTone === 'warning' ? 'Oscilação moderada' : 'Alta oscilação',
         scope: 'focus',
         scopeLabel: focusScopeLabel,
+        targetEngine: 'consistency_boxplot',
+        targetEngineLabel: 'Consistência',
         howToRead: 'O símbolo σ (desvio padrão) mede o quanto suas últimas 3 a 5 notas brutas variaram entre si. Quanto menor o número, mais previsível será sua nota no dia da prova.',
         scaleGuide: `Verde: ≤ ${formatValue(volLow)}${volUnit} (estável) · Amarelo: até ${formatValue(volMid)}${volUnit} · Vermelho: > ${formatValue(volMid)}${volUnit} (efeito montanha-russa).`,
         actionHint:
@@ -335,6 +356,8 @@ export function computeEvolutionStatuses({
         statusText: uncTone === 'success' ? 'Alta precisão' : uncTone === 'warning' ? 'Em calibração' : 'Pouca amostra',
         scope: 'focus',
         scopeLabel: focusScopeLabel,
+        targetEngine: 'kalman_latent',
+        targetEngineLabel: 'Kalman Latente',
         howToRead: `Margem de erro do seu nível estimado (IC 95%: ${fmtFocus(ciLow)} a ${fmtFocus(ciHigh)}). Quanto menor o valor (±), mais certeza o motor estatístico tem sobre seu domínio real.`,
         scaleGuide: `Verde: ≤ ±${formatValue(uncGoodHalf)}${effFocusUnit} (alta certeza) · Amarelo: até ±${formatValue(uncWarnHalf)}${effFocusUnit} · Vermelho: > ±${formatValue(uncWarnHalf)}${effFocusUnit} (alta incerteza).`,
         actionHint:
@@ -346,10 +369,15 @@ export function computeEvolutionStatuses({
     }
   }
 
-  // Matérias abaixo da meta
+  // Matérias abaixo da meta (ignora disciplinas P0 com peso 0 quando há matérias com peso positivo)
   if (Array.isArray(categories) && categories.length > 0) {
+    const resolveCatWeight = (cat) =>
+      sanitizeWeightUnit(mcWeights?.[cat?.id] ?? mcWeights?.[cat?.name] ?? cat?.weight, 1);
+    const positiveWeightCategories = categories.filter((cat) => cat && resolveCatWeight(cat) > 0);
+    const evaluableCategories = positiveWeightCategories.length > 0 ? positiveWeightCategories : categories;
+
     let evaluatedCount = 0;
-    const below = categories.filter((cat) => {
+    const below = evaluableCategories.filter((cat) => {
       const catMin = safeNum(cat?.minScore, safeMin);
       const catMax = Math.max(catMin + 1, safeNum(cat?.maxScore, safeMax));
       const catRange = catMax - catMin;
@@ -395,7 +423,7 @@ export function computeEvolutionStatuses({
     }).length;
 
     const hasEvaluatedSubjects = evaluatedCount > 0;
-    const totalSubjectsDenom = hasEvaluatedSubjects ? evaluatedCount : categories.length;
+    const totalSubjectsDenom = hasEvaluatedSubjects ? evaluatedCount : evaluableCategories.length;
     const subjTone = !hasEvaluatedSubjects ? 'neutral' : (below === 0 ? 'success' : below <= 2 ? 'warning' : 'danger');
 
     statuses.push({
@@ -407,6 +435,8 @@ export function computeEvolutionStatuses({
       statusText: !hasEvaluatedSubjects ? 'Sem dados' : (below === 0 ? 'Todas seguras' : below <= 2 ? 'Atenção pontual' : 'Prioridade crítica'),
       scope: 'global',
       scopeLabel: 'Visão geral',
+      targetEngine: 'subtopics',
+      targetEngineLabel: 'Raio-X de Assuntos',
       howToRead: `Indica quantas das ${totalSubjectsDenom} disciplinas avaliadas estão abaixo da zona segura (mais de 5% abaixo da meta ou do corte mínimo da matéria).`,
       scaleGuide: 'Verde: 0 matérias em déficit · Amarelo: 1 ou 2 matérias · Vermelho: 3 ou mais matérias.',
       actionHint:
@@ -449,6 +479,8 @@ export function computeEvolutionStatuses({
     statusText: roundedVol >= 100 ? 'Volume forte' : roundedVol > 0 ? 'Em atividade' : 'Sem registro',
     scope: showOnlyFocus && hasFocusId ? 'focus' : 'global',
     scopeLabel: showOnlyFocus && hasFocusId ? focusScopeLabel : 'Visão geral',
+    targetEngine: 'today_vs_general',
+    targetEngineLabel: 'Hoje vs Geral',
     howToRead: 'Soma todas as questões registradas nos últimos 7 dias corridos. Garante que seus gráficos reflitam prática real e recente.',
     scaleGuide: 'Verde: > 0 questões na semana (ideal ≥ 100q globais) · Amarelo: 0 questões registradas nos últimos 7 dias.',
     actionHint:
@@ -485,6 +517,8 @@ export function computeEvolutionStatuses({
         statusText: trendStatus === 'up' ? 'Tração positiva' : trendStatus === 'down' ? 'Sinal de queda' : 'Ritmo constante',
         scope: 'focus',
         scopeLabel: focusScopeLabel,
+        targetEngine: 'compare',
+        targetEngineLabel: 'Raio-X + Monte Carlo',
         howToRead: 'Direção estrutural de longo prazo calculada pela regressão do motor estatístico (diferente da "Tendência", que olha apenas o curto prazo 3×3).',
         scaleGuide: 'Verde: Subindo (ganho estrutural) · Cinza: Estável (sem inclinação forte) · Vermelho: Caindo (perda estrutural).',
         actionHint:
@@ -510,7 +544,10 @@ export function computeEvolutionStatuses({
       const effTime = rawTime != null && rawTime > 0
         ? rawTime
         : (avgFallback != null && avgFallback > 0 && timedQ > 0 ? avgFallback * timedQ : 0);
-      const accuracyPct = safeNum(d?.accuracyPct, null);
+      const qCount = safeNum(d?.questoes, 0);
+      const cCount = safeNum(d?.acertos, null);
+      const derivedAcc = qCount > 0 && cCount != null ? (cCount / qCount) * 100 : null;
+      const accuracyPct = safeNum(d?.accuracyPct, derivedAcc);
       return { timedQ, effTime, accuracyPct };
     })
     .filter((d) => d.timedQ > 0 && d.effTime > 0);
@@ -553,6 +590,8 @@ export function computeEvolutionStatuses({
             : 'Ritmo lento',
         scope: showOnlyFocus && hasFocusId ? 'focus' : 'global',
         scopeLabel: showOnlyFocus && hasFocusId ? focusScopeLabel : 'Visão geral',
+        targetEngine: 'exam_pacing',
+        targetEngineLabel: 'Ritmo de Prova',
         howToRead: hasExamBudget
           ? `Média de segundos gastos por questão cronometrada, comparada ao ritmo alvo da sua prova (${fastLimit}s/q para ${totalQ}q em ${durMin} min).`
           : 'Média de segundos gastos por questão nos simulados cronometrados. Quanto menor (sem perder acerto), mais folga você terá no gabarito.',
@@ -579,37 +618,63 @@ export function computeEvolutionStatuses({
       statusText: 'Horizonte padrão (30d)',
       scope: 'global',
       scopeLabel: 'Calendário do concurso',
+      targetEngine: 'projection_fan',
+      targetEngineLabel: 'Cone Futuro',
       howToRead: 'Nenhuma data objetivo foi cadastrada neste concurso. As projeções usam um horizonte padrão de 30 dias.',
       scaleGuide: 'Azul: > 30 dias (construção de base) · Amarelo: 8 a 30 dias (revisão + simulados) · Vermelho: ≤ 7 dias (reta final).',
       actionHint: 'Defina a data da prova nas configurações do concurso para calibrar a contagem regressiva e as projeções.',
       help: 'Cadastre a data da prova para acompanhar os dias restantes.'
     });
   } else {
-    const effectiveDaysRaw = daysToExam !== null && daysToExam !== undefined ? safeNum(daysToExam, projectDays) : safeNum(projectDays, 30);
+    const rawNumericDays = daysToExam !== null && daysToExam !== undefined ? safeNum(daysToExam, null) : null;
+    const isPastExam = examStatus === 'past' || (rawNumericDays !== null && rawNumericDays < 0);
+    const effectiveDaysRaw = rawNumericDays !== null ? rawNumericDays : safeNum(projectDays, 30);
     const days = Math.max(0, Math.round(effectiveDaysRaw));
-    const examTone = days <= 7 ? 'critical' : days <= 30 ? 'warning' : 'info';
 
-    statuses.push({
-      id: 'exam',
-      label: 'Tempo até a prova',
-      value: `${days} ${days === 1 ? 'dia' : 'dias'}`,
-      tone: examTone,
-      icon: '⏳',
-      statusText: days === 0 ? 'Dia da prova / encerrado' : days <= 7 ? 'Reta final' : days <= 30 ? 'Mês decisivo' : 'Prazo estratégico',
-      scope: 'global',
-      scopeLabel: 'Calendário do concurso',
-      howToRead: 'Contagem regressiva até a data objetivo configurada no concurso. Este prazo define o horizonte das projeções Monte Carlo e do Cone Futuro.',
-      scaleGuide: 'Azul: > 30 dias (construção de base) · Amarelo: 8 a 30 dias (revisão + simulados) · Vermelho: ≤ 7 dias (reta final e descanso estratégico).',
-      actionHint:
-        days === 0
-          ? 'Data da prova atingida — atualize a data objetivo caso haja nova fase ou novo concurso.'
-          : days <= 7
-            ? 'Reta final: priorize revisão leve de erros críticos, flashcards e sono de qualidade.'
-            : days <= 30
-              ? 'Foque em simulados completos cronometrados e feche gargalos de corte mínimo.'
-              : 'Aproveite o prazo para consolidar a base e manter constância semanal.',
-      help: 'Dias restantes até a data objetivo.'
-    });
+    if (isPastExam) {
+      statuses.push({
+        id: 'exam',
+        label: 'Tempo até a prova',
+        value: 'Encerrada',
+        tone: 'warning',
+        icon: '⏳',
+        statusText: 'Atualizar data',
+        scope: 'global',
+        scopeLabel: 'Calendário do concurso',
+        targetEngine: 'projection_fan',
+        targetEngineLabel: 'Cone Futuro',
+        howToRead: 'A data objetivo cadastrada para este concurso já passou. Enquanto não for atualizada, as projeções utilizam o horizonte padrão de 30 dias.',
+        scaleGuide: 'Amarelo: data expirada (requer ajuste) · Azul: > 30 dias · Vermelho: ≤ 7 dias (reta final).',
+        actionHint: 'Atualize a data da prova nas configurações do concurso (ou crie um novo concurso) para recalibrar o Cone Futuro e o Monte Carlo.',
+        help: 'A data cadastrada da prova já passou — atualize a data objetivo.'
+      });
+    } else {
+      const examTone = days <= 7 ? 'critical' : days <= 30 ? 'warning' : 'info';
+
+      statuses.push({
+        id: 'exam',
+        label: 'Tempo até a prova',
+        value: `${days} ${days === 1 ? 'dia' : 'dias'}`,
+        tone: examTone,
+        icon: '⏳',
+        statusText: days === 0 ? 'Dia da prova' : days <= 7 ? 'Reta final' : days <= 30 ? 'Mês decisivo' : 'Prazo estratégico',
+        scope: 'global',
+        scopeLabel: 'Calendário do concurso',
+        targetEngine: 'projection_fan',
+        targetEngineLabel: 'Cone Futuro',
+        howToRead: 'Contagem regressiva até a data objetivo configurada no concurso. Este prazo define o horizonte das projeções Monte Carlo e do Cone Futuro.',
+        scaleGuide: 'Azul: > 30 dias (construção de base) · Amarelo: 8 a 30 dias (revisão + simulados) · Vermelho: ≤ 7 dias (reta final e descanso estratégico).',
+        actionHint:
+          days === 0
+            ? 'Dia da prova! Priorize calma, leitura atenta do comando das questões e gestão de tempo.'
+            : days <= 7
+              ? 'Reta final: priorize revisão leve de erros críticos, flashcards e sono de qualidade.'
+              : days <= 30
+                ? 'Foque em simulados completos cronometrados e feche gargalos de corte mínimo.'
+                : 'Aproveite o prazo para consolidar a base e manter constância semanal.',
+        help: 'Dias restantes até a data objetivo.'
+      });
+    }
   }
 
   return statuses;

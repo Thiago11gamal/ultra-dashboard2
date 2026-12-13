@@ -8,6 +8,7 @@ import { parseNoonLocal, addDaysNoon } from "../../../utils/parseNoonLocal";
 import { getSafeScore, getSyntheticTotal, extractTopicsTotals, resolveEffectiveCorrect } from "../../../utils/scoreHelper";
 import { toArray, getHistoryDate } from "../../../utils/evolutionGuards";
 import { filterHistoryByTimeWindow } from "../../../hooks/useSubjectAggData";
+import { sanitizeWeightUnit } from "../../../utils/weightedSubjectScore";
 import { ShieldAlert, Flame, Crosshair, CheckCircle2, Clock, FileText, ArrowRight } from "lucide-react";
 import { BenchmarkStrip } from "../../ui/BenchmarkStrip";
 
@@ -42,6 +43,8 @@ export const CriticalTopicsAnalysis = React.memo(({
     showOnlyFocus = false,
     focusSubjectId = null,
     timeWindow = 'all',
+    studyDay = null,
+    mcWeights = null,
     onGoToSimulados = null
 }) => {
     const [selectedWeekOffset, setSelectedWeekOffset] = useState(0);
@@ -64,12 +67,17 @@ export const CriticalTopicsAnalysis = React.memo(({
         if (showOnlyFocus && hasFocusId) {
             return list.filter(c => c && isSameId(c.id, focusSubjectId));
         }
-        return list;
-    }, [categories, showOnlyFocus, hasFocusId, focusSubjectId, isSameId]);
+        const getW = (cat) => sanitizeWeightUnit(mcWeights?.[cat?.id] ?? mcWeights?.[cat?.name] ?? cat?.weight, 1);
+        const positive = list.filter(c => getW(c) > 0);
+        return positive.length > 0 ? positive : list;
+    }, [categories, showOnlyFocus, hasFocusId, focusSubjectId, isSameId, mcWeights]);
 
-    // Calc time window anchored in APP_TIMEZONE (avoids local TZ off-by-one boundary shifts)
+    // Calc time window anchored in APP_TIMEZONE / studyDay (avoids local TZ off-by-one boundary shifts)
     const { startDateKey, endDateKey, dateLabel } = useMemo(() => {
-        const todayKey = getDateKey(new Date());
+        const explicitDay = typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim())
+            ? getDateKey(studyDay.trim())
+            : null;
+        const todayKey = explicitDay || getDateKey(new Date());
         const todayNoon = (todayKey ? parseNoonLocal(todayKey) : null) || new Date();
         const endNoon = addDaysNoon(todayNoon, -(selectedWeekOffset * 7)) || todayNoon;
         const startNoon = addDaysNoon(endNoon, -6) || endNoon;
@@ -86,7 +94,7 @@ export const CriticalTopicsAnalysis = React.memo(({
             endDateKey: endKey,
             dateLabel: `${fmtKey(startKey)} — ${fmtKey(endKey)}`
         };
-    }, [selectedWeekOffset]);
+    }, [selectedWeekOffset, studyDay]);
 
     const subtopicsData = useMemo(() => {
         if (!effectiveCategories || !effectiveCategories.length) return [];
@@ -95,7 +103,7 @@ export const CriticalTopicsAnalysis = React.memo(({
 
         effectiveCategories.forEach(cat => {
             if (!cat) return;
-            const windowHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow);
+            const windowHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow, studyDay);
             if (!windowHistory.length) return;
             const tasksList = toArray(cat.tasks);
 
@@ -235,7 +243,7 @@ export const CriticalTopicsAnalysis = React.memo(({
                 fill: PALETTE[Math.min(PALETTE.length - 1, Math.floor((i / (arr.length > 1 ? arr.length - 1 : 1)) * (PALETTE.length - 1)))]
             };
         });
-    }, [effectiveCategories, startDateKey, endDateKey, timeWindow, maxScore, minScore, isSameId]);
+    }, [effectiveCategories, startDateKey, endDateKey, timeWindow, maxScore, minScore, isSameId, studyDay]);
 
     const pointLeakageData = useMemo(() => {
         if (!effectiveCategories || !effectiveCategories.length) return [];
@@ -244,7 +252,7 @@ export const CriticalTopicsAnalysis = React.memo(({
         const rawData = effectiveCategories.map(cat => {
             let total = 0;
             let correct = 0;
-            const windowHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow);
+            const windowHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow, studyDay);
 
             const recentHistory = windowHistory.filter(h => {
                 if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return false;
@@ -340,7 +348,7 @@ export const CriticalTopicsAnalysis = React.memo(({
                 displayValue: Math.round(item.value * 10) / 10
             };
         });
-    }, [effectiveCategories, startDateKey, endDateKey, timeWindow, maxScore, minScore]);
+    }, [effectiveCategories, startDateKey, endDateKey, timeWindow, maxScore, minScore, studyDay]);
 
     const hasData = useMemo(() => {
         if (!effectiveCategories) return false;

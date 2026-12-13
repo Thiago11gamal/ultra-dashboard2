@@ -9,6 +9,7 @@ import { normalizeDate, getDateKey, formatDisplayDate, parseNoonLocal } from "..
 import { getSafeScore, formatValue, getSyntheticTotal, resolveEffectiveCorrect } from "../../../utils/scoreHelper";
 import { toArray, getHistoryDate } from "../../../utils/evolutionGuards";
 import { filterHistoryByTimeWindow } from "../../../hooks/useSubjectAggData";
+import { sanitizeWeightUnit } from "../../../utils/weightedSubjectScore";
 import { ChartFrame } from "../ChartFrame";
 import { BenchmarkStrip } from "../../ui/BenchmarkStrip";
 
@@ -119,7 +120,9 @@ export const SubtopicsPerformanceChart = React.memo(({
     timeWindow,
     targetScore = 80,
     minScore = 0,
-    maxScore = 100
+    maxScore = 100,
+    studyDay = null,
+    mcWeights = null
 }) => {
     const instanceId = useId().replace(/:/g, "");
     const [viewMode, setViewMode] = useState('bars');
@@ -179,9 +182,13 @@ export const SubtopicsPerformanceChart = React.memo(({
     );
 
     const relevantCategories = useMemo(() => {
-        if (!showOnlyFocus || !hasFocusId) return safeCategories;
-        return safeCategories.filter(cat => isSameId(cat.id, focusSubjectId));
-    }, [safeCategories, showOnlyFocus, hasFocusId, focusSubjectId]);
+        if (showOnlyFocus && hasFocusId) {
+            return safeCategories.filter(cat => isSameId(cat.id, focusSubjectId));
+        }
+        const getW = (cat) => sanitizeWeightUnit(mcWeights?.[cat?.id] ?? mcWeights?.[cat?.name] ?? cat?.weight, 1);
+        const positive = safeCategories.filter(cat => getW(cat) > 0);
+        return positive.length > 0 ? positive : safeCategories;
+    }, [safeCategories, showOnlyFocus, hasFocusId, focusSubjectId, mcWeights]);
 
     const chartData = useMemo(() => {
         const topicMap = {};
@@ -190,7 +197,7 @@ export const SubtopicsPerformanceChart = React.memo(({
         const scopeByCat = !showOnlyFocus && relevantCategories.length > 1;
 
         relevantCategories.forEach(cat => {
-            const recentHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow);
+            const recentHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow, studyDay);
             if (!recentHistory.length) return;
 
             const catMax = hasValidNumber(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMaxScore;
@@ -323,7 +330,7 @@ export const SubtopicsPerformanceChart = React.memo(({
                 };
             })
             .sort((a, b) => a.accuracy - b.accuracy);
-    }, [relevantCategories, timeWindow, showOnlyFocus, maxScore, minScore]);
+    }, [relevantCategories, timeWindow, showOnlyFocus, maxScore, minScore, studyDay]);
 
     const { timeSeriesData, uniqueTopics } = useMemo(() => {
         const dateMap = {};
@@ -346,7 +353,7 @@ export const SubtopicsPerformanceChart = React.memo(({
         };
 
         relevantCategories.forEach(cat => {
-            const recentHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow);
+            const recentHistory = filterHistoryByTimeWindow(cat.simuladoStats?.history || [], timeWindow, studyDay);
             if (!recentHistory.length) return;
 
             const catMax = hasValidNumber(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : safeMaxScore;
@@ -526,7 +533,7 @@ export const SubtopicsPerformanceChart = React.memo(({
         });
 
         return { timeSeriesData: series, uniqueTopics: topTopics };
-    }, [relevantCategories, timeWindow, showOnlyFocus, maxScore, minScore]);
+    }, [relevantCategories, timeWindow, showOnlyFocus, maxScore, minScore, studyDay]);
 
     const renderYAxisTick = useCallback((props) => {
         const { x, y, payload } = props;
