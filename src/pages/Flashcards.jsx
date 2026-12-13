@@ -79,6 +79,7 @@ export default function Flashcards() {
   const logFlashcardReview = useAppStore(state => state.logFlashcardReview);
 
   const [selectedDeckId, setSelectedDeckId] = useState(null);
+  const [prevFocusDeckKey, setPrevFocusDeckKey] = useState(null);
   const [prevActiveId, setPrevActiveId] = useState(activeId);
   const [prevSelectedDeckId, setPrevSelectedDeckId] = useState(null);
   const [deckToDelete, setDeckToDelete] = useState(null);
@@ -145,6 +146,42 @@ export default function Flashcards() {
     }, 800);
     return () => clearTimeout(timer);
   }, [pendingClose, closeStudy]);
+
+  const incomingFocusDeck = location?.state?.focusDeck || null;
+  const incomingFocusDeckKey = incomingFocusDeck
+    ? `${location?.key || ''}:${incomingFocusDeck.categoryId ?? ''}:${incomingFocusDeck.subject || ''}:${incomingFocusDeck.topic || ''}`
+    : null;
+
+  if (incomingFocusDeck && incomingFocusDeckKey !== prevFocusDeckKey) {
+    setPrevFocusDeckKey(incomingFocusDeckKey);
+    const matchedDeck = decks.find((d) => {
+      if (!d) return false;
+      if (incomingFocusDeck.categoryId != null && d.categoryId != null && String(d.categoryId) === String(incomingFocusDeck.categoryId)) {
+        return true;
+      }
+      const subj = incomingFocusDeck.subject || '';
+      return Boolean(subj && ((d.subject && isSubjectMatch(d.subject, subj)) || (d.name && isSubjectMatch(d.name, subj))));
+    });
+    if (matchedDeck) {
+      setSelectedDeckId(matchedDeck.id);
+    } else if (incomingFocusDeck.subject) {
+      const catIdStr = incomingFocusDeck.categoryId != null ? String(incomingFocusDeck.categoryId) : '';
+      const deckTitle = incomingFocusDeck.topic && incomingFocusDeck.topic !== 'Geral'
+        ? `${incomingFocusDeck.subject} — ${incomingFocusDeck.topic}`
+        : incomingFocusDeck.subject;
+      setNewDeckCategoryId(catIdStr);
+      setNewDeckSubject(incomingFocusDeck.subject);
+      setNewDeckName(deckTitle);
+      setShowCreateDeck(true);
+    }
+  }
+
+  useEffect(() => {
+    if (!incomingFocusDeck) return;
+    try {
+      window.history.replaceState({}, document.title);
+    } catch { /* ignore */ }
+  }, [incomingFocusDeck]);
 
   const selectedDeck = useMemo(() => decks.find(d => d.id === selectedDeckId), [decks, selectedDeckId]);
 

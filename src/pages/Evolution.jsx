@@ -8,6 +8,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
 import { reconcileStudyRecords } from '../utils/studyRecords';
 import { useStudyDay } from '../hooks/useExamHistory';
+import { clearUrgencyCache, clearTopicsCache } from '../utils/coachCaches';
+import { clearMcCache } from '../utils/coachAdaptive';
 
 const EMPTY_ARRAY = Object.freeze([]);
 const hasValidNumber = (v) =>
@@ -64,7 +66,7 @@ export default function Evolution() {
     const h = category?.simuladoStats?.history;
     const list = Array.isArray(h) ? h : Object.values(h || {});
     return list.some(entry => {
-      if (!entry || entry.valid === false || entry.validated === false) return false;
+      if (!entry || entry.valid === false || entry.validated === false || entry.source === 'manual-error-notebook') return false;
       const hasHeaderData = Number(entry.total ?? entry.questoes ?? entry.totalQuestoes ?? entry.questions) > 0 || hasScoreField(entry);
       if (hasHeaderData) return true;
       const topics = Array.isArray(entry.topics) ? entry.topics : Object.values(entry.topics || {});
@@ -78,6 +80,12 @@ export default function Evolution() {
   }));
 
   const targetScorePoints = resolveUserTargetScorePoints(user, safeMinScore, safeMaxScore, 0.8, historicalCutoffs);
+
+  const handleUpdateGoalDate = React.useCallback(() => {
+    clearUrgencyCache();
+    clearTopicsCache();
+    clearMcCache();
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -114,6 +122,7 @@ export default function Evolution() {
             studyLogs={studyLogs}
             targetScore={targetScorePoints}
             goalDate={user?.goalDate}
+            onUpdateGoalDate={handleUpdateGoalDate}
             monteCarloHistory={safeMonteCarloHistory}
             simuladoRows={safeSimuladoRows}
             unit={unit}

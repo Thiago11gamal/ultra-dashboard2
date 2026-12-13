@@ -98,7 +98,8 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
     maxScore = 100,
     minScore = 0,
     studyDay = null,
-    isZeroWeight = false
+    isZeroWeight = false,
+    weightSharePct = null
 }) {
     const globalMin = hasValidNumber(minScore) ? Number(minScore) : 0;
     const globalMax = hasValidNumber(maxScore) && Number(maxScore) > globalMin ? Number(maxScore) : Math.max(100, globalMin + 100);
@@ -316,6 +317,7 @@ export const DisciplinaCard = React.memo(function DisciplinaCard({
                         </div>
                         <span className="text-[11px] font-semibold text-slate-400 font-mono block mt-1">
                             Meta {formatValue(effectiveTarget)}{unit}
+                            {Number.isFinite(weightSharePct) && weightSharePct > 0 ? ` · Peso ${Math.round(weightSharePct)}%` : ''}
                         </span>
                     </div>
 

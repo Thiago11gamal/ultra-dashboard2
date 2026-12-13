@@ -15,8 +15,17 @@ export const PerformanceBarChart = React.memo(function PerformanceBarChart({
     targetScore = null,
     unit: _unit = '%',
     maxScore = 100,
-    minScore = 0
+    minScore = 0,
+    onSelectCategory = null
 }) {
+    const handleBarClick = (entry) => {
+        if (typeof onSelectCategory !== 'function') return;
+        const targetId = entry?.id ?? entry?.payload?.id;
+        if (targetId !== null && targetId !== undefined && String(targetId).trim() !== '') {
+            onSelectCategory(targetId);
+        }
+    };
+    const barCursorStyle = typeof onSelectCategory === 'function' ? { cursor: 'pointer' } : undefined;
     const instanceId = useId().replace(/:/g, "");
     const gradQuestoesId = `pb_gradQuestoes_${instanceId}`;
     const gradAcertosId = `pb_gradAcertos_${instanceId}`;
@@ -244,12 +253,12 @@ export const PerformanceBarChart = React.memo(function PerformanceBarChart({
                                             width={126}
                                         />
                                         <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)', radius: 6 }} content={renderTooltip} />
-                                        <Bar dataKey="acertos" stackId="a" name="Acertos" fill={`url(#${gradAcertosId})`} radius={[4, 0, 0, 4]} isAnimationActive={false}>
+                                        <Bar dataKey="acertos" stackId="a" name="Acertos" fill={`url(#${gradAcertosId})`} radius={[4, 0, 0, 4]} isAnimationActive={false} onClick={handleBarClick} style={barCursorStyle}>
                                             {chartData.map((entry, index) => (
                                                 <Cell key={`acertos-h-${index}`} radius={entry.erros === 0 ? [4, 6, 6, 4] : [4, 0, 0, 4]} />
                                             ))}
                                         </Bar>
-                                        <Bar dataKey="erros" stackId="a" name="Erros" fill={`url(#${gradQuestoesId})`} radius={[0, 6, 6, 0]} isAnimationActive={false}>
+                                        <Bar dataKey="erros" stackId="a" name="Erros" fill={`url(#${gradQuestoesId})`} radius={[0, 6, 6, 0]} isAnimationActive={false} onClick={handleBarClick} style={barCursorStyle}>
                                             <LabelList
                                                 dataKey="questoes"
                                                 content={(props) => {
@@ -313,12 +322,12 @@ export const PerformanceBarChart = React.memo(function PerformanceBarChart({
                                                 allowDecimals={false}
                                             />
                                             <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)', radius: 6 }} content={renderTooltip} />
-                                            <Bar dataKey="acertos" stackId="a" name="Acertos" fill={`url(#${gradAcertosId})`} radius={[0, 0, 4, 4]} isAnimationActive={false}>
+                                            <Bar dataKey="acertos" stackId="a" name="Acertos" fill={`url(#${gradAcertosId})`} radius={[0, 0, 4, 4]} isAnimationActive={false} onClick={handleBarClick} style={barCursorStyle}>
                                                 {chartData.map((entry, index) => (
                                                     <Cell key={`acertos-cell-${index}`} radius={entry.erros === 0 ? [6, 6, 4, 4] : [0, 0, 4, 4]} />
                                                 ))}
                                             </Bar>
-                                            <Bar dataKey="erros" stackId="a" name="Erros" fill={`url(#${gradQuestoesId})`} radius={[6, 6, 0, 0]} isAnimationActive={false}>
+                                            <Bar dataKey="erros" stackId="a" name="Erros" fill={`url(#${gradQuestoesId})`} radius={[6, 6, 0, 0]} isAnimationActive={false} onClick={handleBarClick} style={barCursorStyle}>
                                                 <LabelList
                                                     dataKey="questoes"
                                                     content={(props) => {
@@ -350,7 +359,7 @@ export const PerformanceBarChart = React.memo(function PerformanceBarChart({
             <div className="mt-3 px-3 py-2 bg-slate-950/45 rounded-xl border border-white/[0.06] flex items-center justify-center gap-2 text-center">
                 <Info size={13} className="text-slate-400 shrink-0" />
                 <p className="text-[11px] text-slate-400">
-                    O tamanho total representa o volume: <span className="text-emerald-400 font-bold">verde</span> indica acertos e <span className="text-rose-400 font-bold">vermelho</span> indica erros.
+                    O tamanho total representa o volume: <span className="text-emerald-400 font-bold">verde</span> indica acertos e <span className="text-rose-400 font-bold">vermelho</span> indica erros{typeof onSelectCategory === 'function' ? ' · clique em uma barra para focar' : ''}.
                 </p>
             </div>
         </div>

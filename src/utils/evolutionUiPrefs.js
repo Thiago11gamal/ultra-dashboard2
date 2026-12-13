@@ -2,7 +2,8 @@ const STORAGE_PREFIX = 'evolution_ui_prefs_v1:';
 
 export const VALID_TIME_WINDOWS = new Set(['30', '60', '90', 'all']);
 export const VALID_STATUS_MODES = new Set(['compact', 'guide']);
-export const VALID_ENGINE_GROUPS = new Set(['all', 'recommended', 'performance', 'speed', 'projection', 'psychometrics']);
+export const VALID_DISCIPLINE_SORTS = new Set(['risk', 'lowest', 'weight', 'volume']);
+export const VALID_ENGINE_GROUPS = new Set(['all', 'favorites', 'recommended', 'performance', 'speed', 'projection', 'psychometrics']);
 export const VALID_SECONDARY_ENGINES = new Set([
   'raw',
   'raw_weekly',
@@ -26,6 +27,7 @@ export const VALID_SECONDARY_ENGINES = new Set([
 
 export const GROUP_ENGINE_MAP = {
   all: null,
+  favorites: null,
   recommended: null,
   performance: ['raw_weekly', 'raw', 'stats', 'subtopics', 'weekly_diff', 'today_vs_general', 'consistency_boxplot'],
   speed: ['time_spent', 'speed_accuracy', 'exam_pacing'],
@@ -39,6 +41,8 @@ export const DEFAULT_EVOLUTION_UI_PREFS = Object.freeze({
   engineGroup: 'all',
   statusViewMode: 'compact',
   showDetailedGallery: true,
+  disciplineSort: 'risk',
+  pinnedEngines: Object.freeze([]),
 });
 
 function getDefaultStorage() {
@@ -86,12 +90,26 @@ export function sanitizeEvolutionUiPrefs(raw) {
     ? raw.showDetailedGallery
     : DEFAULT_EVOLUTION_UI_PREFS.showDetailedGallery;
 
+  const disciplineSort = VALID_DISCIPLINE_SORTS.has(raw.disciplineSort)
+    ? raw.disciplineSort
+    : DEFAULT_EVOLUTION_UI_PREFS.disciplineSort;
+
+  const pinnedEngines = Array.isArray(raw.pinnedEngines)
+    ? Array.from(new Set(raw.pinnedEngines.filter((id) => VALID_SECONDARY_ENGINES.has(id)))).slice(0, 10)
+    : [];
+
+  if (engineGroup === 'favorites' && pinnedEngines.length === 0) {
+    engineGroup = 'all';
+  }
+
   return {
     activeEngine,
     timeWindow,
     engineGroup,
     statusViewMode,
     showDetailedGallery,
+    disciplineSort,
+    pinnedEngines,
   };
 }
 

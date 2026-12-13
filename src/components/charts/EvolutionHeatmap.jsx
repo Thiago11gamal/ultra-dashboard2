@@ -68,7 +68,9 @@ const HeatmapGrid = React.memo(function HeatmapGrid({
     cellColor,
     onCellHover,
     onCellLeave,
-    onGridScroll
+    onGridScroll,
+    focusSubjectId = null,
+    onSelectCategory = null
 }) {
     return (
         <div
@@ -99,21 +101,30 @@ const HeatmapGrid = React.memo(function HeatmapGrid({
                 <div className="space-y-2.5">
                     {filteredRows.map(({ cat, cells }, rowIndex) => {
                         const rowTargetPct = getRowTargetPct(cat);
+                        const isRowFocused = focusSubjectId != null && isSameId(cat?.id, focusSubjectId);
+                        const canSelectRow = typeof onSelectCategory === 'function' && cat?.id != null;
+                        const RowHeaderTag = canSelectRow ? 'button' : 'div';
                         return (
                             <div key={cat?.id || cat?.name || `row-${rowIndex}`} style={{ display: 'grid', gridTemplateColumns: `${stickyColWidth}px repeat(${filteredDates.length}, 68px)`, gap: '4px', alignItems: 'center' }}>
-                                <div
-                                    className="sticky left-0 z-30 self-stretch flex items-center gap-2.5 px-3 bg-slate-950 border-r border-slate-800/80 shadow-[4px_0_12px_rgba(0,0,0,0.8)]"
-                                    style={{ width: `${stickyColWidth}px`, minWidth: `${stickyColWidth}px`, maxWidth: `${stickyColWidth}px`, backgroundColor: '#020617' }}
+                                <RowHeaderTag
+                                    type={canSelectRow ? 'button' : undefined}
+                                    onClick={canSelectRow ? () => onSelectCategory(cat.id) : undefined}
+                                    aria-label={canSelectRow ? `Selecionar foco no mapa: ${cat?.name || 'Disciplina'}` : undefined}
+                                    title={canSelectRow ? `Clique para focar em ${cat?.name || 'Disciplina'}` : cat?.name}
+                                    className={`sticky left-0 z-30 self-stretch flex items-center gap-2.5 px-3 bg-slate-950 border-r shadow-[4px_0_12px_rgba(0,0,0,0.8)] text-left transition-colors ${isRowFocused ? 'border-pink-400/70' : 'border-slate-800/80'} ${canSelectRow ? 'cursor-pointer hover:bg-slate-900/95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70' : ''}`}
+                                    style={{ width: `${stickyColWidth}px`, minWidth: `${stickyColWidth}px`, maxWidth: `${stickyColWidth}px`, backgroundColor: isRowFocused ? '#0f172a' : '#020617' }}
                                 >
                                     <span className="text-lg shrink-0">{cat?.icon}</span>
                                     <span
-                                        className="text-[11px] sm:text-[13px] font-extrabold leading-tight min-w-0 line-clamp-2 select-none"
+                                        className="text-[11px] sm:text-[13px] font-extrabold leading-tight min-w-0 line-clamp-2 select-none flex-1"
                                         style={{ color: cat?.color }}
-                                        title={cat?.name}
                                     >
                                         {cat?.name}
                                     </span>
-                                </div>
+                                    {isRowFocused && (
+                                        <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-pink-400" title="Em foco" />
+                                    )}
+                                </RowHeaderTag>
 
                                 {cells.map((cell, ci) => {
                                     const hasData = Boolean(cell && Number(cell.total) > 0 && cell.pct !== null);
@@ -175,7 +186,9 @@ export const EvolutionHeatmap = React.memo(({
     focusSubjectId,
     timeWindow = 'all',
     maxScore = 100,
-    minScore = 0
+    minScore = 0,
+    studyDay = null,
+    onSelectCategory = null
 }) => {
     const { dates = [], rows = [] } = heatmapData || {};
 
@@ -242,7 +255,10 @@ export const EvolutionHeatmap = React.memo(({
         if (timeWindow && timeWindow !== 'all') {
             const gDays = Number.parseInt(String(timeWindow), 10);
             if (Number.isFinite(gDays) && gDays > 0 && activeIndices.length > 0) {
-                const todayKey = getDateKey(new Date());
+                const explicitDay = typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim())
+                    ? getDateKey(studyDay.trim())
+                    : null;
+                const todayKey = explicitDay || getDateKey(new Date());
                 const todayNoon = todayKey ? parseNoonLocal(todayKey) : null;
                 const cutoffNoon = todayNoon ? addDaysNoon(todayNoon, -gDays) : null;
                 const cutoffKey = cutoffNoon ? getDateKey(cutoffNoon) : null;
@@ -284,7 +300,7 @@ export const EvolutionHeatmap = React.memo(({
                 cells: Array.isArray(row.cells) ? activeIndices.map((idx) => row.cells[idx]) : []
             }))
         };
-    }, [dates, filteredRowsByFocus, timeWindow, windowSize, showOnlyFocus, hasFocusId]);
+    }, [dates, filteredRowsByFocus, timeWindow, windowSize, showOnlyFocus, hasFocusId, studyDay]);
 
     const [aggregatedState, setAggregatedState] = useState(() => (
         granularity === 'daily'
@@ -633,6 +649,8 @@ export const EvolutionHeatmap = React.memo(({
                 onCellHover={handleCellHover}
                 onCellLeave={handleCellLeave}
                 onGridScroll={handleGridScroll}
+                focusSubjectId={focusSubjectId}
+                onSelectCategory={onSelectCategory}
             />
 
             {/* Portal Tooltip: Flutua sobre tudo via body */}

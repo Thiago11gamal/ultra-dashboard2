@@ -18,7 +18,7 @@ import {
     BookOpen, LayoutGrid, List, Layers, ChevronDown, ChevronUp, CheckCircle2, Crosshair,
     Maximize2, Minimize2, Compass, BarChart2, Grid3X3, Brain, Activity, Sparkles,
     Microscope, Rocket, CalendarRange, Scale, Timer, Gauge, Clock, BoxSelect,
-    LineChart, Waves, SlidersHorizontal, Network, Sigma, Flame, Calendar
+    LineChart, Waves, SlidersHorizontal, Network, Sigma, Flame, Calendar, Star, Search, X
 } from "lucide-react";
 import { GaussianPlot } from "./charts/GaussianPlot";
 import { useAppStore } from "../store/useAppStore";
@@ -846,6 +846,7 @@ export default React.memo(function EvolutionChart({
     categories: propCategories = null,
     targetScore = 80,
     goalDate,
+    onUpdateGoalDate = null,
     studyDay = getDateKey(new Date()),
     monteCarloHistory = [],
     studyLogs = [],
@@ -989,8 +990,16 @@ export default React.memo(function EvolutionChart({
     const [showDetailedGallery, setShowDetailedGallery] = useState(initialUiPrefs.showDetailedGallery);
     const [heroExpanded, setHeroExpanded] = useState(false);
     const [engineGroup, setEngineGroup] = useState(initialUiPrefs.engineGroup);
+    const [disciplineSort, setDisciplineSort] = useState(initialUiPrefs.disciplineSort || 'risk');
+    const [pinnedEngines, setPinnedEngines] = useState(
+        Array.isArray(initialUiPrefs.pinnedEngines) ? initialUiPrefs.pinnedEngines : []
+    );
+    const [engineSearch, setEngineSearch] = useState('');
+    const [goalDateDraft, setGoalDateDraft] = useState(() => (typeof goalDate === 'string' ? goalDate.slice(0, 10) : ''));
+    const [goalDateSavedMsg, setGoalDateSavedMsg] = useState(false);
     const [prevContestIdForPrefs, setPrevContestIdForPrefs] = useState(activeContestId);
     const exportErrorTimerRef = useRef(null);
+    const goalSavedTimerRef = useRef(null);
     const isMountedRef = useRef(true);
     const tabsScrollRef = useRef(null);
     const secondarySectionRef = useRef(null);
@@ -1000,6 +1009,8 @@ export default React.memo(function EvolutionChart({
         setFocusSubjectId(null);
         setShowOnlyFocus(false);
         setSelectedStatusId(null);
+        setEngineSearch('');
+        setGoalDateSavedMsg(false);
         if (persistUiPrefs) {
             const restored = readEvolutionUiPrefs(activeContestId);
             setActiveEngine(restored.activeEngine);
@@ -1007,8 +1018,14 @@ export default React.memo(function EvolutionChart({
             setEngineGroup(restored.engineGroup);
             setStatusViewMode(restored.statusViewMode);
             setShowDetailedGallery(restored.showDetailedGallery);
+            setDisciplineSort(restored.disciplineSort || 'risk');
+            setPinnedEngines(Array.isArray(restored.pinnedEngines) ? restored.pinnedEngines : []);
         }
     }
+
+    useEffect(() => {
+        setGoalDateDraft(typeof goalDate === 'string' ? goalDate.slice(0, 10) : '');
+    }, [goalDate, activeContestId]);
 
     useEffect(() => {
         if (!persistUiPrefs) return;
@@ -1018,8 +1035,10 @@ export default React.memo(function EvolutionChart({
             engineGroup,
             statusViewMode,
             showDetailedGallery,
+            disciplineSort,
+            pinnedEngines,
         });
-    }, [persistUiPrefs, activeContestId, activeEngine, timeWindow, engineGroup, statusViewMode, showDetailedGallery]);
+    }, [persistUiPrefs, activeContestId, activeEngine, timeWindow, engineGroup, statusViewMode, showDetailedGallery, disciplineSort, pinnedEngines]);
 
     const scrollEngineTabs = useCallback((direction) => {
         const el = tabsScrollRef.current;
@@ -1044,10 +1063,31 @@ export default React.memo(function EvolutionChart({
 
     const ENGINE_GROUPS = useMemo(() => {
         const recIds = getRecommendedEngineIdsForStage(maturityStage);
-        return BASE_ENGINE_GROUPS.map((g) =>
+        const mapped = BASE_ENGINE_GROUPS.map((g) =>
             g.id === 'recommended' ? { ...g, label: `★ Recomendados (N${maturityStage})`, ids: recIds } : g
         );
-    }, [maturityStage]);
+        if (Array.isArray(pinnedEngines) && pinnedEngines.length > 0) {
+            return [
+                mapped[0],
+                { id: 'favorites', label: '★ Fixadas', ids: pinnedEngines },
+                ...mapped.slice(1),
+            ];
+        }
+        return mapped;
+    }, [maturityStage, pinnedEngines]);
+
+    const togglePinEngine = useCallback((engineId) => {
+        if (!engineId) return;
+        setPinnedEngines((prev) => {
+            const list = Array.isArray(prev) ? prev : [];
+            const exists = list.includes(engineId);
+            const next = exists ? list.filter((id) => id !== engineId) : [...list, engineId];
+            if (next.length === 0 && engineGroup === 'favorites') {
+                setEngineGroup('all');
+            }
+            return next;
+        });
+    }, [engineGroup]);
 
     useEffect(() => {
         if (!location?.search) return;
@@ -1065,17 +1105,36 @@ export default React.memo(function EvolutionChart({
 
     const visibleSecondaryEngines = useMemo(() => {
         const byId = new Map(SECONDARY_ENGINES.map((eng) => [eng.id, eng]));
+        const query = normalize(engineSearch || '');
+        if (query) {
+            const orderedAll = [
+                ...ORDERED_ALL_SECONDARY_IDS.map((id) => byId.get(id)).filter(Boolean),
+                ...SECONDARY_ENGINES.filter((eng) => !ORDERED_ALL_SECONDARY_IDS.includes(eng.id)),
+            ];
+            return orderedAll.filter((eng) => {
+                const hay = normalize(`${eng.label} ${eng.explain?.titulo || ''} ${ENGINE_SECTION_TITLE_BY_ID[eng.id] || ''}`);
+                return hay.includes(query);
+            });
+        }
         const group = ENGINE_GROUPS.find((g) => g.id === engineGroup);
         if (!group || !group.ids) {
             const ordered = ORDERED_ALL_SECONDARY_IDS.map((id) => byId.get(id)).filter(Boolean);
             const remaining = SECONDARY_ENGINES.filter((eng) => !ORDERED_ALL_SECONDARY_IDS.includes(eng.id));
-            return [...ordered, ...remaining];
+            const allOrdered = [...ordered, ...remaining];
+            if (Array.isArray(pinnedEngines) && pinnedEngines.length > 0) {
+                const pinnedSet = new Set(pinnedEngines);
+                const favs = pinnedEngines.map((id) => byId.get(id)).filter(Boolean);
+                const rest = allOrdered.filter((eng) => !pinnedSet.has(eng.id));
+                return [...favs, ...rest];
+            }
+            return allOrdered;
         }
         return group.ids.map((id) => byId.get(id)).filter(Boolean);
-    }, [engineGroup, ENGINE_GROUPS]);
+    }, [engineGroup, ENGINE_GROUPS, engineSearch, pinnedEngines]);
 
     const handleJumpToEngine = useCallback((targetEngineId) => {
         if (!targetEngineId || !SECONDARY_ENGINES.some((e) => e.id === targetEngineId)) return;
+        setEngineSearch('');
         const currentGroup = ENGINE_GROUPS.find((g) => g.id === engineGroup);
         if (currentGroup?.ids && !currentGroup.ids.includes(targetEngineId)) {
             setEngineGroup('all');
@@ -1087,10 +1146,11 @@ export default React.memo(function EvolutionChart({
     }, [ENGINE_GROUPS, engineGroup]);
 
     useEffect(() => {
+        if (engineSearch.trim()) return;
         if (visibleSecondaryEngines.length > 0 && !visibleSecondaryEngines.some((eng) => eng.id === activeEngine)) {
             setActiveEngine(visibleSecondaryEngines[0].id);
         }
-    }, [visibleSecondaryEngines, activeEngine]);
+    }, [visibleSecondaryEngines, activeEngine, engineSearch]);
 
     const engineTabRefs = useRef(new Map());
 
@@ -1205,6 +1265,10 @@ export default React.memo(function EvolutionChart({
             if (exportErrorTimerRef.current) {
                 clearTimeout(exportErrorTimerRef.current);
                 exportErrorTimerRef.current = null;
+            }
+            if (goalSavedTimerRef.current) {
+                clearTimeout(goalSavedTimerRef.current);
+                goalSavedTimerRef.current = null;
             }
             if (dragResetTimerRef.current) {
                 clearTimeout(dragResetTimerRef.current);
@@ -1731,7 +1795,8 @@ const insight = useMemo(() => {
         timeWindow,
         showOnlyFocus,
         mcWeights: effectiveMcWeights,
-        activeMcResult
+        activeMcResult,
+        studyDay: effectiveStudyDay
     });
 }, [
     timeline,
@@ -1755,7 +1820,8 @@ const insight = useMemo(() => {
     timeWindow,
     showOnlyFocus,
     effectiveMcWeights,
-    activeMcResult
+    activeMcResult,
+    effectiveStudyDay
 ]);
 
 const statusList = useMemo(() => {
@@ -1766,6 +1832,7 @@ const statusList = useMemo(() => {
         focusCategory,
         targetScore,
         unit: resolvedActiveUnit,
+        globalUnit: resolvedGlobalUnit,
         focusUnit: resolvedFocusUnit,
         minScore,
         maxScore,
@@ -1790,6 +1857,7 @@ const statusList = useMemo(() => {
     focusCategory,
     targetScore,
     resolvedActiveUnit,
+    resolvedGlobalUnit,
     resolvedFocusUnit,
     minScore,
     maxScore,
@@ -1871,6 +1939,135 @@ const disciplineStatusSummary = useMemo(() => {
 
     return { onTarget, warning, critical, p0Count };
 }, [activeCategories, categoryLevels, minScore, maxScore, targetScore, hasPositiveWeightCategory, getCategoryExamWeight]);
+
+const totalExamWeight = useMemo(() => {
+    return activeCategories.reduce((sum, cat) => {
+        if (!cat) return sum;
+        const w = getCategoryExamWeight(cat);
+        return w > 0 ? sum + w : sum;
+    }, 0);
+}, [activeCategories, getCategoryExamWeight]);
+
+const sortedActiveCategories = useMemo(() => {
+    if (!Array.isArray(activeCategories) || activeCategories.length <= 1 || disciplineSort === 'volume') {
+        return activeCategories;
+    }
+    const gMin = hasValidNumber(minScore) ? Number(minScore) : 0;
+    const gMax = hasValidNumber(maxScore) && Number(maxScore) > gMin ? Number(maxScore) : Math.max(100, gMin + 100);
+    const gRange = Math.max(1e-9, gMax - gMin);
+
+    const scored = activeCategories.map((cat, idx) => {
+        const w = getCategoryExamWeight(cat);
+        const isP0 = hasPositiveWeightCategory && w <= 0;
+        const cMax = hasValidNumber(cat?.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : gMax;
+        const cMin = hasValidNumber(cat?.minScore) ? Math.min(Number(cat.minScore), cMax) : gMin;
+        const cRange = Math.max(1e-9, cMax - cMin);
+        const effTarget = hasValidNumber(cat?.minCutoff) && Number(cat.minCutoff) > cMin
+            ? Math.min(cMax, Number(cat.minCutoff))
+            : (hasValidNumber(targetScore)
+                ? (Number(targetScore) <= cMax && Number(targetScore) >= cMin && cMax === gMax && cMin === gMin
+                    ? Number(targetScore)
+                    : cMin + ((Number(targetScore) - gMin) / gRange) * cRange)
+                : cMin + cRange * 0.8);
+        const rawLvl = categoryLevels[cat?.id];
+        const hasLvl = hasValidNumber(rawLvl);
+        const normLevelPct = hasLvl ? ((Number(rawLvl) - cMin) / cRange) * 100 : null;
+        const normTargetPct = ((effTarget - cMin) / cRange) * 100;
+        const deficitPct = hasLvl ? Math.max(0, normTargetPct - normLevelPct) : 0;
+        const riskScore = isP0 ? -1 : w * deficitPct;
+        return { cat, idx, w, isP0, hasLvl, normLevelPct, riskScore };
+    });
+
+    scored.sort((a, b) => {
+        if (disciplineSort === 'weight') {
+            if (b.w !== a.w) return b.w - a.w;
+            return a.idx - b.idx;
+        }
+        if (a.isP0 !== b.isP0) return a.isP0 ? 1 : -1;
+        if (disciplineSort === 'lowest') {
+            if (a.hasLvl !== b.hasLvl) return a.hasLvl ? -1 : 1;
+            if (a.hasLvl && b.hasLvl && a.normLevelPct !== b.normLevelPct) {
+                return a.normLevelPct - b.normLevelPct;
+            }
+            return a.idx - b.idx;
+        }
+        // 'risk': maior Peso × Déficit primeiro, desempatando pela menor nota normalizada
+        if (b.riskScore !== a.riskScore) return b.riskScore - a.riskScore;
+        if (a.hasLvl && b.hasLvl && a.normLevelPct !== b.normLevelPct) {
+            return a.normLevelPct - b.normLevelPct;
+        }
+        if (b.w !== a.w) return b.w - a.w;
+        return a.idx - b.idx;
+    });
+
+    return scored.map((item) => item.cat);
+}, [activeCategories, disciplineSort, minScore, maxScore, targetScore, categoryLevels, hasPositiveWeightCategory, getCategoryExamWeight]);
+
+const handleSaveGoalDate = useCallback((nextDateStr) => {
+    const trimmed = typeof nextDateStr === 'string' ? nextDateStr.trim() : '';
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+    if (typeof onUpdateGoalDate === 'function') {
+        onUpdateGoalDate(validDate);
+    }
+    const setDataFn = useAppStore.getState?.()?.setData;
+    if (typeof setDataFn === 'function') {
+        setDataFn((contest) => {
+            if (!contest || typeof contest !== 'object') return contest;
+            return {
+                ...contest,
+                user: {
+                    ...(contest.user || {}),
+                    goalDate: validDate,
+                },
+            };
+        });
+    }
+    setGoalDateSavedMsg(true);
+    if (goalSavedTimerRef.current) clearTimeout(goalSavedTimerRef.current);
+    goalSavedTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setGoalDateSavedMsg(false);
+    }, 2500);
+}, [onUpdateGoalDate]);
+
+const handlePracticeBottleneck = useCallback((payload = {}) => {
+    const catId = payload.categoryId ?? focusCategory?.id ?? null;
+    const matchedCat = catId != null ? categories.find((c) => c && isSameId(c.id, catId)) : null;
+    const subjectName = payload.subject || matchedCat?.name || focusCategory?.name || 'Geral';
+    const topicName = payload.topic || 'Geral';
+    navigate('/simulados', {
+        state: {
+            focusDrill: {
+                categoryId: catId,
+                subject: subjectName,
+                topic: topicName,
+            },
+        },
+    });
+}, [navigate, focusCategory, categories, isSameId]);
+
+const handleOpenFlashcardsForFocus = useCallback((payload = {}) => {
+    const catId = payload.categoryId ?? focusCategory?.id ?? null;
+    const subjectName = payload.subject || focusCategory?.name || '';
+    const topicName = payload.topic || '';
+    navigate('/flashcards', {
+        state: {
+            focusDeck: {
+                categoryId: catId,
+                subject: subjectName,
+                topic: topicName,
+            },
+        },
+    });
+}, [navigate, focusCategory]);
+
+const handleOpenAgendaPreview = useCallback(() => {
+    navigate('/agenda', {
+        state: {
+            previewContestId: activeContestId,
+            focusSubject: focusCategory?.name || '',
+        },
+    });
+}, [navigate, activeContestId, focusCategory]);
 
 const engine = ENGINES_WITH_GUIDE.find((e) => e.id === activeEngine) || ENGINES_WITH_GUIDE[0];
 const ActiveEngineIcon = ENGINE_ICONS[engine.id] || BarChart3;
@@ -2378,14 +2575,37 @@ return (
                             <span className="text-xs text-indigo-100">
                                 Selecionado: <strong>{selectedStatus.label}</strong> ({selectedStatus.value})
                             </span>
-                            <button
-                                type="button"
-                                onClick={() => handleJumpToEngine(selectedStatus.targetEngine)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-100 text-xs font-bold transition-colors"
-                            >
-                                <span>Ver no gráfico: {selectedStatus.targetEngineLabel}</span>
-                                <ArrowRight size={12} />
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {selectedStatus.id === 'exam' && (
+                                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                                        <input
+                                            type="date"
+                                            aria-label="Definir data da prova"
+                                            value={goalDateDraft}
+                                            onChange={(e) => setGoalDateDraft(e.target.value)}
+                                            className="px-2.5 py-1 rounded-lg bg-slate-950/90 border border-white/15 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSaveGoalDate(goalDateDraft)}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold transition-colors"
+                                        >
+                                            Salvar data
+                                        </button>
+                                        {goalDateSavedMsg && (
+                                            <span className="text-[11px] font-bold text-emerald-300">Salva!</span>
+                                        )}
+                                    </div>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => handleJumpToEngine(selectedStatus.targetEngine)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-100 text-xs font-bold transition-colors"
+                                >
+                                    <span>Ver no gráfico: {selectedStatus.targetEngineLabel}</span>
+                                    <ArrowRight size={12} />
+                                </button>
+                            </div>
                         </div>
                     )}
                 </div>
@@ -2510,6 +2730,44 @@ return (
                                     </span>
                                 </p>
                             )}
+                            {selectedStatus.id === 'exam' && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.07]">
+                                    <span className="text-[11px] font-bold text-slate-300">
+                                        Ajustar data objetivo do concurso:
+                                    </span>
+                                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                                        <input
+                                            type="date"
+                                            aria-label="Definir data da prova"
+                                            value={goalDateDraft}
+                                            onChange={(e) => setGoalDateDraft(e.target.value)}
+                                            className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSaveGoalDate(goalDateDraft)}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold transition-colors"
+                                        >
+                                            Salvar data
+                                        </button>
+                                        {hasValidGoalDate && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setGoalDateDraft('');
+                                                    handleSaveGoalDate('');
+                                                }}
+                                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-300 text-[11px] font-bold transition-colors"
+                                            >
+                                                Limpar
+                                            </button>
+                                        )}
+                                        {goalDateSavedMsg && (
+                                            <span className="text-[11px] font-bold text-emerald-300">Salva!</span>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
@@ -2550,6 +2808,23 @@ return (
                     </div>
                 </div>
                 <div className="flex items-center gap-1.5">
+                    {activeCategories.length > 1 && (
+                        <div className="relative inline-flex items-center h-7 rounded-xl bg-slate-900/85 border border-white/[0.09] hover:border-white/20 transition-colors">
+                            <select
+                                aria-label="Ordenar disciplinas"
+                                value={disciplineSort}
+                                onChange={(e) => setDisciplineSort(e.target.value)}
+                                className="appearance-none bg-transparent border-0 text-[11px] font-bold text-slate-300 pl-2.5 pr-6 h-full cursor-pointer focus:outline-none focus:ring-0"
+                                style={{ backgroundColor: 'transparent', border: 'none' }}
+                            >
+                                <option value="risk" className="bg-slate-900 text-slate-200">Ordenar: Maior risco</option>
+                                <option value="lowest" className="bg-slate-900 text-slate-200">Ordenar: Menor nota</option>
+                                <option value="weight" className="bg-slate-900 text-slate-200">Ordenar: Maior peso</option>
+                                <option value="volume" className="bg-slate-900 text-slate-200">Ordenar: Maior volume</option>
+                            </select>
+                            <ChevronDown size={12} className="text-slate-400 absolute right-2 pointer-events-none" />
+                        </div>
+                    )}
                     <button
                         type="button"
                         onClick={() => scrollCarousel('left')}
@@ -2581,10 +2856,15 @@ return (
                 style={carouselMaskStyle}
                 className="pdf-no-mask flex overflow-x-auto snap-x gap-3 px-0.5 py-2 no-scrollbar scroll-smooth cursor-grab active:cursor-grabbing select-none"
             >
-                {activeCategories.map(cat => {
+                {sortedActiveCategories.map(cat => {
                     const cardCatMax = hasValidNumber(cat?.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : maxScore;
                     const cardCatMin = hasValidNumber(cat?.minScore) ? Math.min(Number(cat.minScore), cardCatMax) : minScore;
                     const cardUnit = resolveUnitForScale(unit, cardCatMin, cardCatMax);
+                    const catW = getCategoryExamWeight(cat);
+                    const isP0 = hasPositiveWeightCategory && catW <= 0;
+                    const weightSharePct = !mcEqualWeights && !isP0 && totalExamWeight > 0
+                        ? (catW / totalExamWeight) * 100
+                        : null;
                     return (
                         <div key={cat.id} className={`snap-start shrink-0 w-[224px] sm:w-[244px] flex flex-col transition-all duration-200 ${showOnlyFocus && focusCategory?.id !== cat.id ? 'opacity-65 hover:opacity-100 scale-[0.985]' : 'opacity-100 scale-100'}`}>
                             <DisciplinaCard
@@ -2599,7 +2879,8 @@ return (
                                 maxScore={maxScore}
                                 minScore={minScore}
                                 studyDay={effectiveStudyDay}
-                                isZeroWeight={hasPositiveWeightCategory && getCategoryExamWeight(cat) <= 0}
+                                isZeroWeight={isP0}
+                                weightSharePct={weightSharePct}
                             />
                         </div>
                     );
@@ -2752,7 +3033,28 @@ return (
                 {/* Layout responsivo: rail vertical à esquerda no desktop (xl:) + faixa horizontal com setas no mobile/tablet */}
                 <div className="flex flex-col xl:flex-row gap-5 min-w-0">
                     {/* Single responsive tablist (no duplicated DOM tabs) */}
-                    <div className="xl:w-[228px] xl:shrink-0 relative">
+                    <div className="xl:w-[236px] xl:shrink-0 relative space-y-2">
+                        <div className="relative flex items-center">
+                            <Search size={13} className="text-slate-400 absolute left-3 pointer-events-none" />
+                            <input
+                                type="text"
+                                aria-label="Buscar análise secundária"
+                                value={engineSearch}
+                                onChange={(e) => setEngineSearch(e.target.value)}
+                                placeholder="Buscar gráfico..."
+                                className="w-full h-8 pl-8 pr-7 rounded-xl bg-slate-950/75 border border-white/[0.08] text-xs font-semibold text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-indigo-400/50"
+                            />
+                            {engineSearch && (
+                                <button
+                                    type="button"
+                                    aria-label="Limpar busca de análise"
+                                    onClick={() => setEngineSearch('')}
+                                    className="absolute right-2 text-slate-400 hover:text-white p-0.5"
+                                >
+                                    <X size={13} />
+                                </button>
+                            )}
+                        </div>
                         <div className="flex items-center gap-1.5 xl:block p-1.5 rounded-xl bg-slate-950/65 border border-white/[0.07] shadow-inner">
                             <button
                                 type="button"
@@ -2770,13 +3072,31 @@ return (
                                 className="flex flex-row xl:flex-col items-center xl:items-stretch overflow-x-auto xl:overflow-x-visible xl:overflow-y-auto xl:max-h-[640px] gap-1 w-full no-scrollbar xl:custom-scrollbar scroll-smooth"
                             >
                                 {(() => {
+                                    if (visibleSecondaryEngines.length === 0) {
+                                        return (
+                                            <div className="px-3 py-4 text-center space-y-2 w-full">
+                                                <p className="text-xs text-slate-400">Nenhuma análise encontrada.</p>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setEngineSearch('')}
+                                                    className="text-[11px] font-bold text-indigo-300 hover:text-indigo-200 underline"
+                                                >
+                                                    Limpar busca
+                                                </button>
+                                            </div>
+                                        );
+                                    }
                                     const hasActiveTabInList = visibleSecondaryEngines.some((e) => e.id === activeEngine);
+                                    const pinnedSet = new Set(pinnedEngines);
                                     let lastRenderedSection = null;
                                     return visibleSecondaryEngines.map((eng, idx, arr) => {
                                         const active = activeEngine === eng.id;
                                         const isKeyboardStop = active || (!hasActiveTabInList && idx === 0);
                                         const TabIcon = ENGINE_ICONS[eng.id] || BarChart3;
-                                        const sectionTitle = engineGroup === 'all' ? ENGINE_SECTION_TITLE_BY_ID[eng.id] : null;
+                                        const isPinned = pinnedSet.has(eng.id);
+                                        const sectionTitle = (engineGroup === 'all' && !engineSearch.trim())
+                                            ? (isPinned ? '★ Fixadas' : ENGINE_SECTION_TITLE_BY_ID[eng.id])
+                                            : null;
                                         const showSectionHeader = Boolean(sectionTitle && sectionTitle !== lastRenderedSection);
                                         if (showSectionHeader) {
                                             lastRenderedSection = sectionTitle;
@@ -2786,7 +3106,7 @@ return (
                                                 {showSectionHeader && (
                                                     <div
                                                         aria-hidden="true"
-                                                        className={`hidden xl:flex items-center justify-between px-2.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500 select-none ${idx > 0 ? 'pt-3 mt-1 border-t border-white/[0.06]' : 'pt-1'}`}
+                                                        className={`hidden xl:flex items-center justify-between px-2.5 pb-1 text-[10px] font-black uppercase tracking-wider select-none ${sectionTitle === '★ Fixadas' ? 'text-amber-300/90' : 'text-slate-500'} ${idx > 0 ? 'pt-3 mt-1 border-t border-white/[0.06]' : 'pt-1'}`}
                                                     >
                                                         <span>{sectionTitle}</span>
                                                     </div>
@@ -2890,18 +3210,39 @@ return (
                                     </p>
                                 </div>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => setShowSecondaryGuide((prev) => !prev)}
-                                aria-expanded={showSecondaryGuide}
-                                className={`self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${showSecondaryGuide
-                                        ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
-                                        : 'bg-slate-950/60 border-white/[0.09] text-slate-300 hover:border-indigo-400/35 hover:text-indigo-200'
-                                    }`}
-                            >
-                                <BookOpen size={13} />
-                                <span>{showSecondaryGuide ? 'Ocultar guia' : 'Guia da análise'}</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                                {(() => {
+                                    const isCurrentPinned = pinnedEngines.includes(engine.id);
+                                    return (
+                                        <button
+                                            type="button"
+                                            onClick={() => togglePinEngine(engine.id)}
+                                            aria-pressed={isCurrentPinned}
+                                            aria-label={isCurrentPinned ? 'Desafixar análise dos favoritos' : 'Fixar análise nos favoritos'}
+                                            title={isCurrentPinned ? 'Remover das análises fixadas' : 'Fixar análise no topo'}
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${isCurrentPinned
+                                                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                                    : 'bg-slate-950/60 border-white/[0.09] text-slate-300 hover:border-amber-400/35 hover:text-amber-200'
+                                                }`}
+                                        >
+                                            <Star size={13} fill={isCurrentPinned ? 'currentColor' : 'none'} />
+                                            <span>{isCurrentPinned ? 'Fixada' : 'Fixar'}</span>
+                                        </button>
+                                    );
+                                })()}
+                                <button
+                                    type="button"
+                                    onClick={() => setShowSecondaryGuide((prev) => !prev)}
+                                    aria-expanded={showSecondaryGuide}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${showSecondaryGuide
+                                            ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                                            : 'bg-slate-950/60 border-white/[0.09] text-slate-300 hover:border-indigo-400/35 hover:text-indigo-200'
+                                        }`}
+                                >
+                                    <BookOpen size={13} />
+                                    <span>{showSecondaryGuide ? 'Ocultar guia' : 'Guia da análise'}</span>
+                                </button>
+                            </div>
                         </div>
 
                         {showSecondaryGuide && engine?.guide && (
@@ -2927,6 +3268,8 @@ return (
                                     timeWindow={timeWindow}
                                     maxScore={showOnlyFocus ? focusMax : maxScore}
                                     minScore={showOnlyFocus ? focusMin : minScore}
+                                    studyDay={effectiveStudyDay}
+                                    onSelectCategory={handleSelectCategory}
                                 />
                             ) : activeEngine === "subtopics" ? (
                                 <SubtopicsPerformanceChart
@@ -2939,6 +3282,7 @@ return (
                                     maxScore={showOnlyFocus ? focusMax : maxScore}
                                     studyDay={effectiveStudyDay}
                                     mcWeights={effectiveMcWeights}
+                                    onPracticeTopic={handlePracticeBottleneck}
                                 />
                             ) : activeEngine === "time_spent" ? (
                                 <TimeSpentChart
@@ -3517,14 +3861,45 @@ return (
                                     </span>
                                 )}
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => navigate('/simulados')}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-indigo-200 text-[11px] font-bold transition-colors no-print"
-                            >
-                                <span>Registrar simulado</span>
-                                <ArrowRight size={11} />
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 no-print">
+                                {focusCategory && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => handlePracticeBottleneck()}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-[11px] font-bold transition-colors"
+                                            title={`Abrir treino direcionado em ${focusCategory.name}`}
+                                        >
+                                            <span>Treinar {focusCategory.name}</span>
+                                            <ArrowRight size={11} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleOpenFlashcardsForFocus()}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/35 text-purple-200 text-[11px] font-bold transition-colors"
+                                            title={`Abrir Flashcards FSRS de ${focusCategory.name}`}
+                                        >
+                                            <span>Flashcards</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleOpenAgendaPreview}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-[11px] font-bold transition-colors"
+                                            title="Rebalancear cronograma na Agenda"
+                                        >
+                                            <span>Agendar revisão</span>
+                                        </button>
+                                    </>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => navigate('/simulados')}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-indigo-200 text-[11px] font-bold transition-colors"
+                                >
+                                    <span>Registrar simulado</span>
+                                    <ArrowRight size={11} />
+                                </button>
+                            </div>
                         </div>
                     </div>
                 );
@@ -3576,6 +3951,7 @@ return (
                             unit={resolvedActiveUnit}
                             maxScore={showOnlyFocus ? focusMax : maxScore}
                             minScore={showOnlyFocus ? focusMin : minScore}
+                            onSelectCategory={handleSelectCategory}
                         />
                     </div>
 
@@ -3590,6 +3966,7 @@ return (
                         timeWindow={timeWindow}
                         studyDay={effectiveStudyDay}
                         mcWeights={effectiveMcWeights}
+                        onPracticeTopic={handlePracticeBottleneck}
                         onGoToSimulados={() => navigate('/simulados')}
                     />
                 </div>

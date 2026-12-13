@@ -37,6 +37,7 @@ export function computeEvolutionStatuses({
   showOnlyFocus = false,
   targetScore = 0,
   unit = '%',
+  globalUnit = null,
   focusUnit = null,
   minScore = 0,
   maxScore = 100,
@@ -65,8 +66,11 @@ export function computeEvolutionStatuses({
   const safeMin = safeNum(minScore, 0);
   const safeMax = Math.max(safeMin + 1, safeNum(maxScore, 100));
   const range = safeMax - safeMin;
+  const globalScale = range / 100;
   const safeTarget = Math.max(safeMin, Math.min(safeMax, safeNum(targetScore, safeMin)));
 
+  const effGlobalUnit = globalUnit || unit;
+  const fmtGlobal = (v) => `${formatValue(v)}${effGlobalUnit}`;
   const effFocusUnit = focusUnit || unit;
   const fmtFocus = (v) => `${formatValue(v)}${effFocusUnit}`;
   const focusScopeLabel = focusCategory?.name ? `Foco: ${focusCategory.name}` : 'Disciplina em foco';
@@ -119,6 +123,50 @@ export function computeEvolutionStatuses({
   const baySeries = getValueSeries('bay_');
   const rawSeries = getValueSeries('raw_');
   const levelSeries = baySeries.length >= rawSeries.length ? baySeries : rawSeries;
+
+  // Domínio global ponderado do concurso
+  const globalCurrent =
+    getLastValidFrom(effectiveTimeline, 'global_bayesian') ??
+    getLastValidFrom(effectiveTimeline, 'global_raw') ??
+    getLastValidFrom(effectiveTimeline, 'global_ema');
+
+  if (globalCurrent != null) {
+    const warnFloorGlobal = Math.max(safeMin, safeTarget - 8 * globalScale);
+    const globalGap = globalCurrent - safeTarget;
+    const globalTone =
+      globalCurrent >= safeTarget
+        ? 'success'
+        : globalCurrent >= warnFloorGlobal
+          ? 'warning'
+          : 'danger';
+
+    statuses.push({
+      id: 'global-level',
+      label: 'Domínio global',
+      value: fmtGlobal(globalCurrent),
+      tone: globalTone,
+      icon: '🏆',
+      statusText:
+        globalGap >= 0
+          ? 'Na meta geral'
+          : globalTone === 'warning'
+            ? 'Perto do corte'
+            : 'Abaixo do corte',
+      scope: 'global',
+      scopeLabel: 'Nota ponderada',
+      targetEngine: 'tornado_whatif',
+      targetEngineLabel: 'Tornado & Risco',
+      howToRead: `Média Bayesiana global ponderada pelos pesos das disciplinas ativas (${windowLabel}). Está em ${fmtGlobal(globalCurrent)} (${globalGap >= 0 ? '+' : ''}${formatValue(globalGap)}${effGlobalUnit} em relação à meta geral de ${fmtGlobal(safeTarget)}).`,
+      scaleGuide: `Verde: ≥ ${fmtGlobal(safeTarget)} (meta geral atingida) · Amarelo: ${fmtGlobal(warnFloorGlobal)} a ${fmtGlobal(safeTarget)} · Vermelho: < ${fmtGlobal(warnFloorGlobal)}.`,
+      actionHint:
+        globalTone === 'success'
+          ? 'Nota global competitiva — verifique se nenhuma disciplina isolada corre risco no corte mínimo.'
+          : globalTone === 'warning'
+            ? 'Use o Tornado & Risco para atacar as 2 matérias de maior peso que mais elevam sua nota global.'
+            : 'Priorize as disciplinas com maior peso × déficit para puxar a média ponderada rapidamente.',
+      help: `Domínio global ponderado estimado (${fmtGlobal(globalCurrent)}) vs meta do concurso (${fmtGlobal(safeTarget)}).`
+    });
+  }
 
   // Nível atual
   const warnFloorCurrent = Math.max(focusMin, focusTarget - 8 * focusScale);

@@ -45,6 +45,7 @@ export const CriticalTopicsAnalysis = React.memo(({
     timeWindow = 'all',
     studyDay = null,
     mcWeights = null,
+    onPracticeTopic = null,
     onGoToSimulados = null
 }) => {
     const [selectedWeekOffset, setSelectedWeekOffset] = useState(0);
@@ -162,6 +163,8 @@ export const CriticalTopicsAnalysis = React.memo(({
                     if (!topicMap[key]) {
                         topicMap[key] = {
                             name: n,
+                            rawTopicName: n,
+                            catId: cat.id ?? null,
                             catName: cat.name || '',
                             rawKey: n.toLowerCase(),
                             total: 0,
@@ -543,9 +546,25 @@ export const CriticalTopicsAnalysis = React.memo(({
                             <Crosshair size={16} className="text-amber-400 shrink-0" />
                             Assuntos Críticos
                         </h4>
-                        <p className="text-xs text-slate-400 mb-4 leading-relaxed">
-                            Tópicos com maior urgência de revisão e reforço teórico.
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                            <p className="text-xs text-slate-400 leading-relaxed">
+                                Tópicos com maior urgência de revisão e reforço teórico.
+                            </p>
+                            {typeof onPracticeTopic === 'function' && subtopicsData.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => onPracticeTopic({
+                                        categoryId: subtopicsData[0].catId,
+                                        subject: subtopicsData[0].catName,
+                                        topic: subtopicsData[0].rawTopicName || subtopicsData[0].fullName,
+                                    })}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-[11px] font-bold transition-colors shrink-0"
+                                >
+                                    <span>Treinar gargalo: {subtopicsData[0].name}</span>
+                                    <ArrowRight size={11} />
+                                </button>
+                            )}
+                        </div>
                     </div>
 
                     <div className="min-h-[220px] sm:min-h-[260px] w-full flex-1 flex flex-col justify-center">
@@ -571,7 +590,23 @@ export const CriticalTopicsAnalysis = React.memo(({
                                         return [`${v} (alvo ≤ ${SAFE_CRIT_THRESHOLD}) · Acerto ${acc}% vs Meta ${targetPct}%`, `${props?.payload?.fullName || 'Assunto'} (${errors} erros)`];
                                     }} contentStyle={CustomTooltipStyle} itemStyle={{ color: '#e2e8f0' }} />
                                     <ReferenceLine x={SAFE_CRIT_THRESHOLD} stroke="#10b981" strokeDasharray="4 4" strokeWidth={1.5} label={{ value: `Alvo ≤ ${SAFE_CRIT_THRESHOLD}`, position: 'insideTopRight', fill: '#34d399', fontSize: 10, fontWeight: 700 }} />
-                                    <Bar dataKey="value" radius={[0, 8, 8, 0]} barSize={18} minPointSize={4}>
+                                    <Bar
+                                        dataKey="value"
+                                        radius={[0, 8, 8, 0]}
+                                        barSize={18}
+                                        minPointSize={4}
+                                        style={typeof onPracticeTopic === 'function' ? { cursor: 'pointer' } : undefined}
+                                        onClick={(entry) => {
+                                            if (typeof onPracticeTopic !== 'function') return;
+                                            const item = entry?.payload ?? entry;
+                                            if (!item) return;
+                                            onPracticeTopic({
+                                                categoryId: item.catId,
+                                                subject: item.catName,
+                                                topic: item.rawTopicName || item.fullName,
+                                            });
+                                        }}
+                                    >
                                         {subtopicsData.map((entry, i) => <Cell key={i} fill={entry.fill} />)}
                                         <LabelList dataKey="value" position="right" style={{ fill: '#ffffff', fontSize: 11, fontWeight: 'bold' }} offset={8} />
                                     </Bar>

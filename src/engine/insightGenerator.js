@@ -13,6 +13,7 @@ import {
 } from "../utils/advancedChartHelpers.js";
 import { computeWeeklyCategoryCorrelation } from "./diagnostics.js";
 import { estimateIRTAbility } from "./adaptive/irtEngine.js";
+import { sanitizeWeightUnit } from "../utils/weightedSubjectScore.js";
 
 const normalizeConfidence = (raw) => {
     if (typeof raw !== 'string') return '';
@@ -41,23 +42,35 @@ const safeFinite = (value, fallback = 0) => {
 const isStrictNum = (v) =>
     v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v));
 
-const resolveCutoffMs = (timeWindow) => {
+const resolveTodayKey = (studyDay = null) => {
+    if (typeof studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(studyDay.trim())) {
+        return getDateKey(studyDay.trim()) || getDateKey(new Date());
+    }
+    return getDateKey(new Date());
+};
+
+const resolveCutoffMs = (timeWindow, studyDay = null) => {
     if (!timeWindow || timeWindow === 'all') return null;
     const days = Number.parseInt(String(timeWindow), 10);
     if (!Number.isFinite(days) || days <= 0) return null;
-    const todayKey = getDateKey(new Date());
+    const todayKey = resolveTodayKey(studyDay);
     const todayNoon = todayKey ? parseNoonLocal(todayKey) : new Date();
     const cutoffNoon = todayNoon ? addDaysNoon(todayNoon, -days) : null;
     const cutoffKey = cutoffNoon ? getDateKey(cutoffNoon) : null;
     return cutoffKey ? toDateMs(cutoffKey) : null;
 };
 
-const sortByValidDate = (history) => {
-    const maxAllowedMs = Date.now() + 86400000;
+const sortByValidDate = (history, todayKey = null) => {
+    const refNoon = todayKey ? parseNoonLocal(todayKey) : null;
+    const maxAllowedMs = (refNoon instanceof Date && !Number.isNaN(refNoon.getTime()) ? refNoon.getTime() : Date.now()) + 86400000;
     return toHistoryArray(history)
         .filter(h => {
-            if (h?.valid === false || h?.validated === false) return false;
+            if (h?.valid === false || h?.validated === false || h?.source === 'manual-error-notebook') return false;
             const raw = h?.date || h?.createdAt;
+            if (todayKey) {
+                const dk = getDateKey(raw);
+                if (dk && dk > todayKey) return false;
+            }
             const ms = normalizeDate(raw)?.getTime();
             return raw && Number.isFinite(ms) && ms <= maxAllowedMs;
         })
@@ -90,7 +103,8 @@ export function generateEvolutionInsights({
     penaltyPerWrong = 0,
     timeWindow = 'all',
     mcWeights = null,
-    activeMcResult = null
+    activeMcResult = null,
+    studyDay = null
 }) {
     const defaultTitle = "Análise do Sistema";
     const hasExplicitWindowFilter = Boolean(timeWindow && timeWindow !== 'all' && Array.isArray(filteredChartData));
@@ -184,7 +198,10 @@ export function generateEvolutionInsights({
         return -1;
     };
 
-    const todayKeyGlobal = getDateKey(new Date());
+    const todayKeyGlobal = resolveTodayKey(studyDay);
+    const activeCutoffMs = resolveCutoffMs(timeWindow, studyDay);
+    const getCatExamWeight = (cat) =>
+        sanitizeWeightUnit(mcWeights?.[cat?.id] ?? mcWeights?.[cat?.name] ?? cat?.weight, 1);
     const lastRawIdx = getLastValidIdx(`raw_${focusCategory.id}`);
     const raw = lastRawIdx >= 0 ? Number(safeTimeline[lastRawIdx][`raw_${focusCategory.id}`]) : null;
     const bayesian = getLastValid(`bay_${focusCategory.id}`);
@@ -217,14 +234,16 @@ export function generateEvolutionInsights({
     if (activeEngine === "raw_weekly") {
         const DAY_NAMES_SINGULAR = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
         const dayStats = {};
-        const cutoffMs = resolveCutoffMs(timeWindow);
+        const cutoffMs = activeCutoffMs;
         
         const allCategories = Array.isArray(categories)
             ? categories.filter(Boolean)
             : Object.values(categories || {}).filter(Boolean);
+        const positiveAllCats = allCategories.filter(c => getCatExamWeight(c) > 0);
+        const activeAllCategories = positiveAllCats.length > 0 ? positiveAllCats : allCategories;
         const safeCategories = (showOnlyFocus && focusCategory?.id != null)
             ? allCategories.filter(c => c?.id != null && String(c.id) === String(focusCategory.id))
-            : allCategories;
+            : activeAllCategories;
 
         safeCategories.forEach(cat => {
             const history = toHistoryArray(cat.simuladoStats?.history);
@@ -235,7 +254,7 @@ export function generateEvolutionInsights({
 
             const rawHistory = history
                 .filter(h => {
-                    if (h?.valid === false || h?.validated === false) return false;
+                    if (h?.valid === false || h?.validated === false || h?.source === 'manual-error-notebook') return false;
                     const rawDate = h?.date || h?.createdAt;
                     const dk = getDateKey(rawDate);
                     if (!dk) return false;
@@ -370,8 +389,8 @@ export function generateEvolutionInsights({
     // Lógica da Realidade Bruta (Raw)
     if (activeEngine === "raw") {
         if (!Number.isFinite(safeRaw)) return { type: 'info', icon: "📊", title: "Realidade Bruta", text: "Aguardando dados..." };
-        const rawCutoffMs = resolveCutoffMs(timeWindow);
-        const history = sortByValidDate(focusCategory.simuladoStats?.history).filter((h) => {
+        const rawCutoffMs = activeCutoffMs;
+        const history = sortByValidDate(focusCategory.simuladoStats?.history, todayKeyGlobal).filter((h) => {
             const dk = getDateKey(h?.date || h?.createdAt);
             if (todayKeyGlobal && dk && dk > todayKeyGlobal) return false;
             if (rawCutoffMs == null) return true;
@@ -430,9 +449,12 @@ export function generateEvolutionInsights({
         return { type: 'info', icon: "🧠", title: "Estimativa Bayesiana", text: `Nível Real: ${safeBayesian.toFixed(1)}${unit}.` };
     }
 
-    const safeCategoriesList = Array.isArray(categories)
+    const rawCategoriesList = Array.isArray(categories)
         ? categories.filter(Boolean)
         : Object.values(categories || {}).filter(Boolean);
+    const positiveCategoriesList = rawCategoriesList.filter((c) => getCatExamWeight(c) > 0);
+    const evaluableCategoriesList = positiveCategoriesList.length > 0 ? positiveCategoriesList : rawCategoriesList;
+    const safeCategoriesList = showOnlyFocus ? rawCategoriesList : evaluableCategoriesList;
     const safeRowsList = Array.isArray(simuladoRows)
         ? simuladoRows.filter(Boolean)
         : Object.values(simuladoRows || {}).filter(Boolean);
@@ -523,7 +545,7 @@ export function generateEvolutionInsights({
 
     // Lógica Raio-X de Assuntos (Subtopics)
     if (activeEngine === "subtopics") {
-        const subCutoffMs = resolveCutoffMs(timeWindow);
+        const subCutoffMs = activeCutoffMs;
         const targetCats = (showOnlyFocus && focusCategory?.id != null)
             ? safeCategoriesList.filter((c) => c?.id != null && String(c.id) === String(focusCategory.id))
             : safeCategoriesList;
@@ -649,13 +671,13 @@ export function generateEvolutionInsights({
         const targetCats = (showOnlyFocus && focusCategory?.id != null)
             ? safeCategoriesList.filter((c) => c?.id != null && String(c.id) === String(focusCategory.id))
             : safeCategoriesList;
-        const wkCutoffMs = resolveCutoffMs(timeWindow);
+        const wkCutoffMs = activeCutoffMs;
         const weekBuckets = new Map();
         targetCats.forEach((cat) => {
             const cMax = safeFinite(cat?.maxScore, globalMaxScore) > 0 ? safeFinite(cat?.maxScore, globalMaxScore) : globalMaxScore;
             const cMin = isStrictNum(cat?.minScore) ? Math.min(Number(cat.minScore), cMax) : (globalMinScore < cMax ? globalMinScore : 0);
             toHistoryArray(cat.simuladoStats?.history).forEach((h) => {
-                if (!h || h.valid === false || h.validated === false) return;
+                if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return;
                 const dk = getDateKey(h.date || h.createdAt);
                 if (!dk || (todayKeyGlobal && dk > todayKeyGlobal)) return;
                 if (wkCutoffMs != null) {
@@ -713,7 +735,7 @@ export function generateEvolutionInsights({
 
     // Lógica Hoje vs Geral (today_vs_general)
     if (activeEngine === "today_vs_general") {
-        const tvCutoffMs = resolveCutoffMs(timeWindow);
+        const tvCutoffMs = activeCutoffMs;
         const targetCats = (showOnlyFocus && focusCategory?.id != null)
             ? safeCategoriesList.filter((c) => c?.id != null && String(c.id) === String(focusCategory.id))
             : safeCategoriesList;
@@ -726,7 +748,7 @@ export function generateEvolutionInsights({
             const cMax = safeFinite(cat?.maxScore, globalMaxScore) > 0 ? safeFinite(cat?.maxScore, globalMaxScore) : globalMaxScore;
             const cMin = isStrictNum(cat?.minScore) ? Math.min(Number(cat.minScore), cMax) : (globalMinScore < cMax ? globalMinScore : 0);
             toHistoryArray(cat.simuladoStats?.history).forEach((h) => {
-                if (!h || h.valid === false || h.validated === false) return;
+                if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return;
                 const dk = getDateKey(h.date || h.createdAt);
                 if (!dk || (todayKeyGlobal && dk > todayKeyGlobal)) return;
                 if (tvCutoffMs != null) {
@@ -778,7 +800,7 @@ export function generateEvolutionInsights({
 
     // Lógica Agilidade AI (time_spent)
     if (activeEngine === "time_spent") {
-        const tsCutoffMs = resolveCutoffMs(timeWindow);
+        const tsCutoffMs = activeCutoffMs;
         const targetCats = (showOnlyFocus && focusCategory?.id != null)
             ? safeCategoriesList.filter((c) => c?.id != null && String(c.id) === String(focusCategory.id))
             : safeCategoriesList;
@@ -1049,7 +1071,8 @@ export function generateEvolutionInsights({
             timeWindow,
             horizonDays: fanHorizonDays ?? examHorizon,
             mcHorizonDays: examHorizon,
-            activeMcResult: fanCategory ? activeMcResult : null
+            activeMcResult: fanCategory ? activeMcResult : null,
+            now: todayKeyGlobal ? parseNoonLocal(todayKeyGlobal) : undefined
         });
         if (!fan.summary) {
             return {
@@ -1153,7 +1176,7 @@ export function generateEvolutionInsights({
 
     // Lógica TRI & Chute
     if (activeEngine === "irt_psychometric") {
-        const cutoffMs = resolveCutoffMs(timeWindow);
+        const cutoffMs = activeCutoffMs;
         const filterByWindow = (list) => {
             return list.filter((item) => {
                 const dk = getDateKey(item?.date || item?.createdAt);
@@ -1221,7 +1244,7 @@ export function generateEvolutionInsights({
         targetCats.forEach((c) => {
             const catKey = c?.id != null ? String(c.id) : normalize(c?.name || '');
             filterByWindow(
-                toHistoryArray(c?.simuladoStats?.history).filter((h) => h && h.valid !== false && h.validated !== false)
+                toHistoryArray(c?.simuladoStats?.history).filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook')
             ).forEach((h) => {
                 const dk = getDateKey(h.date || h.createdAt);
                 const cdKey = catKey && dk ? `${catKey}|${dk}` : '';
@@ -1278,7 +1301,7 @@ export function generateEvolutionInsights({
 
     // Lógica Metacognição & Fadiga
     if (activeEngine === "metacognition_fatigue") {
-        const cutoffMs = resolveCutoffMs(timeWindow);
+        const cutoffMs = activeCutoffMs;
         const tel = safeRowsList
             .filter((r) => {
                 if (!r || r.valid === false || r.validated === false || r.source === 'manual-error-notebook') return false;

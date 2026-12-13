@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useId, useCallback } from 'react';
-import { Clock, TrendingDown } from 'lucide-react';
+import { Clock, TrendingDown, ArrowRight } from 'lucide-react';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
     ResponsiveContainer, LabelList, Cell, ReferenceLine,
@@ -122,7 +122,8 @@ export const SubtopicsPerformanceChart = React.memo(({
     minScore = 0,
     maxScore = 100,
     studyDay = null,
-    mcWeights = null
+    mcWeights = null,
+    onPracticeTopic = null
 }) => {
     const instanceId = useId().replace(/:/g, "");
     const [viewMode, setViewMode] = useState('bars');
@@ -258,7 +259,7 @@ export const SubtopicsPerformanceChart = React.memo(({
                     const key = scopeByCat ? `${catScope}::${rawKey}` : rawKey;
 
                     if (!topicMap[key]) {
-                        topicMap[key] = { name: n, rawKey, catName: cat.name || '', correct: 0, total: 0, realCorrect: 0, realTotal: 0 };
+                        topicMap[key] = { name: n, rawTopicName: n, rawKey, catId: cat.id ?? null, catName: cat.name || '', correct: 0, total: 0, realCorrect: 0, realTotal: 0 };
                     }
 
                     const isSynthFlag = Boolean(t.syntheticVolume || t.isSynthetic || t.type === 'percent-only');
@@ -321,6 +322,9 @@ export const SubtopicsPerformanceChart = React.memo(({
                 return {
                     name: displayFullName.length > 25 ? displayFullName.substring(0, 23) + '...' : displayFullName,
                     fullName: displayFullName,
+                    rawTopicName: d.rawTopicName || d.name,
+                    catId: d.catId ?? null,
+                    catName: d.catName || '',
                     correct: Math.round(isSynthetic ? d.correct : d.realCorrect),
                     total: Math.round(isSynthetic ? d.total : d.realTotal),
                     realCorrect: Math.round(d.realCorrect),
@@ -603,7 +607,23 @@ export const SubtopicsPerformanceChart = React.memo(({
                     <p className="text-slate-400 text-xs mt-0.5">Taxa de acertos real por assunto e volume de questões realizadas.</p>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-950/80 border border-white/[0.08] p-1 rounded-xl shadow-inner shrink-0 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+                    {typeof onPracticeTopic === 'function' && chartData.length > 0 && chartData[0].accuracy < targetScorePct && (
+                        <button
+                            type="button"
+                            onClick={() => onPracticeTopic({
+                                categoryId: chartData[0].catId,
+                                subject: chartData[0].catName,
+                                topic: chartData[0].rawTopicName || chartData[0].fullName,
+                            })}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-[11px] font-bold transition-colors"
+                            title={`Treinar o tópico mais fraco (${chartData[0].fullName}) em Simulados`}
+                        >
+                            <span>Treinar gargalo: {chartData[0].name} ({formatValue(chartData[0].accuracy)}%)</span>
+                            <ArrowRight size={11} />
+                        </button>
+                    )}
+                    <div className="flex items-center gap-1 bg-slate-950/80 border border-white/[0.08] p-1 rounded-xl shadow-inner shrink-0 flex-1 sm:flex-none">
                     <button
                         type="button"
                         onClick={() => setViewMode('bars')}
@@ -620,6 +640,7 @@ export const SubtopicsPerformanceChart = React.memo(({
                     >
                         Tempo (Linhas)
                     </button>
+                    </div>
                 </div>
             </div>
 
