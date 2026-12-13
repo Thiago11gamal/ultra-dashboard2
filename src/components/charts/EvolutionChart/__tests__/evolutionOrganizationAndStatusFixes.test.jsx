@@ -400,7 +400,9 @@ describe('Evolution Menu - Organization, Scope Clarity & 7 High-Impact Improveme
 
     // Abre Raio-X de Assuntos e clica em "Treinar gargalo: Tipicidade Penal"
     fireEvent.click(screen.getByRole('tab', { name: /Raio-X de Assuntos/i }));
-    const drillBtn = screen.getByRole('button', { name: /Treinar gargalo: Tipicidade Penal/i });
+    const drillBtn = screen.getByRole('button', {
+      name: /Treinar gargalo: Tipicidade Penal \(40%\)/i,
+    });
     fireEvent.click(drillBtn);
 
     expect(screen.getByTestId('nav-probe').textContent).toContain('SIMULADOS:/simulados');
