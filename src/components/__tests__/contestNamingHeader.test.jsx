@@ -10,6 +10,7 @@ import {
   normalizeContestNameInput,
 } from '../../utils/contestNameHelper';
 import { useAppStore } from '../../store/useAppStore';
+import { useShallow } from 'zustand/react/shallow';
 
 const initialStore = useAppStore.getState();
 
@@ -70,13 +71,13 @@ describe('Nomeação, formatação inteligente e seletor de concurso no Header',
 
     function ConnectedHeader() {
       const activeId = useAppStore(s => s.appState.activeId);
-      const contests = useAppStore(s => {
+      const contests = useAppStore(useShallow(s => {
         const map = {};
         for (const [k, v] of Object.entries(s.appState.contests)) {
           map[k] = v.contestName || v.name || 'Novo Concurso';
         }
         return map;
-      });
+      }));
       const user = useAppStore(s => s.appState.contests[activeId]?.user);
       const updateUserName = useAppStore(s => s.updateUserName);
       const createNewContest = useAppStore(s => s.createNewContest);
