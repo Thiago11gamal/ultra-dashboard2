@@ -1,5 +1,11 @@
 export function sanitizeWeightUnit(value, fallback = 0) {
-  const raw = typeof value === 'string' ? value.trim().replace(',', '.') : value;
+  let raw = value;
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    raw = text.includes(',')
+      ? text.replace(/\./g, '').replace(',', '.')
+      : (/^[1-9]\d{0,2}(\.\d{3})+$/.test(text) ? text.replace(/\./g, '') : text);
+  }
   if (raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return fallback;
   const numeric = Number(raw);
   return Number.isFinite(numeric) ? Math.max(0, Math.min(999, numeric)) : fallback;

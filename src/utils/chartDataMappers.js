@@ -51,7 +51,12 @@ export const mapRetentionData = (categories = [], options = {}) => {
             ...(contestMaxScore != null ? { maxScore: contestMaxScore } : {}),
         };
         const mastery = getMasterySignal(cat, null, scaleOpts);
-        const empirical = estimateEmpiricalHalfLife(cat, { ...scaleOpts, studyLogs });
+        const empirical = estimateEmpiricalHalfLife(cat, {
+            ...scaleOpts,
+            studyLogs,
+            flashcardDecks: options.flashcardDecks,
+            now,
+        });
         const halfLife = empirical.effectiveHalfLife;
         const retention = retentionFromHalfLife(days, halfLife);
 

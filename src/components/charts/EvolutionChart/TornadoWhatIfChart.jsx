@@ -163,7 +163,10 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
           ? Math.max(cRange * 0.03, Math.sqrt(recentHist.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / (recentHist.length - 1)))
           : cRange * 0.1;
         const hasCutoff = isStrictNum(cat.minCutoff) && Number(cat.minCutoff) > cMin;
-        const resolvedWeight = sanitizeWeightUnit(mcWeights?.[cat.id] ?? mcWeights?.[cat.name] ?? cat.weight, 10);
+        const rawWeight = (cat.id != null && mcWeights && Object.prototype.hasOwnProperty.call(mcWeights, cat.id))
+          ? mcWeights[cat.id]
+          : (mcWeights?.[cat.name] ?? cat.weight);
+        const resolvedWeight = sanitizeWeightUnit(rawWeight, 10);
         if (resolvedWeight <= 0) return null;
         const subjUnit = (typeof cat.unit === 'string' && cat.unit.trim())
           ? cat.unit.trim()
@@ -189,10 +192,9 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
     const models = new Map();
     if (!safeArr(studyLogs).length || !subjects.length) return models;
     const enabledWeights = new Map(subjects.map(s => [String(s.id), s.weight]));
-    const enabled = safeArr(categories)
-      .filter(c => enabledWeights.has(String(c.id ?? c.name)))
-      .map(c => ({ ...c, weight: enabledWeights.get(String(c.id ?? c.name)) }));
-    const allocation = computeEfficientAllocation(enabled, studyLogs, { minScore, maxScore, targetScore });
+    const weightedCats = safeArr(categories)
+      .map(c => ({ ...c, weight: enabledWeights.get(String(c.id ?? c.name)) ?? 0 }));
+    const allocation = computeEfficientAllocation(weightedCats, studyLogs, { minScore, maxScore, targetScore });
     for (const s of allocation.subjects) {
       if (s.observedReturn?.evidence > 0 && s.observedReturn.pointsPerHour > 0) models.set(String(s.id), s);
     }
@@ -247,6 +249,8 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
       deltaPct,
       simulations: 1200,
       overrides,
+      skipSensitivityItems: Boolean(baselineResult?.items?.length),
+      baselineItems: baselineResult?.items || null,
     });
   }, [subjects, hasOverrides, baselineResult, targetScore, minScore, maxScore, historicalCutoffs, effectiveGroupCutoffs, cleanSimuladoRows, deltaPct, overrides]);
 

@@ -56,8 +56,8 @@ export default function Retention() {
     const startPomodoroSession = useAppStore(state => state.startPomodoroSession);
 
     const chartData = useMemo(
-        () => mapRetentionData(categories, { studyLogs, minScore: contestMinScore, maxScore: contestMaxScore, limit: Infinity }),
-        [categories, studyLogs, contestMinScore, contestMaxScore]
+        () => mapRetentionData(categories, { studyLogs, flashcardDecks: safeDecks, minScore: contestMinScore, maxScore: contestMaxScore, limit: Infinity }),
+        [categories, studyLogs, safeDecks, contestMinScore, contestMaxScore]
     );
     const empiricalProfiles = useMemo(
         () => categories
@@ -71,9 +71,9 @@ export default function Retention() {
                 id: cat.id ?? cat.name,
                 name: cat.name,
                 color: cat.color || '#6366f1',
-                ...estimateEmpiricalHalfLife(cat, { studyLogs, minScore: contestMinScore, maxScore: contestMaxScore }),
+                ...estimateEmpiricalHalfLife(cat, { studyLogs, flashcardDecks: safeDecks, minScore: contestMinScore, maxScore: contestMaxScore }),
             })),
-        [categories, studyLogs, contestMinScore, contestMaxScore]
+        [categories, studyLogs, safeDecks, contestMinScore, contestMaxScore]
     );
 
     const srsIndicators = useMemo(() => {

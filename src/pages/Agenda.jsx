@@ -47,6 +47,7 @@ function ContestAgenda({ activeId }) {
   const rawAgenda = useAppStore(state => getActiveContest(state).agenda || EMPTY_ARRAY);
   const agenda = useMemo(() => (Array.isArray(rawAgenda) ? rawAgenda : Object.values(rawAgenda || {})).filter(Boolean), [rawAgenda]);
   const rawCoachPlanner = useAppStore(state => getActiveContest(state).coachPlanner || null);
+  const rawCoachPlan = useAppStore(state => getActiveContest(state).coachPlan || EMPTY_ARRAY);
   const rawCategories = useAppStore(state => getActiveContest(state).categories || EMPTY_ARRAY);
   const rawStudyLogs = useAppStore(state => getActiveContest(state).studyLogs || EMPTY_ARRAY);
   const rawStudySessions = useAppStore(state => getActiveContest(state).studySessions || EMPTY_ARRAY);
@@ -87,9 +88,9 @@ function ContestAgenda({ activeId }) {
     void previewTick;
     return generateOptimalWeeklySchedule(reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows,
       { dailyHours, minScore, maxScore, targetScore, existingEvents: agenda, weeklyBudgetHours: effectiveBudget,
-        preserveHalfHours: Boolean(incoming) });
+        preserveHalfHours: Boolean(incoming), coachPlan: rawCoachPlan, coachPlanner: rawCoachPlanner });
   }, [showAutoModal, reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows, dailyHours, minScore,
-    maxScore, targetScore, agenda, effectiveBudget, incoming, previewTick]);
+    maxScore, targetScore, agenda, effectiveBudget, incoming, rawCoachPlan, rawCoachPlanner, previewTick]);
 
   const closePreview = () => {
     setShowAutoModal(false);
@@ -122,7 +123,8 @@ function ContestAgenda({ activeId }) {
       return;
     }
     const res = rebalanceRemainingWeekSchedule(agenda, reconciledCategories, rawStudyLogs, rawStudySessions, simuladoRows,
-      { dailyHours: dailyAvailability(savedHours), minScore, maxScore, targetScore, weeklyBudgetHours: savedBudget });
+      { dailyHours: dailyAvailability(savedHours), minScore, maxScore, targetScore, weeklyBudgetHours: savedBudget,
+        coachPlan: rawCoachPlan, coachPlanner: rawCoachPlanner });
     if (!res.addedCount) {
       showToast('Nenhum bloco pendente para rebalancear hoje.', 'info');
       return;

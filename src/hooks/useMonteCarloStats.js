@@ -13,7 +13,7 @@ import {
   computeCalibrationSummary
 } from '../utils/calibration.js';
 import { reconcileContestCalibration } from '../utils/simuladoCalibration.js';
-import { calibrationCohort, trimForecastHistory } from '../utils/forecastHistory.js';
+import { calibrationCohort, computeForecastBiasCalibration, trimForecastHistory } from '../utils/forecastHistory.js';
 import {
   getConfidenceTier,
   buildHumanExplanation,
@@ -249,6 +249,14 @@ export function useMonteCarloStats({
     const cohort = calibrationCohort(calibrationEvents, projectDays);
     return calibrationEvents.length >= 3 ? computeCalibrationSummary(cohort, { bins: 6, category: 'global' }) : null;
   }, [calibrationEvents, projectDays]);
+
+  const forecastCalibration = useMemo(() => {
+    const isTimeTraveling = timeIndex >= 0 && timeIndex < timelineDates.length - 1;
+    if (effectiveSimulateToday || isTimeTraveling || !(projectDays > 0)) {
+      return { sampleSize: 0, biasPct: null, biasCorrectionPct: 0, intervalScale: 1, coverage: null };
+    }
+    return computeForecastBiasCalibration(calibrationEvents, 'global', projectDays);
+  }, [calibrationEvents, effectiveSimulateToday, projectDays, timeIndex, timelineDates.length]);
 
   const modelHealth = useMemo(() => {
     if (!calibrationSummary) return 0.5;
@@ -1476,15 +1484,28 @@ export function useMonteCarloStats({
 
     // T-017 FIX: domínio seguro para evitar divisão por zero ou negativa
     const domainWidth = Math.max(1e-9, Number(maxScore) - Number(minScore));
+    const safeMinNum = isStrictNum(minScore) ? Number(minScore) : 0;
+    const safeMaxNum = isStrictNum(maxScore) ? Number(maxScore) : 100;
+
+    const biasShiftPts = (Number(forecastCalibration?.biasCorrectionPct) || 0) * domainWidth / 100;
+    const confIntervalScale = Math.max(1, Number(forecastCalibration?.intervalScale) || 1);
+    const calibratedProjectedMean = Math.max(safeMinNum, Math.min(safeMaxNum, projectedMean + biasShiftPts));
+
+    if (Math.abs(biasShiftPts) > 1e-6 || confIntervalScale > 1) {
+      const shiftedMid = ((ci95Low + ci95High) / 2) + biasShiftPts;
+      const halfLow = Math.max(0, ((ci95Low + ci95High) / 2) - ci95Low) * confIntervalScale;
+      const halfHigh = Math.max(0, ci95High - ((ci95Low + ci95High) / 2)) * confIntervalScale;
+      ci95Low = Math.max(safeMinNum, Math.min(safeMaxNum, shiftedMid - halfLow));
+      ci95High = Math.max(ci95Low, Math.min(safeMaxNum, shiftedMid + halfHigh));
+      sd *= confIntervalScale;
+      sdLeft *= confIntervalScale;
+      sdRight *= confIntervalScale;
+    }
+
     const icWidth = ci95High - ci95Low;
 
     const saturation = Math.min(1, domainWidth > 0 ? icWidth / domainWidth : 1);
     const projectionConfidence = Math.max(0, 1 - Math.pow(saturation, 1.5));
-
-    const pAdjusted = probability;
-
-    const safeMinNum = isStrictNum(minScore) ? Number(minScore) : 0;
-    const safeMaxNum = isStrictNum(maxScore) ? Number(maxScore) : 100;
 
     // B4 FIX: quando historicalCutoffs está preenchido, o motor MC avalia contra a média dos cortes históricos
     const validCutoffs = Array.isArray(historicalCutoffs)
@@ -1501,7 +1522,13 @@ export function useMonteCarloStats({
       domainWidth * 0.02
     );
 
-    const pTrend = normalCDF_complement((effectiveDisplayTarget - projectedMean) / safeSdForTrend) * 100;
+    const pTrend = normalCDF_complement((effectiveDisplayTarget - calibratedProjectedMean) / safeSdForTrend) * 100;
+    const biasBlend = forecastCalibration?.sampleSize >= 2 && Math.abs(biasShiftPts) > 1e-6
+      ? Math.min(0.5, forecastCalibration.sampleSize / (forecastCalibration.sampleSize + 6))
+      : 0;
+    const pAdjusted = biasBlend > 0
+      ? Math.max(0, Math.min(100, probability * (1 - biasBlend) + pTrend * biasBlend))
+      : probability;
 
     const nHistory = Array.isArray(statsData?.globalHistory)
       ? statsData.globalHistory.length
@@ -1518,7 +1545,7 @@ export function useMonteCarloStats({
     const explanations = buildHumanExplanation({
       calibrationPenalty,
       volatility: sd,
-      trend: (projectedMean - currentMean),
+      trend: (calibratedProjectedMean - currentMean),
       confidenceTier: confidenceObj.tier,
       intervalWidth: ci95High - ci95Low,
       maxScore: safeMaxNum,
@@ -1590,6 +1617,9 @@ export function useMonteCarloStats({
       ciConformalHigh: simulationData?.data?.ciConformalHigh,
       trendType: simulationData?.data?.trendType || 'linear',
       calibrationSummary,
+      forecastCalibration,
+      calibratedProjectedMean,
+      rawProjectedMean: projectedMean,
       effectiveDrift,
       modelHealth,
       modelWeight
@@ -1611,6 +1641,7 @@ export function useMonteCarloStats({
     rawProbability,
     probabilityUncertainty,
     calibrationSummary,
+    forecastCalibration,
     modelHealth,
     modelWeight
   ]);
@@ -1625,7 +1656,7 @@ export function useMonteCarloStats({
     goalDate,
     debouncedTarget,
     currentMean,
-    projectedMean,
+    projectedMean: derivedMetrics.calibratedProjectedMean,
     pAdjusted: derivedMetrics.pAdjusted,
     ci95Low: derivedMetrics.ci95Low,
     ci95High: derivedMetrics.ci95High,
@@ -1650,7 +1681,8 @@ export function useMonteCarloStats({
     probabilityLower,
     probabilityUpper,
     rawProbability,
-    projectedMean,
+    projectedMean: derivedMetrics.calibratedProjectedMean,
+    rawProjectedMean: projectedMean,
     currentMean,
     healthAdjustedProb: healthAdjustedProb ?? clamp(
       (probability || 0) * (modelHealth || 0.5) + (50 * (1 - (modelHealth || 0.5))),

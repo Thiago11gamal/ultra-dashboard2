@@ -327,10 +327,141 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
   };
 }
 
-/**
- * Gera uma grade semanal de blocos de 30 ou 60 min pronta para a Agenda,
- * combinando Markowitz + Cronotipo (Heatmap Circadiano) + FSRS + Grafo + Interleaving.
- */
+function cleanTopicLabel(rawText, catName) {
+  const raw = String(rawText || '').trim();
+  if (!raw) return '';
+  const prefixNorm = normalize(catName || '');
+  const parts = raw.split(/\s*(?::|—|–)\s*/);
+  if (parts.length > 1 && prefixNorm && normalize(parts[0]) === prefixNorm) {
+    return parts.slice(1).join(' — ').trim();
+  }
+  return raw;
+}
+
+function isCoachAlertItem(task) {
+  if (!task || typeof task !== 'object') return true;
+  if (task.isAlert || task.type === 'alert' || task.isSystemAlert) return true;
+  const idStr = String(task.id || '');
+  if (idStr.startsWith('alert-') || idStr.startsWith('sys-alert')) return true;
+  return false;
+}
+
+function priorityRank(priority) {
+  const p = normalize(String(priority || ''));
+  if (p === 'high' || p === 'alta' || p === 'urgent' || p === 'urgente') return 3;
+  if (p === 'low' || p === 'baixa') return 1;
+  return 2;
+}
+
+function buildSubjectMissionQueues(categories, findCategory, options = {}, graphsByCat = new Map()) {
+  const queues = new Map();
+  const seenPerCat = new Map();
+
+  const pushMission = (cat, mission) => {
+    if (!cat || !mission?.label) return;
+    const catKey = cat.id ?? cat.name;
+    if (!queues.has(catKey)) {
+      queues.set(catKey, []);
+      seenPerCat.set(catKey, new Set());
+    }
+    const dedupKey = mission.taskId != null && mission.taskId !== ''
+      ? `id:${mission.taskId}`
+      : `lbl:${normalize(mission.label)}`;
+    const seen = seenPerCat.get(catKey);
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    queues.get(catKey).push(mission);
+  };
+
+  // 1. Prioridade máxima: missões ativas do Planner Semanal do Coach IA (mon..sun) e do coachPlan
+  const plannerCols = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const rawPlanner = options?.coachPlanner;
+  if (rawPlanner && typeof rawPlanner === 'object') {
+    for (const colKey of plannerCols) {
+      const col = rawPlanner[colKey];
+      const list = Array.isArray(col)
+        ? col
+        : (col && typeof col === 'object'
+          ? Object.entries(col).map(([k, v]) => (v && typeof v === 'object' ? { ...v, id: v.id ?? k } : null))
+          : []);
+      for (const item of list) {
+        if (!item || item.completed || isCoachAlertItem(item)) continue;
+        const cat = findCategory({
+          categoryId: item.categoryId,
+          subject: item.category || item.catName || item.subject || String(item.title || item.text || '').split(/[:—–]/)[0],
+        });
+        if (!cat) continue;
+        const label = cleanTopicLabel(item.topicName || item.topic || item.title || item.text, cat.name);
+        if (!label) continue;
+        pushMission(cat, {
+          label,
+          taskId: item.sourceTaskId ?? item.taskId ?? null,
+          coachPlannerTaskId: item.id != null ? String(item.id) : null,
+          note: item.action || item.analysis?.recommendation || 'Sincronizado com prioridade tática do Coach IA.',
+          source: 'coach-planner',
+        });
+      }
+    }
+  }
+
+  for (const item of safeArr(options?.coachPlan)) {
+    if (!item || item.completed || isCoachAlertItem(item)) continue;
+    const cat = findCategory({
+      categoryId: item.categoryId,
+      subject: item.category || item.catName || item.subject || String(item.title || item.text || '').split(/[:—–]/)[0],
+    });
+    if (!cat) continue;
+    const label = cleanTopicLabel(item.topicName || item.topic || item.title || item.text, cat.name);
+    if (!label) continue;
+    pushMission(cat, {
+      label,
+      taskId: item.sourceTaskId ?? item.taskId ?? null,
+      coachPlannerTaskId: null,
+      note: item.action || item.analysis?.recommendation || 'Missão prioritária sugerida pelo Coach IA.',
+      source: 'coach-plan',
+    });
+  }
+
+  // 2. Fallback: tópicos pendentes do edital da própria disciplina (pré-requisitos bloqueadores primeiro, depois prioridade)
+  for (const cat of safeArr(categories)) {
+    const catKey = cat.id ?? cat.name;
+    const graph = graphsByCat.get(catKey);
+    const blockerNames = new Set(
+      (graph && !graph.isAutoTopology ? (graph.nodes || []) : [])
+        .filter((n) => n.isBlocked)
+        .flatMap((n) => (n.blockedBy || []).map((b) => normalize(b)))
+        .filter(Boolean)
+    );
+    const pendingTasks = safeArr(cat.tasks)
+      .filter((t) => t && !t.completed && (t.title || t.text || t.topic))
+      .sort((a, b) => {
+        const aName = normalize(a.title || a.text || a.topic || '');
+        const bName = normalize(b.title || b.text || b.topic || '');
+        const aBlocker = blockerNames.has(aName) ? 1 : 0;
+        const bBlocker = blockerNames.has(bName) ? 1 : 0;
+        if (bBlocker !== aBlocker) return bBlocker - aBlocker;
+        const pDiff = priorityRank(b.priority) - priorityRank(a.priority);
+        if (pDiff !== 0) return pDiff;
+        const aMs = toDateMs(a.lastStudiedAt) || 0;
+        const bMs = toDateMs(b.lastStudiedAt) || 0;
+        return aMs - bMs;
+      });
+
+    for (const t of pendingTasks) {
+      const label = cleanTopicLabel(t.title || t.text || t.topic, cat.name);
+      if (!label) continue;
+      pushMission(cat, {
+        label,
+        taskId: t.id ?? null,
+        coachPlannerTaskId: null,
+        note: null,
+        source: 'syllabus',
+      });
+    }
+  }
+
+  return queues;
+}
 export function generateOptimalWeeklySchedule(
   categories = [],
   studyLogs = [],
@@ -378,12 +509,20 @@ export function generateOptimalWeeklySchedule(
     blocksLeft -= 1;
   }
 
+  const graphsByCat = new Map();
+  for (const catObj of safeArr(categories)) {
+    const catKey = catObj.id ?? catObj.name;
+    graphsByCat.set(catKey, buildKnowledgeGraphLayout(catObj, options));
+  }
+  const missionQueues = buildSubjectMissionQueues(categories, findCategory, options, graphsByCat);
+
   const blockPool = [];
   rawShares.forEach(({ subj, floor: blockCount }) => {
     if (blockCount <= 0) return;
     const catObj = safeArr(categories).find((c) => (c.id ?? c.name) === subj.id);
-    const graph = catObj ? buildKnowledgeGraphLayout(catObj, options) : null;
-    const blockedNode = graph?.nodes?.find((n) => n.isBlocked);
+    const graph = graphsByCat.get(subj.id) || null;
+    const blockedNode = graph && !graph.isAutoTopology ? graph.nodes?.find((n) => n.isBlocked) : null;
+    const subjQueue = missionQueues.get(subj.id) || [];
 
     for (let i = 0; i < blockCount; i++) {
       let modeTag = 'Questões + Revisão';
@@ -391,13 +530,22 @@ export function generateOptimalWeeklySchedule(
       else if (i === 0 && blockedNode) modeTag = `Desbloquear: ${blockedNode.blockedBy[0] || blockedNode.name}`;
       else if (subj.currentPct < 60) modeTag = 'Teoria + Base';
 
+      const mission = subjQueue.length > 0 ? subjQueue[i % subjQueue.length] : null;
+      const isCoachMission = mission?.source === 'coach-planner' || mission?.source === 'coach-plan';
+
       blockPool.push({
         subjectId: subj.id,
         subject: subj.name,
         categoryId: catObj?.id ?? null,
         modeTag,
-        // Usa normWeight * 100 (invariante à escala de pesos 1..10 vs 10..50 vs 0..1)
-        priorityScore: subj.cutoffDeficit * 2 + (100 - subj.currentRetentionPct) + (subj.normWeight * 100) - i * 8,
+        mission,
+        // Usa normWeight * 100 + bônus leve para missões diretas do Coach IA (invariante à escala de pesos)
+        priorityScore:
+          subj.cutoffDeficit * 2 +
+          (100 - subj.currentRetentionPct) +
+          (subj.normWeight * 100) +
+          (isCoachMission && i < subjQueue.length ? 6 : 0) -
+          i * 8,
       });
     }
   });
@@ -415,16 +563,25 @@ export function generateOptimalWeeklySchedule(
       prevSubjectId = blk.subjectId;
       const clock = minute + offset;
       const timeStr = [Math.floor(clock / 60), clock % 60].map(n => String(n).padStart(2, '0')).join(':');
+      const missionLabel = blk.mission?.label;
+      const title = missionLabel
+        ? `${blk.subject} — ${missionLabel}`
+        : `${blk.subject} — ${blk.modeTag}`;
+      const notes = blk.mission?.note
+        ? `${blk.mission.note} (${blk.modeTag})`
+        : 'Gerado automaticamente pelo Otimizador Adaptativo (Markowitz + Cronotipo + FSRS).';
 
       events.push({
         id: generateId('agenda-auto'),
         date,
         time: timeStr,
-        title: `${blk.subject} — ${blk.modeTag}`,
+        title,
         subject: blk.subject,
         categoryId: blk.categoryId,
+        ...(blk.mission?.taskId != null && blk.mission.taskId !== '' ? { taskId: blk.mission.taskId } : {}),
+        ...(blk.mission?.coachPlannerTaskId ? { coachPlannerTaskId: blk.mission.coachPlannerTaskId } : {}),
         duration: step,
-        notes: 'Gerado automaticamente pelo Otimizador Adaptativo (Markowitz + Cronotipo + FSRS).',
+        notes,
         autoGenerated: true,
         createdAt: now.toISOString(),
       });

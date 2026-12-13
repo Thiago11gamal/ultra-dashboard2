@@ -811,6 +811,8 @@ export function runTornadoSensitivity({
     deltaPct = 10,
     simulations = 1500,
     overrides = {},
+    skipSensitivityItems = false,
+    baselineItems = null,
 } = {}) {
     const safeSubjects = sanitizeSubjects(subjects, minScore, maxScore);
     if (!safeSubjects.length) {
@@ -860,6 +862,16 @@ export function runTornadoSensitivity({
     const baseRes = runOne(baseSubjects);
     const baseProbRaw = baseRes.probability;
     const baseProb = Number(baseProbRaw.toFixed(1));
+
+    if (skipSensitivityItems && Array.isArray(baselineItems)) {
+        return {
+            baseProbability: baseProb,
+            baseMean: Number(baseRes.projectedMean.toFixed(1)),
+            baseRisk: baseRes.riskDecomposition,
+            deltaPct: Math.abs(deltaPct),
+            items: baselineItems,
+        };
+    }
 
     const items = baseSubjects.map((subj, idx) => {
         const sRange = Math.max(1e-6, subj.maxScore - subj.minScore);
