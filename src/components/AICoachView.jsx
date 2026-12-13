@@ -2,6 +2,7 @@ import React, { useMemo, useState, useCallback, useEffect, useRef } from 'react'
 import { Play, Sparkles, Zap, BrainCircuit, ChevronDown, Download, Loader2, Compass, Trash2, LayoutGrid, List, Target, AlertCircle, Trophy, Activity, CheckCircle2 } from 'lucide-react';
 import { AnimatePresence, motion as Motion } from 'framer-motion';
 import AICoachWidget from './AICoachWidget';
+import CoachPriorityHistory from './coach/CoachPriorityHistory';
 import AICoachPlanner from './AICoachPlanner';
 import { AdaptiveTacticalAlerts } from './coach/AdaptiveTacticalAlerts';
 import { useAppStore } from '../store/useAppStore';
@@ -230,7 +231,7 @@ function AICoachCard({ task, idx, onStartPomodoro, categories, maxScore = 100, m
     );
 }
 
-export default function AICoachView({ suggestedFocus, studyLogs, examHistory, simulados, onClearHistory, onRegeneratePlan }) {
+export default function AICoachView({ suggestedFocus, studyLogs, examHistory, simulados, onClearHistory, onRegeneratePlan, onUndoRefresh }) {
     const [isExporting, setIsExporting] = useState(false);
     const [viewMode, setViewMode] = useState('planner');
     const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -467,12 +468,20 @@ export default function AICoachView({ suggestedFocus, studyLogs, examHistory, si
 
 
 
+            {onUndoRefresh && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-400/25 bg-indigo-400/5 px-4 py-3 text-xs text-indigo-100">
+                    <span role="status">Sugestões atualizadas. Seus blocos agendados foram mantidos.</span>
+                    <button type="button" className="font-semibold text-indigo-200 underline underline-offset-4 hover:text-white"
+                        onClick={onUndoRefresh}>Desfazer recálculo</button>
+                </div>
+            )}
+
             {/* Alertas táticos e alertas críticos do sistema sempre visíveis em ambas as abas (Planner e Pendências) */}
             <AdaptiveTacticalAlerts
                 contestId={activeId}
                 categories={categories}
                 studyLogs={studyLogs ?? activeContest?.studyLogs}
-                simuladoRows={activeContest?.simuladoRows}
+                simuladoRows={examHistory?.simuladoRows ?? activeContest?.simuladoRows}
                 simulados={simulados ?? activeContest?.simulados}
                 minScore={minScore}
                 maxScore={maxScore}
@@ -696,6 +705,7 @@ export default function AICoachView({ suggestedFocus, studyLogs, examHistory, si
                                 <div className="w-full">
                                     {/* UX-FIX: sem onGenerateGoals aqui — havia dois botões de recalcular ("Recalcular Estratégia" e "Recalcular") a poucos px de distância */}
                                     <AICoachWidget suggestion={suggestedFocus} />
+                                    <CoachPriorityHistory key={suggestedFocus.id ?? suggestedFocus.name} focus={suggestedFocus} />
                                 </div>
                             ) : (
                                 <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.01] p-6 text-center">

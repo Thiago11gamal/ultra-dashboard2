@@ -16,6 +16,7 @@ import { runStateSpaceModel, kalmanAbilityTrend, kalmanAbilitySeries } from '../
 import { runMonteCarloAnalysis, simulateNormalDistribution } from '../../engine/monteCarlo.js';
 import { runCoachStrategyBacktest } from '../../engine/evaluation/strategyBacktester.js';
 import { applyAIResultsToDraft } from '../aiSaveHelper.js';
+import { getDateKey } from '../dateHelper.js';
 import { getSafeScore, normalizeScoreValue } from '../measurement.js';
 import handler, { extractJsonText } from '../../../api/ai/generate-questions.js';
 import { useAppStore } from '../../store/useAppStore.js';
@@ -325,7 +326,7 @@ describe('Audit Regression Suite — 15 Logic & Data Bugs', () => {
   });
 
   it('Bug #8: Simulados.jsx keeps today exam as Último Simulado after retroactive entry and preserves object-map flashcardDecks', () => {
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = getDateKey(new Date());
     useAppStore.setState((s) => ({
       appState: {
         ...s.appState,

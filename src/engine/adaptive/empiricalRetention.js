@@ -67,7 +67,7 @@ export function estimateEmpiricalHalfLife(category, options = {}) {
       if (mins < 15) return false;
       const matchId = catIdStr && l.categoryId != null && String(l.categoryId) === catIdStr;
       const matchName = catNameNorm && normalize(l.subject || l.categoryName || l.category || '') === catNameNorm;
-      return matchId || matchName;
+      return catIdStr && l.categoryId != null && l.categoryId !== '' ? matchId : matchName;
     })
     .map((l) => toDateMs(l.date || l.createdAt))
     .filter(Number.isFinite);

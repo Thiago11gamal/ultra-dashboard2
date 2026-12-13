@@ -8,6 +8,8 @@ import { CircadianHeatmapChart } from '../components/charts/Analytics/CircadianH
 import { SyllabusBurndownChart } from '../components/charts/Analytics/SyllabusBurndownChart';
 import { WorkloadACWRChart } from '../components/charts/Analytics/WorkloadACWRChart';
 import { EfficientAllocationChart } from '../components/charts/Analytics/EfficientAllocationChart';
+import { ForecastComparison } from '../components/charts/Analytics/ForecastComparison';
+import { StudyInsightsPanel } from '../components/charts/Analytics/StudyInsightsPanel';
 import { AdaptiveMaturityBadge } from '../components/ui/AdaptiveMaturityBadge';
 import { mapFocusEvolutionData, mapSubjectHoursData } from '../utils/chartDataMappers';
 import { normalizeDate } from '../utils/dateHelper';
@@ -25,7 +27,7 @@ import { useShallow } from 'zustand/react/shallow';
 export default function Stats() {
     const dayTick = useStudyDay();
 
-    const { rawCategories, rawStudyLogs, rawStudySessions, rawFlashcards, rawSimuladoRows, rawSimulados, user, rawContestMinScore, rawContestMaxScore, contestPenalty, historicalCutoffs } = useAppStore(useShallow(state => {
+    const { rawCategories, rawStudyLogs, rawStudySessions, rawFlashcards, rawSimuladoRows, rawSimulados, rawCalibrationEvents, user, rawContestMinScore, rawContestMaxScore, contestPenalty, historicalCutoffs } = useAppStore(useShallow(state => {
         const contests = state?.appState?.contests || {};
         const activeId = state?.appState?.activeId;
         const contest = contests[activeId] || {};
@@ -36,6 +38,7 @@ export default function Stats() {
             rawFlashcards: contest.flashcardDecks,
             rawSimuladoRows: contest.simuladoRows,
             rawSimulados: contest.simulados,
+            rawCalibrationEvents: contest.calibrationEvents,
             user: contest.user || null,
             rawContestMinScore: contest.minScore ?? contest.settings?.minScore,
             rawContestMaxScore: contest.maxScore ?? contest.settings?.maxScore,
@@ -65,6 +68,14 @@ export default function Stats() {
         return Array.isArray(rawFlashcards) ? rawFlashcards : Object.values(rawFlashcards || {});
     }, [rawFlashcards]);
 
+    const calibrationEvents = useMemo(() => {
+        return Array.isArray(rawCalibrationEvents) ? rawCalibrationEvents : Object.values(rawCalibrationEvents || {});
+    }, [rawCalibrationEvents]);
+
+    const hasRawSimuladoAttempts = useMemo(() => {
+        return Object.values(rawSimuladoRows || {}).some(row => row && row.source !== 'manual-error-notebook');
+    }, [rawSimuladoRows]);
+
     const hasSimuladoHistory = simuladoRows.length > 0 || historyCategories.some(c => c.simuladoStats?.history?.length);
     const globalExams = useMemo(() => {
         if (hasSimuladoHistory) return [];
@@ -82,7 +93,7 @@ export default function Stats() {
     }, [flashcardDecks]);
 
     const hasStudyLogs = studyLogs.length > 0;
-    const hasActivity = hasStudyLogs || hasSimuladoHistory || hasFlashcards || globalExams.length > 0;
+    const hasActivity = hasStudyLogs || hasSimuladoHistory || hasFlashcards || globalExams.length > 0 || hasRawSimuladoAttempts;
 
     const syllabus = useMemo(
         () => buildSyllabusBurndownData(baseCategories, user, { now: normalizeDate(dayTick) }),
@@ -138,6 +149,37 @@ export default function Stats() {
                             </div>
                         ) : (
                             <VerifiedStats simuladoRows={simuladoRows} categories={categories} user={user} flashcardDecks={flashcardDecks} dayTick={dayTick} />
+                        )}
+
+                        {(hasSimuladoHistory || calibrationEvents.length > 0) && (
+                            <section
+                                className="glass p-6 rounded-3xl border border-white/10 shadow-2xl bg-slate-900/40 space-y-4"
+                                aria-label="Comparação entre previsão e resultado"
+                            >
+                                <div>
+                                    <h2 className="text-base font-black text-white tracking-tight">
+                                        Precisão das Previsões (Previsão × Resultado)
+                                    </h2>
+                                    <p className="text-xs text-slate-400 mt-1">
+                                        Acompanhamento das projeções registradas pelo Monte Carlo frente às notas reais obtidas na data prevista.
+                                    </p>
+                                </div>
+                                <ForecastComparison events={calibrationEvents} />
+                            </section>
+                        )}
+
+                        {(hasSimuladoHistory || hasRawSimuladoAttempts) && (
+                            <StudyInsightsPanel
+                                rows={rawSimuladoRows}
+                                categories={categories}
+                                today={dayTick}
+                                minScore={minScore}
+                                maxScore={maxScore}
+                                penalty={contestPenalty}
+                                target={allocationTargetScore}
+                                weights={mcWeights}
+                                equalMode={mcEqualWeights}
+                            />
                         )}
 
                         {!hasStudyLogs ? (

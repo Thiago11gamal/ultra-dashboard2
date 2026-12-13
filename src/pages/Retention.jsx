@@ -14,7 +14,9 @@ import { getFlashcardDueTodayCount, getFlashcardMasteryPct, getFlashcardTotalCar
 import { isFlashcardDue } from '../utils/dateHelper';
 import { normalizeArray, toFiniteNumber } from '../utils/retentionCore';
 import { estimateEmpiricalHalfLife } from '../engine/adaptive/empiricalRetention';
-import { reconcileContestCategoriesHistory, isRealSimuladoRow } from '../utils/simuladoReconciler';
+import { useStudyDay, useExamHistory } from '../hooks/useExamHistory';
+import { reconcileStudyRecords } from '../utils/studyRecords';
+import { RetentionForecast } from '../components/charts/Analytics/RetentionForecast';
 import { isSubjectAlreadyActiveInPomodoro } from '../utils/pomodoroHelpers';
 
 export default function Retention() {
@@ -27,51 +29,22 @@ export default function Retention() {
     // useRef para evitar stale closure no callback do modal
     const pendingCategoryRef = useRef(null);
 
-    const rawCategories = useAppStore(useShallow(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        const list = activeContest?.categories || [];
-        return normalizeArray(list).filter(cat => cat && (cat.id || cat.name));
-    }));
-
-    const simuladoRows = useAppStore(useShallow(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        return normalizeArray(activeContest?.simuladoRows).filter(Boolean);
-    }));
-
-    const contestPenalty = useAppStore(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        return activeContest?.penaltyPerWrong ?? 0;
-    });
-
-    const flashcardDecks = useAppStore(useShallow(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        const rawDecks = activeContest?.flashcardDecks || [];
-        return normalizeArray(rawDecks).filter(Boolean);
-    }));
-
-    const studyLogs = useAppStore(useShallow(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        return normalizeArray(activeContest?.studyLogs).filter(Boolean);
-    }));
-
-    const contestMinScore = useAppStore(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        return activeContest?.minScore ?? activeContest?.settings?.minScore ?? 0;
-    });
-
-    const contestMaxScore = useAppStore(state => {
-        const activeContest = state.appState?.contests?.[state.appState?.activeId];
-        return activeContest?.maxScore ?? activeContest?.settings?.maxScore ?? 100;
-    });
-
-    const categories = useMemo(() => {
-        if (!rawCategories.length || !simuladoRows.some(isRealSimuladoRow)) {
-            return rawCategories;
-        }
-        return reconcileContestCategoriesHistory(rawCategories, simuladoRows, contestMaxScore, contestMinScore, {
-            penaltyPerWrong: Number(contestPenalty) || 0
-        });
-    }, [rawCategories, simuladoRows, contestMaxScore, contestMinScore, contestPenalty]);
+    const dayTick = useStudyDay();
+    const { rawCategories, rawRows, rawMax, rawMin, penalty, rawLogs, sessions, flashcardDecks, activeId } =
+        useAppStore(useShallow(state => {
+            const activeId = state.appState?.activeId;
+            const contest = state.appState?.contests?.[activeId] || {};
+            return {
+                activeId, rawCategories: contest.categories, rawRows: contest.simuladoRows,
+                rawMax: contest.maxScore ?? contest.settings?.maxScore,
+                rawMin: contest.minScore ?? contest.settings?.minScore,
+                penalty: contest.penaltyPerWrong ?? 0, rawLogs: contest.studyLogs,
+                sessions: contest.studySessions, flashcardDecks: contest.flashcardDecks,
+            };
+        }));
+    const { categories, minScore: contestMinScore, maxScore: contestMaxScore } =
+        useExamHistory(rawCategories, rawRows, rawMax, rawMin, penalty, dayTick);
+    const studyLogs = useMemo(() => reconcileStudyRecords(rawLogs, sessions, dayTick), [rawLogs, sessions, dayTick]);
 
     const safeDecks = useMemo(() => normalizeArray(flashcardDecks).map(deck => ({
         ...deck,
@@ -83,7 +56,7 @@ export default function Retention() {
     const startPomodoroSession = useAppStore(state => state.startPomodoroSession);
 
     const chartData = useMemo(
-        () => mapRetentionData(categories, { studyLogs, minScore: contestMinScore, maxScore: contestMaxScore }),
+        () => mapRetentionData(categories, { studyLogs, minScore: contestMinScore, maxScore: contestMaxScore, limit: Infinity }),
         [categories, studyLogs, contestMinScore, contestMaxScore]
     );
     const empiricalProfiles = useMemo(
@@ -95,7 +68,7 @@ export default function Retention() {
                 return hasHistory;
             })
             .map((cat) => ({
-                id: cat.id || cat.name,
+                id: cat.id ?? cat.name,
                 name: cat.name,
                 color: cat.color || '#6366f1',
                 ...estimateEmpiricalHalfLife(cat, { studyLogs, minScore: contestMinScore, maxScore: contestMaxScore }),
@@ -105,7 +78,7 @@ export default function Retention() {
 
     const srsIndicators = useMemo(() => {
         const totalCards = getFlashcardTotalCards(safeDecks);
-        const due = getFlashcardDueTodayCount(safeDecks);
+        const due = getFlashcardDueTodayCount(safeDecks, dayTick);
         const mastery = getFlashcardMasteryPct(safeDecks);
 
         const reviews = safeDecks.reduce((sum, deck) => {
@@ -121,7 +94,7 @@ export default function Retention() {
             mastery,
             totalReviews: reviews
         };
-    }, [safeDecks]);
+    }, [safeDecks, dayTick]);
 
     const closeConfirmModal = useCallback(() => {
         setConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -129,11 +102,11 @@ export default function Retention() {
     }, []);
 
     const handleConfirmSession = useCallback(() => {
-        const cat = pendingCategoryRef.current;
+        const cat = pendingCategoryRef.current?.contestId === activeId ? pendingCategoryRef.current.category : null;
 
         closeConfirmModal();
 
-        if (!cat?.id) {
+        if (cat?.id == null || cat.id === '') {
             showToast('Categoria inválida para retenção.', 'warning');
             return;
         }
@@ -150,7 +123,7 @@ export default function Retention() {
             const nextSubject = cat.selectedTask
                 ? {
                     categoryId: cat.id,
-                    taskId: cat.selectedTask.id || cat.selectedTask.text || `task-${cat.id}`,
+                    taskId: cat.selectedTask.id ?? cat.selectedTask.text ?? `task-${cat.id}`,
                     category: cat.name,
                     task: taskName,
                     priority: cat.selectedTask.priority || 'normal',
@@ -158,7 +131,7 @@ export default function Retention() {
                 }
                 : {
                     categoryId: cat.id,
-                    taskId: cat.id || `cat-${cat.name}`,
+                    taskId: cat.id ?? `cat-${cat.name}`,
                     category: cat.name,
                     task: `${cat.name}: Revisão Geral`,
                     priority: 'normal',
@@ -175,10 +148,10 @@ export default function Retention() {
             console.error('Erro ao iniciar sessão de estudo:', err);
             showToast('Não foi possível iniciar a sessão de estudo.', 'error');
         }
-    }, [closeConfirmModal, startPomodoroSession, navigate, showToast]);
+    }, [activeId, closeConfirmModal, startPomodoroSession, navigate, showToast]);
 
     const handleSelectCategory = (cat) => {
-        if (!cat?.id) {
+        if (cat?.id == null || cat.id === '') {
             showToast('Categoria inválida para retenção.', 'warning');
             return;
         }
@@ -190,13 +163,13 @@ export default function Retention() {
         const probeSubject = cat.selectedTask
             ? {
                 categoryId: cat.id,
-                taskId: cat.selectedTask.id || cat.selectedTask.text || `task-${cat.id}`,
+                taskId: cat.selectedTask.id ?? cat.selectedTask.text ?? `task-${cat.id}`,
                 category: cat.name,
                 task: taskName,
             }
             : {
                 categoryId: cat.id,
-                taskId: cat.id || `cat-${cat.name}`,
+                taskId: cat.id ?? `cat-${cat.name}`,
                 category: cat.name,
                 task: `${cat.name}: Revisão Geral`,
             };
@@ -206,7 +179,7 @@ export default function Retention() {
             return;
         }
 
-        pendingCategoryRef.current = cat;
+        pendingCategoryRef.current = { contestId: activeId, category: cat };
         setConfirmModal({
             isOpen: true,
             title: 'Iniciar Sessão de Estudo',
@@ -236,7 +209,8 @@ export default function Retention() {
                         <p className="text-[10px] text-slate-500 uppercase tracking-tighter font-bold">Relatório Comparativo: Tempo vs Retenção de Memória</p>
                     </div>
                 </div>
-                <AnaliseRetencaoChart data={chartData} />
+                <AnaliseRetencaoChart data={chartData.slice(0, 8)} />
+                <RetentionForecast data={chartData} />
             </div>
 
             {/* Flashcards SRS como Indicador de Retenção */}

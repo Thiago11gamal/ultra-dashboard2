@@ -13,7 +13,9 @@ import { Sliders, RotateCcw, ShieldAlert, TrendingUp, Globe } from 'lucide-react
 import { ChartFrame } from '../ChartFrame';
 import { BenchmarkStrip } from '../../ui/BenchmarkStrip';
 import { runTornadoSensitivity } from '../../../engine/monteCarlo';
-import { getSafeScore, formatValue, extractTopicsTotals } from '../../../utils/scoreHelper';
+import { computeEfficientAllocation } from '../../../engine/adaptive/allocationOptimizer';
+import { sanitizeWeightUnit } from '../../../utils/weightedSubjectScore';
+import { getSafeScore, formatValue, extractTopicsTotals, resolveCategoryScoreDomain, isPhantomZeroTimeAttempt } from '../../../utils/scoreHelper';
 import { toDateMs, getDateKey } from '../../../utils/dateHelper';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
@@ -46,6 +48,7 @@ function TornadoTooltip({ active, payload, deltaPct }) {
 export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
   categories = [],
   mcWeights = null,
+  studyLogs = [],
   simuladoRows = [],
   targetScore = 80,
   minScore = 0,
@@ -59,7 +62,9 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
   timeWindow = 'all',
 }) {
   const [deltaPct, setDeltaPct] = useState(10);
-  const [overrides, setOverrides] = useState({});
+  const [scoreChanges, setScoreChanges] = useState({});
+  const [hours, setHours] = useState({});
+  const [simulateHours, setSimulateHours] = useState(false);
   const [showAllSliders, setShowAllSliders] = useState(false);
   const [savedCutoffs, setSavedCutoffs] = useState(false);
   const savedCutoffsTimerRef = useRef(null);
@@ -94,7 +99,9 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
 
   if (categoriesPropKey !== prevCategoriesKey) {
     setPrevCategoriesKey(categoriesPropKey);
-    setOverrides({});
+    setScoreChanges({});
+    setHours({});
+    setSimulateHours(false);
   }
 
   useEffect(() => () => {
@@ -119,14 +126,11 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
     const todayKey = getDateKey(new Date());
     return safeArr(categories)
       .map((cat) => {
-        const cMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : maxScore;
-        const cMin = isStrictNum(cat.minScore)
-          ? Math.min(Number(cat.minScore), cMax)
-          : (minScore < cMax ? minScore : 0);
+        const { maxScore: cMax, minScore: cMin } = resolveCategoryScoreDomain(cat, maxScore, minScore);
         const cRange = Math.max(1e-6, cMax - cMin);
         const hist = safeArr(cat?.simuladoStats?.history)
           .filter((h) => {
-            if (!h || h.valid === false || h.validated === false) return false;
+            if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return false;
             const dk = getDateKey(h.date || h.createdAt);
             if (todayKey && dk && dk > todayKey) return false;
             return true;
@@ -139,7 +143,7 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
               else if (tf.hasTopicsScore && Number.isFinite(tf.score)) sc = tf.score;
             }
             return {
-              score: sc,
+              score: isPhantomZeroTimeAttempt(h, sc) ? null : sc,
               ms: toDateMs(h.date || h.createdAt),
               idx,
             };
@@ -159,16 +163,7 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
           ? Math.max(cRange * 0.03, Math.sqrt(recentHist.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / (recentHist.length - 1)))
           : cRange * 0.1;
         const hasCutoff = isStrictNum(cat.minCutoff) && Number(cat.minCutoff) > cMin;
-        const hasOverrideWeight = mcWeights && (
-          (cat.id != null && isStrictNum(mcWeights[cat.id])) ||
-          (cat.name != null && isStrictNum(mcWeights[cat.name]))
-        );
-        const rawOverrideWeight = hasOverrideWeight
-          ? Number(isStrictNum(mcWeights[cat.id]) ? mcWeights[cat.id] : mcWeights[cat.name])
-          : NaN;
-        const resolvedWeight = hasOverrideWeight && Number.isFinite(rawOverrideWeight) && rawOverrideWeight >= 0
-          ? rawOverrideWeight
-          : (isStrictNum(cat.weight) ? Number(cat.weight) : 10);
+        const resolvedWeight = sanitizeWeightUnit(mcWeights?.[cat.id] ?? mcWeights?.[cat.name] ?? cat.weight, 10);
         if (resolvedWeight <= 0) return null;
         const subjUnit = (typeof cat.unit === 'string' && cat.unit.trim())
           ? cat.unit.trim()
@@ -176,7 +171,7 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
         return {
           id: cat.id ?? cat.name,
           name: cat.name,
-          weight: Math.max(0.01, resolvedWeight),
+          weight: resolvedWeight,
           mean,
           sd,
           minScore: cMin,
@@ -190,6 +185,30 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
       .filter((s) => Number.isFinite(s.mean) && gRange > 0);
   }, [categories, mcWeights, minScore, maxScore, unit]);
 
+  const hourModels = useMemo(() => {
+    const models = new Map();
+    if (!safeArr(studyLogs).length || !subjects.length) return models;
+    const enabledWeights = new Map(subjects.map(s => [String(s.id), s.weight]));
+    const enabled = safeArr(categories)
+      .filter(c => enabledWeights.has(String(c.id ?? c.name)))
+      .map(c => ({ ...c, weight: enabledWeights.get(String(c.id ?? c.name)) }));
+    const allocation = computeEfficientAllocation(enabled, studyLogs, { minScore, maxScore, targetScore });
+    for (const s of allocation.subjects) {
+      if (s.observedReturn?.evidence > 0 && s.observedReturn.pointsPerHour > 0) models.set(String(s.id), s);
+    }
+    return models;
+  }, [categories, subjects, studyLogs, minScore, maxScore, targetScore]);
+  const hourMode = simulateHours && hourModels.size > 0;
+  const overrides = useMemo(() => {
+    if (!hourMode) return scoreChanges;
+    const changes = {};
+    for (const [id, model] of hourModels) {
+      const extraHours = hours[id] ?? 0;
+      // Incremental change relative to an already funded week of study.
+      changes[id] = model.headroomPct * Math.exp(-model.k * model.currentHours) * -Math.expm1(-model.k * extraHours);
+    }
+    return changes;
+  }, [hourMode, scoreChanges, hours, hourModels]);
   const hasOverrides = Object.values(overrides).some((v) => Number(v) !== 0);
 
   const cleanSimuladoRows = useMemo(
@@ -236,9 +255,10 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
     if (showAllSliders) return baseList;
     const topSix = baseList.slice(0, 6);
     const topIds = new Set(topSix.map((item) => item.id));
-    const extraModified = baseList.filter((item) => !topIds.has(item.id) && Number(overrides[item.id] || 0) !== 0);
+    const extraModified = baseList.filter(item => !topIds.has(item.id) &&
+      (Number(overrides[item.id] || 0) !== 0 || (hourMode && hourModels.has(String(item.id)))));
     return [...topSix, ...extraModified];
-  }, [baselineResult, result, showAllSliders, overrides]);
+  }, [baselineResult, result, showAllSliders, overrides, hourMode, hourModels]);
 
   const handleSaveCutoffsClick = () => {
     if (typeof onSaveGroupCutoffs === 'function') {
@@ -493,7 +513,7 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
             {hasOverrides && (
               <button
                 type="button"
-                onClick={() => setOverrides({})}
+                onClick={() => { setScoreChanges({}); setHours({}); }}
                 className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-white transition-colors"
               >
                 <RotateCcw size={12} /> Resetar cenários
@@ -502,26 +522,43 @@ export const TornadoWhatIfChart = React.memo(function TornadoWhatIfChart({
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-2 items-center text-xs">
+          <button type="button" aria-pressed={!hourMode} onClick={() => setSimulateHours(false)}
+            className="rounded-lg px-3 py-2 bg-slate-800 aria-pressed:bg-indigo-600">Alterar nota</button>
+          <button type="button" aria-pressed={hourMode} disabled={!hourModels.size} onClick={() => setSimulateHours(true)}
+            className="rounded-lg px-3 py-2 bg-slate-800 aria-pressed:bg-indigo-600 disabled:opacity-50">Adicionar horas</button>
+          <span className="text-slate-400">{hourMode
+            ? 'Estimativa semanal com retornos decrescentes. Horas adicionais não alteram a Agenda.'
+            : hourModels.size ? 'Ajuste em pontos percentuais da escala de cada matéria.'
+              : 'Para simular horas, registre estudo entre simulados em pelo menos 3 intervalos com questões e ganho médio positivo.'}</span>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {sliderItems.map((item) => {
-            const val = Number(overrides[item.id] || 0);
+            const model = hourModels.get(String(item.id));
+            if (hourMode && !model) return null;
+            const val = Number((hourMode ? hours : scoreChanges)[item.id] || 0);
             return (
               <label key={item.id} className="flex flex-col gap-1.5 bg-slate-900/65 rounded-xl p-3 border border-white/[0.08] text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-slate-200 truncate">{item.name}</span>
                   <span className={`font-mono font-black tabular-nums ${val > 0 ? 'text-emerald-400' : val < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-                    {val > 0 ? `+${val}%` : `${val}%`}
+                    {hourMode ? `+${val}h · +${overrides[item.id].toFixed(2)} pp` : `${val > 0 ? '+' : ''}${val} pp`}
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={-15}
-                  max={25}
-                  step={1}
+                  aria-label={`${hourMode ? 'Horas adicionais' : 'Variação da nota'} de ${item.name}`}
+                  min={hourMode ? 0 : -15}
+                  max={hourMode ? 8 : 25}
+                  step={hourMode ? 0.5 : 1}
                   value={val}
-                  onChange={(e) => setOverrides((prev) => ({ ...prev, [item.id]: Number(e.target.value) }))}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    (hourMode ? setHours : setScoreChanges)(prev => ({ ...prev, [item.id]: next }));
+                  }}
                   className="w-full accent-indigo-500 cursor-pointer"
                 />
+                {hourMode && <span className="text-slate-400">{model.observedReturn.intervals} intervalos · {model.currentHours} h/sem observadas</span>}
               </label>
             );
           })}

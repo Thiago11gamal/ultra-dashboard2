@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { getDateKey } from '../dateHelper.js';
 import {
   getCombinedHistory,
   getSuggestedFocus,
@@ -113,7 +114,7 @@ describe('COACH AI DATA INTEGRITY AUDIT', () => {
           history: [
             {
               id: 'h1',
-              date: new Date().toISOString().slice(0, 10),
+              date: getDateKey(new Date()),
               topics: [
                 {
                   name: 'Probabilidade',

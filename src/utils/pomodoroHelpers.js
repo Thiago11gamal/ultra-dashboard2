@@ -49,10 +49,11 @@ export function calculateETA(timeLeft, speed = 1) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-const stripDupSuffix = (val) => String(val || '').replace(/(?:__q\d+|-dup\d+-[a-zA-Z0-9_-]+)+$/, '');
+const stripDupSuffix = (val) => String(val ?? '').replace(/(?:__q\d+|-dup\d+-[a-zA-Z0-9_-]+)+$/, '');
 
 export function matchesSubjectTask(t, subject) {
-  if (!t || !subject || subject.taskId == null) return false;
+  if (!t || !subject || subject.taskId == null || subject.taskId === '') return false;
+  if (t.categoryId != null && subject.categoryId != null && String(t.categoryId) !== String(subject.categoryId)) return false;
   const tid = String(subject.taskId);
   const cleanTid = stripDupSuffix(tid);
   const tIdStr = t.id != null ? String(t.id) : null;
@@ -70,7 +71,7 @@ export function matchesSubjectTask(t, subject) {
  */
 export function isActiveSubjectInCategory(category, subject) {
   if (!subject) return false;
-  const hasSubjectCat = Boolean(subject.categoryId || subject.category);
+  const hasSubjectCat = (subject.categoryId != null && subject.categoryId !== '') || Boolean(subject.category);
   if (!hasSubjectCat) return true;
   if (!category) return false;
 
@@ -78,6 +79,8 @@ export function isActiveSubjectInCategory(category, subject) {
   const sCatName = subject.category != null ? String(subject.category) : null;
   const cId = category.id != null ? String(category.id) : null;
   const cName = category.name != null ? String(category.name) : null;
+  // Some legacy sessions stored the name itself as the category identifier.
+  if (sCatId && cId && sCatId !== sCatName && sCatId !== cName) return cId === sCatId;
 
   return Boolean(
     (sCatId && (cId === sCatId || cName === sCatId)) ||
@@ -92,27 +95,15 @@ export function isActiveSubjectInCategory(category, subject) {
 export function matchesActiveSubjectTask(category, task, subject, taskIdOverride = null) {
   if (!subject || !isActiveSubjectInCategory(category, subject)) return false;
 
-  const candidateIds = new Set(
-    [taskIdOverride, task?.id, task?.text, task?.title]
-      .filter(v => v !== undefined && v !== null && v !== '')
-      .map(v => String(v))
-  );
-
-  if (subject.taskId !== undefined && subject.taskId !== null && subject.taskId !== '') {
-    if (candidateIds.has(String(subject.taskId))) return true;
+  const activeId = subject.taskId;
+  const requestedId = task?.id ?? taskIdOverride;
+  if (activeId != null && activeId !== '' && requestedId != null && requestedId !== '') {
+    if (stripDupSuffix(activeId) === stripDupSuffix(requestedId)) return true;
+    // Before IDs were available, the title was the identifier.
+    return [task?.title, task?.text].some(label => label && String(label) === String(activeId));
   }
-
-  if (subject.task !== undefined && subject.task !== null && subject.task !== '' && task) {
-    const sTask = String(subject.task);
-    if (
-      (task.title !== undefined && task.title !== null && String(task.title) === sTask) ||
-      (task.text !== undefined && task.text !== null && String(task.text) === sTask)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  const label = subject.task ?? activeId;
+  return label != null && label !== '' && [task?.title, task?.text].some(v => v != null && String(v) === String(label));
 }
 
 /**
@@ -124,12 +115,8 @@ export function isSubjectAlreadyActiveInPomodoro(pomodoroState, candidate, categ
   const active = pomodoroState?.activeSubject;
   if (!active || !candidate) return false;
 
-  if (
-    candidate.agendaEventId &&
-    active.agendaEventId &&
-    String(candidate.agendaEventId) === String(active.agendaEventId)
-  ) {
-    return true;
+  if (candidate.agendaEventId != null && active.agendaEventId != null) {
+    return String(candidate.agendaEventId) === String(active.agendaEventId);
   }
 
   const effectiveCat = categoryObj || {
@@ -148,7 +135,8 @@ export function isSubjectAlreadyActiveInPomodoro(pomodoroState, candidate, categ
 export function findSubjectTaskInContest(contestData, subject) {
   if (!contestData || !subject) return { catTask: null, targetTask: null };
   const safeCats = asArray(contestData.categories);
-  const cat = safeCats.find(c => c && c.id === subject.categoryId);
+  const cat = safeCats.find(c => c?.id != null && String(c.id) === String(subject.categoryId))
+    ?? safeCats.find(c => c && (subject.categoryId != null || subject.category) && isActiveSubjectInCategory(c, subject));
   const catTasks = asArray(cat?.tasks);
   const catTask = catTasks.find(t => matchesSubjectTask(t, subject)) || null;
 
@@ -185,7 +173,7 @@ export function findSubjectTaskInContest(contestData, subject) {
     const catsArray = asArray(prev.categories);
     const nextCategories = catsArray.map(c => {
       if (!c) return c;
-      const shouldCheckCat = !subject.categoryId || subject.categoryId === 'geral' || subject.categoryId === 'default' || c.id === subject.categoryId;
+      const shouldCheckCat = subject.categoryId === 'geral' || subject.categoryId === 'default' || isActiveSubjectInCategory(c, subject);
       return shouldCheckCat ? { ...c, tasks: resetList(c.tasks) } : c;
     });
     const isTaskActiveStatus = (t) => t && matchesSubjectTask(t, subject) && (t.status === 'studying' || (!t.completed && t.status && t.status !== 'idle'));

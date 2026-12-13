@@ -148,7 +148,7 @@ export const CircadianHeatmapChart = React.memo(function CircadianHeatmapChart({
                       onMouseLeave={() => setActiveCell(null)}
                       onFocus={() => setActiveCell(cell)}
                       onBlur={() => setActiveCell(null)}
-                      aria-label={`${cell.dayLabel} ${cell.slotLabel}: ${cell.minutes} min, acerto ${cell.accuracyPct ?? 'sem dados'}`}
+                      aria-label={`${cell.dayLabel} ${cell.slotLabel}, ${cell.minutes} min, desempenho ${cell.accuracyPct ?? 'sem dados'}, ${cell.simCount} registros e ${cell.totalSum} questões`}
                       className={`h-8 rounded-lg border text-[9px] font-mono transition-all duration-150 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${cellCls}`}
                     >
                       {displayVal}
@@ -168,7 +168,11 @@ export const CircadianHeatmapChart = React.memo(function CircadianHeatmapChart({
             <span className="font-black text-white">{activeCell.dayLabel} • {activeCell.slotLabel}</span>
             <span className="text-indigo-300">{formatDuration(activeCell.minutes / 60)} ({activeCell.sessions} sessões)</span>
             {activeCell.accuracyPct !== null && (
-              <span className="text-emerald-300">{activeCell.accuracyPct}% acerto ({activeCell.simCount} sim.)</span>
+              <span className="text-emerald-300">{activeCell.accuracyPct}% de desempenho · {activeCell.simCount} registro(s) · {activeCell.totalSum} questões com volume informado</span>
+            )}
+            {activeCell.accuracyPct !== null && (
+              <span className="text-amber-200">{activeCell.simCount >= 2 || activeCell.totalSum >= 5
+                ? 'Amostra suficiente para a comparação de horários' : 'Poucos dados para comparar horários'}</span>
             )}
           </div>
         ) : (

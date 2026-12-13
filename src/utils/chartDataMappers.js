@@ -61,6 +61,7 @@ export const mapRetentionData = (categories = [], options = {}) => {
             diasSemRevisao: Math.floor(days),
             nivelCritico: clamp(100 - retention, 0, 100),
             retencao: retention,
+            forecast: [7, 15, 30].map(offset => retentionFromHalfLife(days + offset, halfLife)),
             halfLifeDias: halfLife,
             empiricalProfile: empirical.profile,
             totalQuestoes: mastery.totalQ,

@@ -14,6 +14,8 @@ import { retentionFromHalfLife, getLatestStudyMs, MS_PER_DAY } from '../../utils
 import { estimateEmpiricalHalfLife } from './empiricalRetention.js';
 import { buildCircadianHeatmapData, buildKnowledgeGraphLayout } from '../../utils/advancedChartHelpers.js';
 import { generateId } from '../../utils/idGenerator.js';
+import { availableSlots, plannedMinutes } from './agendaWindows.js';
+import { observedStudyReturn } from './studyReturn.js';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -34,7 +36,8 @@ function createCategoryLookup(categories) {
   }
   return item => {
     const id = item.categoryId ?? item.subjectId;
-    return byId.get(String(id ?? '')) || byName.get(subjectName(item));
+    if (id != null && id !== '' && byId.has(String(id))) return byId.get(String(id));
+    return byName.get(subjectName(item));
   };
 }
 
@@ -153,7 +156,11 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
     const currentHours = catMins / 60 / 4;
 
     // Learning responsiveness k_i (diminishing returns rate per hour/week)
-    const k = clamp(0.14 + (100 - currentPct) / 400, 0.12, 0.35);
+    const baseline = clamp(0.14 + (100 - currentPct) / 400, 0.12, 0.35);
+    const observedReturn = observedStudyReturn(hist, logsByCategory.get(cat) || [], cMin, cRange);
+    const k = observedReturn
+      ? baseline + observedReturn.evidence * (clamp(observedReturn.median, 0.02, 0.5) - baseline)
+      : baseline;
     const headroomPct = Math.min(100 - currentPct, Math.max(2, 98 - currentPct));
 
     return {
@@ -170,6 +177,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
       cutoffDeficit: Number(cutoffDeficit.toFixed(1)),
       currentHours,
       headroomPct,
+      observedReturn,
       k,
     };
   });
@@ -320,7 +328,7 @@ export function computeEfficientAllocation(categories = [], studyLogs = [], opti
 }
 
 /**
- * Gera uma grade semanal ótima de blocos de 60 min pronta para a Agenda,
+ * Gera uma grade semanal de blocos de 30 ou 60 min pronta para a Agenda,
  * combinando Markowitz + Cronotipo (Heatmap Circadiano) + FSRS + Grafo + Interleaving.
  */
 export function generateOptimalWeeklySchedule(
@@ -330,20 +338,10 @@ export function generateOptimalWeeklySchedule(
   simuladoRows = [],
   options = {}
 ) {
-  const rawDailyHours = Array.isArray(options.dailyHours) && options.dailyHours.length >= 7
-    ? options.dailyHours
-    : [2, 3, 3, 3, 3, 3, 4]; // Dom..Sáb
-  const dailyHours = rawDailyHours.slice(0, 7).map((h) => Math.min(8, Math.max(0, Math.round(Number(h) || 0))));
-  const totalBudget = dailyHours.reduce((a, b) => a + b, 0);
-  if (totalBudget <= 0 || !safeArr(categories).length) return { events: [], summary: null };
-
-  const allocation = computeEfficientAllocation(categories, studyLogs, {
-    ...options,
-    studySessions,
-    weeklyBudgetHours: totalBudget,
-  });
-
-  if (!allocation.hasData) return { events: [], summary: null };
+  const now = options.now instanceof Date && Number.isFinite(options.now.getTime()) ? options.now : new Date();
+  const existing = safeArr(options.existingEvents);
+  const empty = { events: [], summary: null, preservedEvents: existing, replacedIds: [] };
+  if (!safeArr(categories).length) return empty;
 
   const findCategory = createCategoryLookup(categories);
   const enabled = item => resolveCategoryWeight(findCategory(item)) > 0;
@@ -355,8 +353,16 @@ export function generateOptimalWeeklySchedule(
     ? circadian.peakAccuracyCell.slotIdx * 2
     : (circadian.peakStudyCell ? circadian.peakStudyCell.slotIdx * 2 : 9);
   const baseStartHour = clamp(peakSlotHour >= 6 && peakSlotHour <= 20 ? peakSlotHour : 9, 7, 19);
+  const windows = availableSlots(existing, safeArr(studySessions), { ...options, now }, baseStartHour);
+  if (!windows.slots.length) return empty;
+  const allocation = computeEfficientAllocation(categories, studyLogs, {
+    ...options, now, studySessions, weeklyBudgetHours: windows.availableHours,
+  });
+  if (!allocation.hasData) return empty;
+  const step = options.preserveHalfHours || windows.slots.some(s => s.duration < 60) ? 30 : 60;
+  const totalBudget = windows.availableHours * 60 / step;
 
-  // Build pool of 1-hour blocks prioritized by cutoff risk + FSRS urgency + Knowledge Graph blockers
+  // Build a pool of equal-length blocks ordered by risk, FSRS and prerequisites.
   // Arredondamento por maiores restos (Hamilton) garantindo soma exata === totalBudget sem estouro
   const totalOptHours = allocation.subjects.reduce((acc, s) => acc + Math.max(0, Number(s.optimalHours) || 0), 0) || 1;
   const rawShares = allocation.subjects.filter(s => s.optimalHours > 0).map((subj) => {
@@ -398,55 +404,42 @@ export function generateOptimalWeeklySchedule(
 
   blockPool.sort((a, b) => b.priorityScore - a.priorityScore);
 
-  const now = options.now instanceof Date ? options.now : new Date();
-  const todayKey = getDateKey(now) || new Date().toISOString().slice(0, 10);
-  const startNoon = parseNoonLocal(todayKey) || now;
-
   const events = [];
-  const usedIndices = new Set();
-
-  for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
-    const d = new Date(startNoon.getTime() + dayOffset * MS_PER_DAY);
-    const dateKey = getDateKey(d);
-    const weekday = new Date(dateKey).getUTCDay();
-    const hoursToday = Math.min(8, Math.max(0, Math.round(Number(dailyHours[weekday]) || 0)));
-    let prevSubjectId = null;
-
-    for (let slot = 0; slot < hoursToday; slot++) {
-      // Interleaving: avoid picking the exact same subject consecutively if another exists
-      let pickIdx = blockPool.findIndex((b, idx) => !usedIndices.has(idx) && b.subjectId !== prevSubjectId);
-      if (pickIdx === -1) {
-        pickIdx = blockPool.findIndex((_, idx) => !usedIndices.has(idx));
-      }
-      if (pickIdx === -1) break;
-      usedIndices.add(pickIdx);
-      const blk = blockPool[pickIdx];
+  let prevSubjectId = null;
+  for (const { date, minute, duration } of windows.slots) {
+    if (events.at(-1)?.date !== date) prevSubjectId = null;
+    for (let offset = 0; offset < duration; offset += step) {
+      const pickIdx = blockPool.findIndex(b => b.subjectId !== prevSubjectId);
+      const [blk] = blockPool.splice(Math.max(0, pickIdx), 1);
+      if (!blk) break;
       prevSubjectId = blk.subjectId;
-
-      const effectiveStart = Math.max(6, Math.min(baseStartHour, 23 - hoursToday));
-      const hourNum = Math.min(22, effectiveStart + slot);
-      const timeStr = `${String(hourNum).padStart(2, '0')}:00`;
+      const clock = minute + offset;
+      const timeStr = [Math.floor(clock / 60), clock % 60].map(n => String(n).padStart(2, '0')).join(':');
 
       events.push({
         id: generateId('agenda-auto'),
-        date: dateKey,
+        date,
         time: timeStr,
         title: `${blk.subject} — ${blk.modeTag}`,
         subject: blk.subject,
         categoryId: blk.categoryId,
-        duration: 60,
+        duration: step,
         notes: 'Gerado automaticamente pelo Otimizador Adaptativo (Markowitz + Cronotipo + FSRS).',
         autoGenerated: true,
-        createdAt: new Date().toISOString(),
+        createdAt: now.toISOString(),
       });
     }
   }
 
   return {
     events,
+    preservedEvents: windows.kept,
+    replacedIds: windows.replacedIds,
     summary: {
       totalBlocks: events.length,
-      totalHours: events.length,
+      totalHours: events.length * step / 60,
+      blockMinutes: step,
+      reservedMinutes: windows.reservedMins,
       peakStartHour: `${String(baseStartHour).padStart(2, '0')}:00`,
       chronotype: circadian.chronotype || 'Manhã (padrão)',
       expectedGainPct: allocation.optimalPortfolio?.expectedGainPct ?? 0,
@@ -473,7 +466,6 @@ export function rebalanceRemainingWeekSchedule(
   const todayNoon = parseNoonLocal(todayKey) || now;
   const weekdayToday = new Date(todayKey).getUTCDay(); // 0=Dom..6=Sáb
   const mondayIndex = (weekdayToday + 6) % 7; // 0=Seg..6=Dom (padrão Seg→Dom do app)
-  const dailyHours = options.dailyHours || [2, 3, 3, 3, 3, 3, 4];
 
   // Dias restantes incluindo hoje até domingo (Seg=7, ..., Sáb=2, Dom=1)
   const daysRemaining = Math.max(1, 7 - mondayIndex);
@@ -504,9 +496,8 @@ export function rebalanceRemainingWeekSchedule(
     const key = blockKey(ev.date, ev);
     if (!key) return;
     const available = studyMinutes.get(key) || 0;
-    const rawDuration = Number(ev.duration);
-    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(15, rawDuration) : 60;
-    const deficit = Math.max(0, duration - available);
+    const duration = plannedMinutes(ev);
+    const deficit = ev.completed || ev.autoCompletedBySession || ev.fulfilledBySessionId ? 0 : Math.max(0, duration - available);
     deficitMinsByDay.set(ev.date, (deficitMinsByDay.get(ev.date) || 0) + deficit);
     studyMinutes.set(key, Math.max(0, available - duration));
   });
@@ -517,38 +508,19 @@ export function rebalanceRemainingWeekSchedule(
     }
   });
 
-  // Redistribui orçamento restante + compensação suave de até +1h/dia (máx 6h/dia)
-  const remainingDaily = [0, 0, 0, 0, 0, 0, 0];
-  let carry = missedBlocks;
-  for (let offset = 0; offset < daysRemaining; offset++) {
-    const wd = (weekdayToday + offset) % 7;
-    const rawDaily = dailyHours[wd];
-    const hasExplicitDaily = rawDaily !== null && rawDaily !== undefined && typeof rawDaily !== 'boolean' && String(rawDaily).trim() !== '' && Number.isFinite(Number(rawDaily));
-    const baseH = hasExplicitDaily ? Math.max(0, Math.round(Number(rawDaily))) : 2;
-    const extra = (baseH > 0 && carry > 0) ? Math.min(1, carry) : 0;
-    carry = Math.max(0, carry - extra);
-    remainingDaily[wd] = Math.min(6, baseH + extra);
-  }
-
+  const pastMinutes = safeEvents.reduce((sum, ev) =>
+    ev.date < todayKey && parseNoonLocal(ev.date)?.getTime() >= startOfWeekMs ? sum + plannedMinutes(ev) : sum, 0);
   const generated = generateOptimalWeeklySchedule(categories, studyLogs, studySessions, simuladoRows, {
     ...options,
-    now: todayNoon,
-    dailyHours: remainingDaily,
+    now,
+    existingEvents: safeEvents,
+    daysRemaining,
+    weeklyBudgetHours: isStrictNum(options.weeklyBudgetHours)
+      ? Math.max(0, Number(options.weeklyBudgetHours) - pastMinutes / 60) : undefined,
   });
-
-  const endDateKey = getDateKey(new Date(todayNoon.getTime() + (daysRemaining - 1) * MS_PER_DAY));
-  const newRemainingEvents = (generated.events || []).filter((e) => e.date >= todayKey && e.date <= endDateKey);
-
-  // Preserva eventos manuais e eventos passados; substitui apenas autoGenerated futuros desta semana
-  const preservedEvents = safeEvents.filter((ev) => {
-    if (!ev) return false;
-    if (!ev.autoGenerated) return true;
-    return ev.date < todayKey || ev.date > endDateKey;
-  });
-
   return {
-    events: [...preservedEvents, ...newRemainingEvents],
-    addedCount: newRemainingEvents.length,
+    events: [...generated.preservedEvents, ...generated.events],
+    addedCount: generated.events.length,
     missedBlocksDetected: missedBlocks,
     daysRemaining,
     summary: generated.summary,

@@ -13,6 +13,7 @@ import {
   computeCalibrationSummary
 } from '../utils/calibration.js';
 import { reconcileContestCalibration } from '../utils/simuladoCalibration.js';
+import { calibrationCohort, trimForecastHistory } from '../utils/forecastHistory.js';
 import {
   getConfidenceTier,
   buildHumanExplanation,
@@ -52,7 +53,7 @@ const isStrictNum = (val) => (
 );
 
 function maybeRecordGlobalCalibrationPrediction({
-  result,
+  result, contestId, minScore, maxScore, subjects,
   projectDays,
   isTimeTraveling,
   pureStatsHash,
@@ -64,10 +65,10 @@ function maybeRecordGlobalCalibrationPrediction({
     const storeState = useAppStore.getState();
     const setDataFn = storeState.setData;
     const activeId = storeState.appState?.activeId;
-    if (!(projectDays > 0 && !isTimeTraveling && setDataFn && result?.probability != null)) return;
+    if (activeId !== contestId || !(projectDays > 0 && !isTimeTraveling && setDataFn && isStrictNum(result?.probability))) return;
 
     const validCutoffs = Array.isArray(historicalCutoffs)
-      ? historicalCutoffs.map(Number).filter(Number.isFinite)
+      ? historicalCutoffs.filter(isStrictNum).map(Number)
       : [];
     const effectiveCalibTarget = validCutoffs.length > 0
       ? validCutoffs.reduce((a, b) => a + b, 0) / validCutoffs.length
@@ -81,8 +82,8 @@ function maybeRecordGlobalCalibrationPrediction({
     const nextEffN = result.diagnostics?.effectiveN ?? null;
     const today = getDateKey(new Date());
     const existingContest = storeState.appState?.contests?.[activeId];
-    const existingEvents = Array.isArray(existingContest?.calibrationEvents) ? existingContest.calibrationEvents : [];
-    const lastGlobal = [...existingEvents].reverse().find(e => e && (e.category || 'global') === 'global');
+    const existingEvents = Object.values(existingContest?.calibrationEvents || {});
+    const lastGlobal = [...existingEvents].reverse().find(e => e && e.category === 'global' && e.horizonDays === projectDays);
 
     if (lastGlobal && lastGlobal.observed == null) {
       const prevDay = getDateKey(lastGlobal.timestamp);
@@ -93,14 +94,14 @@ function maybeRecordGlobalCalibrationPrediction({
       if (sameDay && sameProb && sameTarget && sameEffN) return;
     }
 
-    // M8 FIX: respeitar horizonte mínimo de backfill (evita avaliar previsão de longo prazo contra simulado de minutos depois)
-    const minBackfillDays = Math.max(1, Math.min(Number(projectDays) || 1, 7));
-
     const ev = recordPredictionEvent({
       timestamp: Date.now(),
       probability: prob01,
       targetScore: effectiveCalibTarget,
-      minBackfillDays,
+      horizonDays: projectDays, minScore, maxScore, subjects,
+      forecastMean: result.mean,
+      forecastLow: result.ci95StatLow ?? result.ci95Low,
+      forecastHigh: result.ci95StatHigh ?? result.ci95High,
       sims: result.simulationCount,
       effectiveN: nextEffN,
       category: 'global'
@@ -108,9 +109,8 @@ function maybeRecordGlobalCalibrationPrediction({
 
     if (ev) {
       setDataFn(contest => {
-        const evs = Array.isArray(contest.calibrationEvents) ? contest.calibrationEvents.slice() : [];
-        evs.push(ev);
-        return { ...contest, calibrationEvents: evs.slice(-200) };
+        const evs = Object.values(contest.calibrationEvents || {});
+        return { ...contest, calibrationEvents: trimForecastHistory([...evs, ev]) };
       });
     }
   } catch {
@@ -210,18 +210,45 @@ export function useMonteCarloStats({
     return Array.isArray(source) ? source : Object.values(source);
   }, [propSimuladoRows, contestSimuladoRows]);
 
-  const calibrationSummary = useMemo(() => {
-    if (calibrationEvents.length < 3) return null;
+  const projectDays = useMemo(() => {
+    if (effectiveSimulateToday) return 0;
+    if (!goalDate) return 30;
 
-    try {
-      // M8 FIX: priorizar eventos globais para saúde do modelo global (evita contaminação de per-subject)
-      const globalSummary = computeCalibrationSummary(calibrationEvents, { bins: 6, category: 'global' });
-      if (globalSummary && globalSummary.n >= 3) return globalSummary;
-      return computeCalibrationSummary(calibrationEvents, { bins: 6 });
-    } catch {
-      return null;
+    let currentDate = parseNoonLocal(getDateKey(new Date())) || new Date();
+
+    if (timeIndex >= 0 && timeIndex < timelineDates.length - 1) {
+      // T-025 FIX: evitar new Date('YYYY-MM-DD') diretamente.
+      const parsedTimelineDate = parseNoonLocal(timelineDates[timeIndex]) ||
+        normalizeDate(timelineDates[timeIndex]);
+
+      if (parsedTimelineDate && Number.isFinite(parsedTimelineDate.getTime())) {
+        currentDate = parsedTimelineDate;
+      }
     }
-  }, [calibrationEvents]);
+
+    let goal;
+    if (typeof goalDate === 'string') {
+      goal = parseNoonLocal(goalDate) || normalizeDate(goalDate);
+    } else if (goalDate instanceof Date) {
+      goal = parseNoonLocal(getDateKey(goalDate));
+    } else {
+      goal = new Date(goalDate);
+    }
+
+    if (!goal || !Number.isFinite(goal.getTime())) return 30;
+
+    if (!currentDate || !Number.isFinite(currentDate.getTime())) {
+      currentDate = parseNoonLocal(getDateKey(new Date())) || new Date();
+    }
+
+    // FIX-GOAL-02 + B7 FIX: delegar ao helper único com fuso APP_TIMEZONE
+    return daysUntilGoal(goal, { fallback: 30, min: 0, referenceDate: currentDate, timeZone: getAppTimezone() });
+  }, [goalDate, effectiveSimulateToday, timeIndex, timelineDates]);
+
+  const calibrationSummary = useMemo(() => {
+    const cohort = calibrationCohort(calibrationEvents, projectDays);
+    return calibrationEvents.length >= 3 ? computeCalibrationSummary(cohort, { bins: 6, category: 'global' }) : null;
+  }, [calibrationEvents, projectDays]);
 
   const modelHealth = useMemo(() => {
     if (!calibrationSummary) return 0.5;
@@ -319,41 +346,6 @@ export function useMonteCarloStats({
     const timer = setTimeout(() => setDebouncedWeights(effectiveWeights), 300);
     return () => clearTimeout(timer);
   }, [effectiveWeights]);
-
-  const projectDays = useMemo(() => {
-    if (effectiveSimulateToday) return 0;
-    if (!goalDate) return 30;
-
-    let currentDate = parseNoonLocal(getDateKey(new Date())) || new Date();
-
-    if (timeIndex >= 0 && timeIndex < timelineDates.length) {
-      // T-025 FIX: evitar new Date('YYYY-MM-DD') diretamente.
-      const parsedTimelineDate = parseNoonLocal(timelineDates[timeIndex]) ||
-        normalizeDate(timelineDates[timeIndex]);
-
-      if (parsedTimelineDate && Number.isFinite(parsedTimelineDate.getTime())) {
-        currentDate = parsedTimelineDate;
-      }
-    }
-
-    let goal;
-    if (typeof goalDate === 'string') {
-      goal = parseNoonLocal(goalDate) || normalizeDate(goalDate);
-    } else if (goalDate instanceof Date) {
-      goal = parseNoonLocal(getDateKey(goalDate));
-    } else {
-      goal = new Date(goalDate);
-    }
-
-    if (!goal || !Number.isFinite(goal.getTime())) return 30;
-
-    if (!currentDate || !Number.isFinite(currentDate.getTime())) {
-      currentDate = parseNoonLocal(getDateKey(new Date())) || new Date();
-    }
-
-    // FIX-GOAL-02 + B7 FIX: delegar ao helper único com fuso APP_TIMEZONE
-    return daysUntilGoal(goal, { fallback: 30, min: 1, referenceDate: currentDate, timeZone: getAppTimezone() });
-  }, [goalDate, effectiveSimulateToday, timeIndex, timelineDates]);
 
   const isGoalDateExpired = !effectiveSimulateToday && Boolean(goalDate) && projectDays === 0;
 
@@ -853,7 +845,8 @@ export function useMonteCarloStats({
           }
 
           maybeRecordGlobalCalibrationPrediction({
-            result,
+            result, contestId: activeId, minScore: minScoreRef.current, maxScore: maxScoreRef.current,
+            subjects: payload.subjects,
             projectDays: projectDaysRef.current,
             isTimeTraveling: timeIndex >= 0 && timeIndex < timelineDates.length - 1,
             pureStatsHash,
@@ -889,7 +882,8 @@ export function useMonteCarloStats({
           }
 
           maybeRecordGlobalCalibrationPrediction({
-            result,
+            result, contestId: activeId, minScore: minScoreRef.current, maxScore: maxScoreRef.current,
+            subjects: payload.subjects,
             projectDays: projectDaysRef.current,
             isTimeTraveling: timeIndex >= 0 && timeIndex < timelineDates.length - 1,
             pureStatsHash,
@@ -1342,6 +1336,9 @@ export function useMonteCarloStats({
 
         return {
           name: cat.name,
+          categoryId: cat.id ?? cat.key,
+          minScore: simInput.minScore, maxScore: simInput.maxScore,
+          simulations: simInput.simulations,
           targetScore: subjectTarget,
           prob: clamp(subjProb, 0, 100),
           probabilityLower: clamp(subjProb - subjUncertainty, 0, 100),
@@ -1376,7 +1373,7 @@ export function useMonteCarloStats({
   useEffect(() => {
     // T-015 FIX: não gravar calibração de subjects em modo "hoje" ou durante viagem no tempo
     const isTimeTravelingSubj = timeIndex >= 0 && timeIndex < timelineDates.length - 1;
-    if (projectDays <= 0 || isTimeTravelingSubj) return;
+    if (projectDays <= 0 || isTimeTravelingSubj || simulationData?.contestId !== activeId) return;
 
     if (!perSubjectProbs || perSubjectProbs.length === 0 || simulationData?.status !== 'ready') return;
 
@@ -1390,10 +1387,9 @@ export function useMonteCarloStats({
       const setDataFn = storeState.setData;
       if (!setDataFn) return;
 
-      const existingContest = storeState.appState?.contests?.[storeState.appState?.activeId];
-      const existingEvents = Array.isArray(existingContest?.calibrationEvents)
-        ? existingContest.calibrationEvents
-        : [];
+      if (storeState.appState?.activeId !== activeId) return;
+      const existingContest = storeState.appState?.contests?.[activeId];
+      const existingEvents = Object.values(existingContest?.calibrationEvents || {});
       const today = getDateKey(new Date());
 
       const newEvents = [];
@@ -1405,7 +1401,8 @@ export function useMonteCarloStats({
         const targetVal = subj.targetScore != null ? subj.targetScore : debouncedTarget;
         const nextEffN = subj.diagnostics?.effectiveN ?? null;
 
-        const lastSubjEv = [...existingEvents].reverse().find(e => e && e.category === catName);
+        const lastSubjEv = [...existingEvents].reverse().find(e => e && e.horizonDays === projectDays &&
+          (subj.categoryId != null ? e.categoryId === String(subj.categoryId) : e.category === catName));
         if (lastSubjEv && lastSubjEv.observed == null) {
           const prevDay = getDateKey(lastSubjEv.timestamp);
           const sameDay = Boolean(today && prevDay && prevDay === today);
@@ -1415,13 +1412,14 @@ export function useMonteCarloStats({
           if (sameDay && sameProb && sameTarget && sameEffN) return;
         }
 
-        const minBackfillDays = Math.max(1, Math.min(Number(projectDays) || 1, 7));
         const ev = recordPredictionEvent({
           timestamp: Date.now(),
           probability: prob01,
           targetScore: targetVal,
-          minBackfillDays,
-          sims: 500,
+          horizonDays: projectDays,
+          categoryId: subj.categoryId, minScore: subj.minScore, maxScore: subj.maxScore,
+          forecastMean: subj.mean, forecastLow: subj.ciLow, forecastHigh: subj.ciHigh,
+          sims: subj.simulations,
           category: catName,
           effectiveN: nextEffN
         });
@@ -1431,21 +1429,15 @@ export function useMonteCarloStats({
 
       if (newEvents.length > 0) {
         setDataFn(contest => {
-          const evs = Array.isArray(contest.calibrationEvents)
-            ? [...contest.calibrationEvents]
-            : [];
-
-          return {
-            ...contest,
-            calibrationEvents: [...evs, ...newEvents].slice(-200)
-          };
+          const evs = Object.values(contest.calibrationEvents || {});
+          return { ...contest, calibrationEvents: trimForecastHistory([...evs, ...newEvents]) };
         });
       }
     } catch {
       // ignore
     }
   }, [
-    perSubjectProbs,
+    perSubjectProbs, activeId, simulationData?.contestId,
     debouncedTarget,
     simulationData?.status,
     pureStatsHash,

@@ -1,4 +1,5 @@
 import { SYNC_LOG_CAP } from '../config';
+import { trimForecastHistory } from './forecastHistory.js';
 import { logger } from './logger';
 import { isSubjectMatch, normalize } from './normalization';
 import { getSafeScore } from './scoreHelper.js';
@@ -107,7 +108,7 @@ export const safeguardContest = (contest) => {
       return allRows.filter((r) => kept.has(r));
     })(),
     calibrationAuditLog: toArray(contest.calibrationAuditLog).slice(-150),
-    calibrationEvents: toArray(contest.calibrationEvents).slice(-150),
+    calibrationEvents: trimForecastHistory(toArray(contest.calibrationEvents), 150),
     coachPlan: toArray(contest.coachPlan).slice(-100),
     ...(contest.studyNotes !== undefined
       ? {

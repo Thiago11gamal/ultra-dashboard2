@@ -1,5 +1,6 @@
 import { safeClone } from '../utils/safeClone.js';
 import { sanitizeWeightUnit } from '../utils/weightedSubjectScore.js';
+import { trimForecastHistory } from '../utils/forecastHistory.js';
 import { INITIAL_DATA } from '../data/initialData.js';
 import { generateId } from '../utils/idGenerator.js';
 import { normalize, aliases, isSubjectMatch } from '../utils/normalization.js';
@@ -569,7 +570,7 @@ export const sanitizeContest = (data, contestId = '') => {
       ? { deletedStudyNoteIds: source.deletedStudyNoteIds.slice(-100) }
       : {}),
     // Math / Calibration history (lightweight for continuous calibration)
-    calibrationEvents: toSafeObjArray(source.calibrationEvents).filter(e => e && typeof e === 'object').slice(-200), // keep last 200 for walk-forward
+    calibrationEvents: trimForecastHistory(toSafeObjArray(source.calibrationEvents).filter(e => e && typeof e === 'object')),
     settings: {
       ...(source.settings && typeof source.settings === 'object' && !Array.isArray(source.settings) ? source.settings : {}),
       darkMode: source.settings?.darkMode ?? true,

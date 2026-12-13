@@ -33,6 +33,7 @@ import { DisciplinaCard } from "./charts/EvolutionChart/DisciplinaCard";
 import { EvolutionLineChart } from "./charts/EvolutionChart/EvolutionLineChart";
 import { CompareChart } from "./charts/EvolutionChart/CompareChart";
 import { RadarAnalysis } from "./charts/EvolutionChart/RadarAnalysis";
+import { compareRadarPeriods } from "./charts/EvolutionChart/periodComparison";
 import { PerformanceBarChart } from "./charts/EvolutionChart/PerformanceBarChart";
 import { CriticalTopicsAnalysis } from "./charts/EvolutionChart/CriticalTopicsAnalysis";
 import { SubtopicsPerformanceChart } from "./charts/EvolutionChart/SubtopicsPerformanceChart";
@@ -813,6 +814,7 @@ export default React.memo(function EvolutionChart({
     categories: propCategories = null,
     targetScore = 80,
     goalDate,
+    studyDay = getDateKey(new Date()),
     monteCarloHistory = [],
     studyLogs = [],
     simuladoRows = [],
@@ -915,22 +917,20 @@ export default React.memo(function EvolutionChart({
         [studyLogs]
     );
 
-    const { projectDays, hasValidGoalDate, rawDaysToExam } = useMemo(() => {
-        if (!goalDate) return { projectDays: 30, hasValidGoalDate: false, rawDaysToExam: null };
-        const todayKey = getDateKey(new Date());
-        const now = (todayKey ? parseNoonLocal(todayKey) : null) || new Date();
+    const { projectDays, hasValidGoalDate, rawDaysToExam, examStatus } = useMemo(() => {
+        const now = parseNoonLocal(studyDay);
         const goal = parseGoalDateLocal(goalDate);
-        if (!goal || Number.isNaN(goal.getTime())) {
-            return { projectDays: 30, hasValidGoalDate: false, rawDaysToExam: null };
-        }
-        const diffDays = Math.ceil((goal.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-        if (!Number.isFinite(diffDays)) {
-            return { projectDays: 30, hasValidGoalDate: false, rawDaysToExam: null };
-        }
-        const clampedCalendarDays = Math.max(0, Math.min(3650, diffDays));
-        const safeDays = diffDays > 0 ? Math.min(3650, diffDays) : 1;
-        return { projectDays: safeDays, hasValidGoalDate: true, rawDaysToExam: clampedCalendarDays };
-    }, [goalDate]);
+        const days = goal && now ? Math.round((goal.getTime() - now.getTime()) / 86400000) : null;
+        const status = days == null ? 'missing' : days < 0 ? 'past' : days === 0 ? 'today' : days > 3650 ? 'distant' : 'future';
+        return {
+            projectDays: status === 'future' ? days : 30,
+            hasValidGoalDate: days != null,
+            rawDaysToExam: days == null ? null : Math.max(0, days),
+            examStatus: status,
+        };
+    }, [goalDate, studyDay]);
+    const [fanScenario, setFanScenario] = useState(null);
+    const fanHorizonDays = fanScenario?.contestId === activeContestId ? fanScenario.days : null;
 
     const resolveUnitForScale = (rawUnit, scaleMin, scaleMax) => {
         const trimmed = typeof rawUnit === 'string' ? rawUnit.trim() : '';
@@ -1570,26 +1570,14 @@ export default React.memo(function EvolutionChart({
         if (!sourceCats || !sourceCats.length) return [];
         const globalMin = hasValidNumber(minScore) ? Number(minScore) : 0;
         const globalMax = hasValidNumber(maxScore) && Number(maxScore) > globalMin ? Number(maxScore) : Math.max(100, globalMin + 100);
-        const aggById = new Map((subjectAggData || []).map(item => [item.id, item]));
-        if (timeWindow !== 'all' && aggById.size === 0) return [];
-
-        const eligibleCats = timeWindow !== 'all'
-            ? sourceCats.filter(cat => aggById.has(cat.id))
-            : sourceCats;
-
-        return eligibleCats.map(cat => {
+        return sourceCats.map(cat => {
             const catMax = hasValidNumber(cat?.maxScore) && Number(cat.maxScore) > 0 ? Number(cat.maxScore) : globalMax;
             const catMin = hasValidNumber(cat?.minScore) ? Math.min(Number(cat.minScore), catMax) : globalMin;
             let val;
+            let previous = null;
             if (timeWindow !== 'all') {
-                const aggItem = aggById.get(cat.id);
-                const realQ = Number(aggItem?.realQuestoes) || 0;
-                const realC = Number(aggItem?.realAcertosExact ?? aggItem?.realAcertos) || 0;
-                const synthQ = Number(aggItem?.syntheticQuestoes) || 0;
-                const synthC = Number(aggItem?.syntheticAcertosExact ?? aggItem?.syntheticAcertos) || 0;
-                const totQ = realQ + synthQ;
-                const ratio = totQ > 0 ? Math.max(0, Math.min(1, (realC + synthC) / totQ)) : 0;
-                val = Number(Math.max(globalMin, Math.min(globalMax, ratioToPoints(ratio, globalMax, globalMin))).toFixed(2));
+                [val, previous] = compareRadarPeriods(cat, Number(timeWindow), studyDay, globalMin, globalMax);
+                if (val == null) return null;
             } else {
                 const lvl = categoryLevels?.[cat.id];
                 const hasLvl = hasValidNumber(lvl);
@@ -1609,10 +1597,11 @@ export default React.memo(function EvolutionChart({
                 subject: fullName.replace(/Direito /gi, 'D. '),
                 fullSubject: fullName,
                 nivel: val,
+                anterior: previous,
                 meta
             };
-        });
-    }, [activeCategories, showOnlyFocus, focusCategory?.id, timeWindow, subjectAggData, targetScore, categoryLevels, minScore, maxScore, isSameId]);
+        }).filter(Boolean);
+    }, [activeCategories, showOnlyFocus, focusCategory?.id, timeWindow, studyDay, targetScore, categoryLevels, minScore, maxScore, isSameId]);
 
 const focusHistoricalCutoffs = useMemo(() => {
     if (!Array.isArray(historicalCutoffs) || historicalCutoffs.length === 0) return EMPTY_ARRAY;
@@ -1654,13 +1643,14 @@ const insight = useMemo(() => {
         minScore,
         targetScore,
         projectDays,
+        fanHorizonDays,
         examDurationMinutes,
         examTotalQuestions,
         examBoard,
         penaltyPerWrong,
         timeWindow,
         showOnlyFocus,
-        mcWeights,
+        mcWeights: effectiveMcWeights,
         activeMcResult
     });
 }, [
@@ -1677,13 +1667,14 @@ const insight = useMemo(() => {
     minScore,
     targetScore,
     projectDays,
+    fanHorizonDays,
     examDurationMinutes,
     examTotalQuestions,
     examBoard,
     penaltyPerWrong,
     timeWindow,
     showOnlyFocus,
-    mcWeights,
+    effectiveMcWeights,
     activeMcResult
 ]);
 
@@ -2020,7 +2011,9 @@ return (
                             label="Meta da Prova"
                             color="#f472b6"
                             icon={<Target size={15} />}
-                            hint={goalDate ? `${projectDays} ${projectDays === 1 ? 'dia restante' : 'dias restantes'}` : `${activeCategories.length} ${activeCategories.length === 1 ? 'disciplina ativa' : 'disciplinas ativas'}`}
+                            hint={examStatus === 'today' ? 'Prova hoje' : examStatus === 'past' ? 'Data da prova já passou'
+                                : hasValidGoalDate ? `${rawDaysToExam} ${rawDaysToExam === 1 ? 'dia restante' : 'dias restantes'}`
+                                    : `${activeCategories.length} ${activeCategories.length === 1 ? 'disciplina ativa' : 'disciplinas ativas'}`}
                             statusText={showOnlyFocus && focusCategory ? (hasCustomFocusCutoff ? 'Corte foco' : 'Meta foco') : 'Objetivo global'}
                             title="Meta de pontuação configurada para o concurso ou disciplina em foco."
                         />
@@ -2594,6 +2587,9 @@ return (
                                         timeline={timeline}
                                         timeWindow={timeWindow}
                                         projectDays={projectDays}
+                                        examStatus={examStatus}
+                                        selectedHorizon={fanHorizonDays}
+                                        onHorizonChange={days => setFanScenario({ contestId: activeContestId, days })}
                                         historicalCutoffs={showOnlyFocus ? focusHistoricalCutoffs : historicalCutoffs}
                                         targetScore={showOnlyFocus ? focusTarget : targetScore}
                                         minScore={showOnlyFocus ? focusMin : minScore}
@@ -2617,7 +2613,9 @@ return (
                             ) : activeEngine === "tornado_whatif" ? (
                                 <React.Suspense fallback={LazyTabFallback}>
                                     <TornadoWhatIfChart
+                                        key={activeContestId}
                                         categories={categories}
+                                        studyLogs={studyLogsArray}
                                         mcWeights={effectiveMcWeights}
                                         simuladoRows={simuladoRowsArray}
                                         targetScore={targetScore}
@@ -2689,6 +2687,7 @@ return (
                                 />
                             ) : activeEngine === "weekly_diff" ? (
                                 <WeeklyEvolutionView
+                                    studyDay={studyDay}
                                     categories={categories}
                                     studyLogs={studyLogsArray}
                                     showOnlyFocus={showOnlyFocus}
@@ -3129,6 +3128,7 @@ return (
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
                         <RadarAnalysis
                             radarData={radarData}
+                            onCompare={() => setTimeWindow('30')}
                             maxScore={maxScore}
                             minScore={minScore}
                             unit={resolvedGlobalUnit}

@@ -93,24 +93,38 @@ export function backfillObservedFromSimulados(calibrationEvents = [], simuladoRo
     const points = getSafeScore(row, max, min);
     if (max <= min || !Number.isFinite(points) || isPhantomZeroTimeAttempt(row, points)) continue;
     const volume = Number(row.total ?? row.questoes ?? row.totalQuestoes ?? row.questions);
-    timed.push({ row, key, subject: cat?.name || subject, time, points, min, max,
+    timed.push({ row, key, subject: cat?.name || subject, time, day: getDateKey(new Date(time)), points, min, max,
       weight: cat ? weightFor(cat) : null, volume: volume > 0 && Number.isFinite(volume) ? volume : getSyntheticTotal(max) });
   }
   timed.sort((a, b) => a.time - b.time);
+  const days = new Map();
+  for (const item of timed) {
+    if (!days.has(item.day)) days.set(item.day, []);
+    days.get(item.day).push(item);
+  }
   return calibrationEvents.map(ev => {
     const generatedHere = ev?.backfillSource === 'simuladoRows';
     // A settled legacy or manually entered outcome without provenance remains authoritative.
     if (ev?.category == null || ev.category === '' || (ev.observed != null && !generatedHere) || !isStrictFiniteNum(ev.timestamp)) return ev;
     const target = isStrictFiniteNum(ev.stepTargetScore) ? Number(ev.stepTargetScore) : ev.targetScore;
     if (!isStrictFiniteNum(target)) return ev;
-    const start = Number(ev.timestamp) + Math.max(0, Number(ev.minBackfillDays) || 0) * 86400000;
+    // New forecasts describe one calendar day. Legacy events retain their original window.
+    const evidence = ev.forecastDay ? (days.get(ev.forecastDay) || []) : timed;
+    const start = Number(ev.timestamp) + (ev.forecastDay ? 0 : Math.max(0, Number(ev.minBackfillDays) || 0) * 86400000);
     let observation;
-    if (String(ev.category).toLowerCase() === 'global') {
-      const days = isStrictFiniteNum(ev.maxBackfillDays) ? Math.max(0, Number(ev.maxBackfillDays)) : 3;
-      const eligible = timed.filter(e => e.time >= start && e.weight !== 0);
-      observation = globalExamObservation(eligible, activeCount > 1 ? 2 : 1, days * 86400000, globalMin, globalMax);
+    if (ev.categoryId == null && String(ev.category).toLowerCase() === 'global') {
+      const windowDays = isStrictFiniteNum(ev.maxBackfillDays) ? Math.max(0, Number(ev.maxBackfillDays)) : 3;
+      const frozen = Array.isArray(ev.subjects) && ev.subjects.length
+        ? new Map(ev.subjects.map(s => [String(s.key), s.weight])) : null;
+      const eligible = evidence.filter(e => e.time >= start && (frozen ? frozen.has(String(e.key)) : e.weight !== 0));
+      const rows = frozen ? eligible.map(e => ({ ...e, weight: frozen.get(String(e.key)) })) : eligible;
+      observation = globalExamObservation(rows, frozen?.size ?? (activeCount > 1 ? 2 : 1),
+        windowDays * 86400000, ev.minScore ?? globalMin, ev.maxScore ?? globalMax);
     } else {
-      observation = subjectExamObservation(timed, ev.category, start);
+      const rows = ev.categoryId == null ? evidence : evidence.filter(e => String(e.key) === String(ev.categoryId));
+      const comparable = ev.forecastDay ? rows.filter(e =>
+        (ev.minScore == null || e.min === ev.minScore) && (ev.maxScore == null || e.max === ev.maxScore)) : rows;
+      observation = subjectExamObservation(comparable, ev.categoryId ?? ev.category, start);
     }
     if (!observation || !Number.isFinite(observation.score)) {
       if (!generatedHere) return ev;

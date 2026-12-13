@@ -109,6 +109,7 @@ export default function Evolution() {
           </div>
         ) : (
           <EvolutionChart
+            studyDay={day}
             categories={safeCategories}
             studyLogs={studyLogs}
             targetScore={targetScorePoints}

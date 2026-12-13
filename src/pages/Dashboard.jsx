@@ -16,6 +16,7 @@ import { useClockDate } from '../hooks/useClock';
 import { toArray } from '../utils/normalize';
 import { normalize } from '../utils/normalization';
 import { normalizePriority } from '../utils/colorHelper';
+import { isSubjectAlreadyActiveInPomodoro } from '../utils/pomodoroHelpers';
 import { clearUrgencyCache, clearTopicsCache } from '../utils/coachCaches';
 import { clearMcCache } from '../utils/coachAdaptive';
 import { resolveExamScoreDomain, resolveUserTargetScorePoints } from '../utils/scoreHelper';
@@ -176,30 +177,18 @@ const handleStartStudying = React.useCallback((categoryId, taskId, taskMeta = nu
     const safeCategoriesList = Array.isArray(currentCategories)
         ? currentCategories
         : Object.values(currentCategories || {});
-    const cat = safeCategoriesList.find(c => c && (c.id === categoryId || c.name === categoryId));
-    const syllabusTask = toArray(cat?.tasks).find(t => t && (
-        (Boolean(taskId) && t.id === taskId) ||
-        (Boolean(taskId) && t.text === taskId) ||
-        (Boolean(taskId) && t.title === taskId)
-    ));
+    const cat = safeCategoriesList.find(c => c?.id != null && String(c.id) === String(categoryId))
+        ?? safeCategoriesList.find(c => c?.name === categoryId);
+    const tasks = toArray(cat?.tasks);
+    const syllabusTask = tasks.find(t => t?.id != null && String(t.id) === String(taskId))
+        ?? tasks.find(t => t && taskId != null && (t.text === taskId || t.title === taskId));
     const tsk = syllabusTask || (taskMeta && typeof taskMeta === 'object' ? taskMeta : null);
 
     if (!cat || !tsk) return;
 
-    const currentActiveSubject = storeState?.pomodoro?.activeSubject;
-    const categoryMatchesActive = Boolean(currentActiveSubject && (
-        (Boolean(cat.id) && currentActiveSubject.categoryId === cat.id) ||
-        (Boolean(cat.name) && (currentActiveSubject.category === cat.name || currentActiveSubject.categoryId === cat.name))
-    ));
-    const taskMatchesActive = Boolean(currentActiveSubject && categoryMatchesActive && (
-        (Boolean(taskMeta?.agendaEventId) && currentActiveSubject.agendaEventId === taskMeta.agendaEventId) ||
-        (Boolean(tsk.id) && currentActiveSubject.taskId === tsk.id) ||
-        (Boolean(taskId) && currentActiveSubject.taskId === taskId) ||
-        (Boolean(currentActiveSubject.task) && (
-            (Boolean(tsk.title) && currentActiveSubject.task === tsk.title) ||
-            (Boolean(tsk.text) && currentActiveSubject.task === tsk.text)
-        ))
-    ));
+    const taskMatchesActive = isSubjectAlreadyActiveInPomodoro(storeState?.pomodoro, {
+        categoryId: cat.id, taskId: tsk.id ?? taskId, agendaEventId: taskMeta?.agendaEventId,
+    }, cat, tsk);
     const hasRunningOrProgress = Boolean(
         storeState?.pomodoro?.isRunning ||
         (storeState?.pomodoro?.completedCycles || 0) > 0 ||
@@ -214,8 +203,8 @@ const handleStartStudying = React.useCallback((categoryId, taskId, taskMeta = nu
     // startPomodoroSession sincroniza task.status ('studying' apenas para tarefas pendentes)
     // e ativa o Pomodoro atomicamente em uma única transação/entrada de Undo.
     startPomodoroSession({
-        categoryId: cat.id || cat.name,
-        taskId: tsk.id || taskId,
+        categoryId: cat.id ?? cat.name,
+        taskId: tsk.id ?? taskId,
         category: cat.name,
         task: tsk.title || tsk.text || 'Estudo',
         priority: normalizePriority(tsk.priority),

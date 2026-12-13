@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { Link, useInRouterContext } from 'react-router-dom';
+import { useAppStore } from '../../../store/useAppStore';
 import {
   ScatterChart,
   Scatter,
@@ -68,7 +70,53 @@ function AllocationBarTooltip({ active, payload }) {
   );
 }
 
-export const EfficientAllocationChart = React.memo(function EfficientAllocationChart({
+function ObservedReturnChart({ subjects }) {
+  const rows = subjects.filter(s => s.observedReturn && s.weight > 0)
+    .sort((a, b) => b.observedReturn.pointsPerHour - a.observedReturn.pointsPerHour);
+  const max = Math.max(0.01, ...rows.map(s => Math.abs(s.observedReturn.pointsPerHour)));
+  return (
+    <section className="rounded-2xl border border-white/5 bg-slate-950/50 p-4 space-y-3">
+      <h3 className="text-sm font-semibold text-white">Retorno observado por hora estudada</h3>
+      {rows.length === 0 ? (
+        <p className="text-xs text-slate-400">Faça dois simulados comparáveis e registre pelo menos 30 min nos dias entre as provas para ver o retorno por matéria.</p>
+      ) : (
+        <>
+          <p className="text-xs text-slate-400">
+            Variação da nota em pontos percentuais por hora nos dias entre provas comparáveis. A associação pode refletir outros fatores.
+            O ajuste automático exige pelo menos três intervalos e volume de questões conhecido.
+          </p>
+          <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+            {rows.map(({ id, name, observedReturn: { intervals, evidence, hours, pointsPerHour } }) => (
+              <div key={id} className="grid sm:grid-cols-[minmax(6rem,1fr)_2fr_7rem] gap-2 items-center text-xs">
+                <div>
+                  <span className="text-slate-200 break-words">{name}</span>
+                  <p className="text-[11px] text-slate-400">{hours.toFixed(1)}h · {intervals} {intervals === 1 ? 'intervalo' : 'intervalos'}</p>
+                </div>
+                <div className="relative rounded-lg bg-slate-800 h-3 overflow-hidden">
+                  <div className="absolute h-full left-1/2 w-px bg-slate-500" />
+                  <div className={pointsPerHour >= 0 ? 'absolute left-1/2 h-full bg-teal-400' : 'absolute right-1/2 h-full bg-amber-400'}
+                    style={{ width: Math.abs(pointsPerHour) / max * 50 + '%' }} />
+                </div>
+                <div className="sm:text-right">
+                  <span className="font-mono">{pointsPerHour > 0 ? '+' : ''}{pointsPerHour.toFixed(2)} pp/h</span>
+                  <p className="text-[11px] text-slate-400">{evidence > 0 ? 'Ajuste ativo' : 'Em observação'}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+export const EfficientAllocationChart = React.memo(function EfficientAllocationChart(props) {
+  const activeId = useAppStore(state => state.appState?.activeId);
+  return <ContestAllocationChart key={activeId} activeId={activeId} {...props} />;
+});
+
+function ContestAllocationChart({
+  activeId,
   categories = [],
   studyLogs = [],
   targetScore = 80,
@@ -76,8 +124,12 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
   maxScore = 100,
   dayTick,
 }) {
-  const [weeklyBudget, setWeeklyBudget] = useState(null);
+  const inRouter = useInRouterContext();
+  const savedBudget = useAppStore(state => state.appState?.contests?.[activeId]?.settings?.agendaWeeklyBudget);
+  const setData = useAppStore(state => state.setData);
   const [budgetDraft, setBudgetDraft] = useState(null);
+  const [localBudget, setLocalBudget] = useState(null);
+  const weeklyBudget = localBudget ?? savedBudget ?? null;
 
   const data = useMemo(() => {
     void dayTick;
@@ -95,9 +147,13 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
 
   const commitBudgetDraft = (raw) => {
     const parsed = Number(raw);
-    const clamped = raw !== '' && Number.isFinite(parsed) ? Math.max(0, Math.min(70, Math.floor(parsed * 2) / 2)) : effectiveBudget;
-    setWeeklyBudget(clamped);
+    const clamped = raw !== '' && Number.isFinite(parsed) ? Math.max(0, Math.min(56, Math.floor(parsed * 2) / 2)) : effectiveBudget;
+    setLocalBudget(clamped);
     setBudgetDraft(null);
+    if (raw !== '' && budgetDraft != null && clamped !== savedBudget && setData && activeId &&
+        useAppStore.getState().appState?.activeId === activeId) {
+      setData(contest => ({ ...contest, settings: { ...contest.settings, agendaWeeklyBudget: clamped } }));
+    }
   };
 
   const barMinWidth = Math.max(320, data.subjects.length * 64);
@@ -125,15 +181,15 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
             type="number"
             min={0}
             step={0.5}
-            max={70}
+            max={56}
             aria-label="Orçamento semanal de horas"
             value={budgetDraft !== null ? budgetDraft : String(effectiveBudget)}
             onChange={(e) => {
               const raw = e.target.value;
               setBudgetDraft(raw);
               const parsed = Number(raw);
-              if (raw !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 70) {
-                setWeeklyBudget(Math.floor(parsed * 2) / 2);
+              if (raw !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 56) {
+                setLocalBudget(Math.floor(parsed * 2) / 2);
               }
             }}
             onBlur={(e) => commitBudgetDraft(e.target.value)}
@@ -144,6 +200,16 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
           />
           <span className="text-slate-500">h/sem</span>
         </label>
+      </div>
+
+      <div className="flex gap-3 justify-between flex-wrap items-center text-xs">
+        <span className="text-slate-400">O limite semanal é salvo neste concurso e compartilhado com a Agenda.</span>
+        {inRouter && activeId && effectiveBudget > 0 && (
+          <Link to="/agenda" state={{ previewContestId: activeId, weeklyBudget: effectiveBudget }}
+            className="px-3 py-2 text-indigo-100 border border-indigo-400/30 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 font-semibold">
+            Ver sugestão na Agenda →
+          </Link>
+        )}
       </div>
 
       {/* Comparativo Atual vs Ótimo */}
@@ -204,8 +270,9 @@ export const EfficientAllocationChart = React.memo(function EfficientAllocationC
           </ChartFrame>
         </div>
       </div>
+      <ObservedReturnChart subjects={data.subjects} />
     </div>
   );
-});
+}
 
 export default EfficientAllocationChart;

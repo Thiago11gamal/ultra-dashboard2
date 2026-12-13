@@ -4,6 +4,7 @@
  * Motor adaptativo Monte Carlo do Coach.
  */
 import { monteCarloSimulation } from '../engine/monteCarlo.js';
+import { resolveDifficultyTier } from '../engine/adaptive/irtEngine.js';
 import { adaptiveMcCache as mcCache } from './coachCaches.js';
 export { clearMcCache } from './coachCaches.js';
 import { getSafeScore } from './scoreHelper.js';
@@ -176,30 +177,86 @@ export function computeContinuousMcBoost(probability, dangerThreshold, safeThres
   return { boost: Number(boost.toFixed(4)), riskLabel };
 }
 
-export function deriveBacktestWeights(rawScores = [], maxScore = 100, minScore = 0) {
-  const scores = safeArray(rawScores).map(finiteScore).filter(Number.isFinite);
-  const n = scores.length;
-  if (n < 2) return { scoreWeight: 1, recencyWeight: 1, instabilityWeight: 1, rankQuality: 1, uplift: 0, effectiveN: n };
-
-  const last = scores[n - 1];
-  const prev = scores[n - 2];
-  const uplift = last - prev;
-
-  const safeMax = Number.isFinite(Number(maxScore)) && Number(maxScore) > 0 ? Number(maxScore) : 100;
-  const safeMin = Number.isFinite(Number(minScore)) ? Math.min(Number(minScore), safeMax) : 0;
-  const safeRange = Math.max(1e-9, safeMax - safeMin);
-
-  const scoreWeight = Math.max(0.85, Math.min(1.2, 1 + (uplift / safeRange) * 0.4));
-  const recencyWeight = Math.max(0.9, Math.min(1.15, 1 + (n / 50) * 0.15));
-  const rankQuality = scores.filter(s => s >= (safeMin + safeRange * 0.7)).length / n;
-  const instabilityWeight = Math.max(0.8, Math.min(1.25, 1 - rankQuality * 0.15 + (uplift < 0 ? 0.15 : -0.05)));
-
-  const weighted = scores.map((_, i) => Math.exp(-0.015 * (n - 1 - i)));
-  const sumW = kahanSum(weighted);
-  const sumW2 = kahanSum(weighted.map(w => w * w));
-  const effectiveN = sumW2 > 1e-9 ? (sumW * sumW) / sumW2 : scores.length;
-
-  return { scoreWeight, recencyWeight, instabilityWeight, rankQuality, uplift, effectiveN: Number(effectiveN.toFixed(2)) };
+// Cada ponto guarda apenas o que era conhecido na data do respectivo simulado.
+// Ajustamos a prioridade, preservando a nota original e os pesos do edital.
+export function deriveBacktestWeights(rawScores = [], maxScore = 100, minScore = 0, asOf = new Date()) {
+  const min = finiteScore(minScore) ?? 0;
+  const max = finiteScore(maxScore);
+  const range = max > min ? max - min : 100;
+  const lastDay = getDateKey(asOf);
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const series = [];
+  for (const item of safeArray(rawScores)) {
+    if (item?.valid === false || item?.validated === false || item?.includesLaterScores || item?.source === 'manual-error-notebook') continue;
+    const score = finiteScore(typeof item === 'object' ? item?.score : item);
+    if (score === null) continue;
+    const rawDate = item?.date ?? item?.createdAt;
+    const day = rawDate ? getDateKey(rawDate) : null;
+    if (rawDate && (!day || day > lastDay)) continue;
+    const total = finiteScore(item?.total ?? item?.questoes ?? item?.totalQuestoes ?? item?.questions);
+    const measuredVolume = total > 0 && !item?.syntheticVolume && !item?.isSynthetic && item?.type !== 'percent-only';
+    // Uma prova curta tem menos influência. A saturação evita que um único lote domine o histórico.
+    const weight = measuredVolume ? total / (total + 12) : 0.5;
+    const difficulty = item?.difficulty ?? item?.dificuldade;
+    const tier = difficulty == null || difficulty === '' ? null : resolveDifficultyTier(difficulty).b;
+    series.push({ day, score: clamp((score - min) / range, 0, 1), weight, tier });
+  }
+  series.sort((a, b) => (a.day || '').localeCompare(b.day || ''));
+  let sumW = 0, sumW2 = 0, hits = 0, mean = 0, mass = 0;
+  let level = 0, drift = 0, deviation = 0, errors = 0, baselineErrors = 0;
+  let difficultyMass = 0, tierMean = 0, scoreMean = 0, covariance = 0, variance = 0;
+  let result = { scoreWeight: 1, recencyWeight: 1, instabilityWeight: 1, effectiveN: 0, uplift: 0, rankQuality: 0 };
+  const timeline = [];
+  const decay = Math.exp(-0.015);
+  series.forEach(({ day, score, weight, tier }, i) => {
+    // Regressão regularizada na própria disciplina, usando apenas provas anteriores.
+    const slope = clamp(covariance / (variance + 2), -0.15, 0);
+    const offset = tier === null ? 0 : clamp(slope * (tier - tierMean), -0.15, 0.15);
+    if (!i) level = score;
+    const forecast = clamp(level + offset, 0, 1);
+    const residual = score - forecast;
+    if (i) {
+      errors += weight * Math.abs(residual);
+      baselineErrors += weight * Math.abs(score - mean);
+      // Influência limitada do erro extremo, sem salto quando a variação troca de sinal.
+      const limit = clamp(2.5 * deviation, 0.1, 0.3);
+      const clipped = clamp(residual, -limit, limit);
+      const alpha = 0.35 * weight;
+      level = clamp(level + alpha * clipped, 0, 1);
+      drift += alpha * (clipped - drift);
+      deviation += alpha * (Math.abs(clipped) - deviation);
+    }
+    if (tier !== null) {
+      difficultyMass += weight;
+      const dx = tier - tierMean;
+      tierMean += weight / difficultyMass * dx;
+      scoreMean += weight / difficultyMass * (score - scoreMean);
+      variance += weight * dx * (tier - tierMean);
+      covariance += weight * dx * (score - scoreMean);
+    }
+    mass += weight;
+    mean += weight / mass * (score - mean);
+    sumW = decay * sumW + weight;
+    sumW2 = decay ** 2 * sumW2 + weight ** 2;
+    const effectiveN = sumW ** 2 / sumW2;
+    // Reduz adaptação quando as previsões erram mais do que a média histórica anterior.
+    const validation = Math.min(1, (baselineErrors + 0.1) / (errors + 0.1));
+    const evidence = Math.max(0, effectiveN - 1) * mass / (i + 1);
+    const confidence = evidence / (evidence + 3) * validation;
+    if (score >= 0.7) hits++;
+    result = {
+      scoreWeight: clamp(1 - confidence * drift, 0.85, 1.2),
+      recencyWeight: 1 + 0.15 * confidence,
+      instabilityWeight: clamp(1 + confidence * (deviation - drift), 0.8, 1.25),
+      rankQuality: hits / (i + 1),
+      uplift: drift * range,
+      effectiveN: Number(effectiveN.toFixed(2)),
+      validation,
+      difficultyAdjustment: offset * range,
+    };
+    if (i >= series.length - 10) timeline.push({ day, attempt: i + 1, ...result });
+  });
+  return { ...result, timeline };
 }
 
 export function simuladosToHistory(simulados, maxScore = 100, minScore = 0) {
@@ -366,7 +423,7 @@ export function runCoachMonteCarlo(relevantSimulados, targetScore, cfg, category
   const sumCorrect = history.reduce((acc, h) => acc + Number(h.score || 0), 0);
 
   const sequenceChecksum = hashString(
-    history.map((h, idx) => `${idx}:${String(h?.date || '')}|${String(h?.subject || '')}|${Number(h?.score || 0).toFixed(2)}`).join(';')
+    history.map((h, idx) => `${idx}:${String(h?.date || '')}|${String(h?.subject || '')}|${Number(h?.score || 0).toFixed(2)}|${h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions}|${h.difficulty ?? h.dificuldade}|${Boolean(h.syntheticVolume || h.isSynthetic || h.type === 'percent-only')}`).join(';')
   );
 
   const firstDate = history[0]?.date || '';
@@ -413,7 +470,7 @@ export function runCoachMonteCarlo(relevantSimulados, targetScore, cfg, category
     const dataQuality = Math.max(0.3, 1 - (dataIssues * 0.15));
     const lowSampleThreshold = Math.max(Number(safeCfg.MC_LOW_SAMPLE_THRESHOLD) || 10, (safeCfg.MC_MIN_DATA_POINTS || 5) + 2);
     const maxAppliedPenalty = toFiniteNumber(safeCfg.MC_CALIBRATION_MAX_APPLIED_PENALTY, 0.5);
-    const btWeights = deriveBacktestWeights(history.map(h => h.score), safeMaxScore, safeMinScore);
+    const btWeights = deriveBacktestWeights(history, safeMaxScore, safeMinScore, history.at(-1)?.date || new Date());
     const nEff = Math.max(1, Number(btWeights.effectiveN) || history.length);
 
     const requestedSims = adaptive?.mcSimulations || safeCfg.MC_SIMULATIONS || 800;

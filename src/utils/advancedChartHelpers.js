@@ -1052,7 +1052,7 @@ export function buildExamPacingData(categories = [], options = {}) {
       id: cat.id ?? cat.name,
       name: cat.name,
       color: cat.color || '#6366f1',
-      weight: Math.max(0.01, resolvedWeight),
+      weight: resolvedWeight,
       hasTimedData: timedQ > 0,
       avgSecPerQ: timedQ > 0 ? timeSec / timedQ : null,
       timedQuestions: Math.round(timedQ),
@@ -1169,7 +1169,7 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
   const maxScore = Math.max(minScore + 1, toFinite(options.maxScore, 100));
   const domain = Math.max(1e-9, maxScore - minScore);
   const targetScore = clamp(toFinite(options.targetScore, minScore + 0.8 * domain), minScore, maxScore);
-  const horizonDays = clamp(Math.round(toFinite(options.horizonDays, 60)), 1, 365);
+  const horizonDays = clamp(Math.round(toFinite(options.horizonDays, 60)), 1, 3650);
   const historicalCutoffs = safeArr(options.historicalCutoffs)
     .map((v) => toFinite(v, NaN))
     .filter((n) => Number.isFinite(n) && n >= minScore && n <= maxScore);
@@ -1293,7 +1293,7 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
   const historyClean = recentHistory;
 
   const steps = Math.min(12, Math.max(1, Math.min(horizonDays, Math.max(4, Math.round(horizonDays / 7)))));
-  const refHorizon = clamp(Math.round(toFinite(options.mcHorizonDays, 60)), 1, 365);
+  const refHorizon = clamp(Math.round(toFinite(options.mcHorizonDays, 60)), 1, 3650);
   const sigma0 = Math.min(
     baseSigma * 0.85,
     Math.max(domain * 0.015, toFinite(kalman?.summary?.abilitySd, baseSigma * 0.45))
@@ -1305,8 +1305,14 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
   const futurePoints = [];
   let alreadyAtTarget = baseLevel >= targetScore && dailyDrift >= 0;
   let targetCrossingDate = alreadyAtTarget ? effectiveTodayKey : null;
-  let prevD = 0;
-  let prevMean = clampedBase;
+  // Solve the damped trend directly so that changing the zoom cannot move the crossing date.
+  if (baseLevel < targetScore && dailyDrift > 0) {
+    const requiredFraction = (targetScore - baseLevel) / (dailyDrift * DRIFT_TAU_DAYS);
+    if (requiredFraction < 1) {
+      const crossDay = Math.max(1, Math.ceil(-DRIFT_TAU_DAYS * Math.log1p(-requiredFraction)));
+      if (crossDay <= horizonDays) targetCrossingDate = getDateKey(new Date(baseMs + crossDay * MS_PER_DAY));
+    }
+  }
 
   for (let i = 1; i <= steps; i++) {
     const d = Math.max(1, Math.round((i / steps) * horizonDays));
@@ -1325,14 +1331,6 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
     const p90 = clamp(projectedMean + 1.2816 * sigmaT, minScore, maxScore);
 
     const dtKey = getDateKey(new Date(baseMs + d * MS_PER_DAY)) || '';
-    if (!targetCrossingDate && prevMean < targetScore && projectedMean >= targetScore) {
-      const span = Math.max(1e-9, projectedMean - prevMean);
-      const crossDay = Math.max(1, Math.round(prevD + ((targetScore - prevMean) / span) * (d - prevD)));
-      targetCrossingDate = getDateKey(new Date(baseMs + crossDay * MS_PER_DAY)) || dtKey;
-    }
-    prevD = d;
-    prevMean = projectedMean;
-
     futurePoints.push({
       date: dtKey,
       label: i === steps ? `${formatShortBrDate(dtKey)} ✦` : formatShortBrDate(dtKey),
@@ -1372,6 +1370,8 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
     alreadyAtTarget,
     summary: {
       currentLevel: Number(baseLevel.toFixed(1)),
+      observedDays: byDay.size,
+      lastObservationDate: lastObs.date,
       finalP10: finalPt.p10,
       finalP50: finalPt.p50,
       finalP90: finalPt.p90,

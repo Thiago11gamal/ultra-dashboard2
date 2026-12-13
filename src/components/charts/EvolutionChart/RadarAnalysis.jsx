@@ -16,6 +16,7 @@ import { BenchmarkStrip } from "../../ui/BenchmarkStrip";
  */
 export const RadarAnalysis = React.memo(function RadarAnalysis({
     radarData,
+    onCompare,
     maxScore = 100,
     minScore = 0,
     unit = '%',
@@ -27,6 +28,8 @@ export const RadarAnalysis = React.memo(function RadarAnalysis({
 
     const instanceId = useId().replace(/:/g, '');
     const radarGradId = `radar_grad_${instanceId}`;
+    const pairedCount = radarData?.filter(d => Number.isFinite(d.anterior)).length ?? 0;
+    const showPrevious = pairedCount > 0 && pairedCount === radarData.length;
 
     const renderAngleAxisTick = useCallback((props) => {
         const { x, y, cx, cy, payload } = props;
@@ -89,6 +92,12 @@ export const RadarAnalysis = React.memo(function RadarAnalysis({
                             <span className="text-slate-400 font-medium">Meta Alvo:</span>
                             <span className="font-mono tabular-nums font-bold text-emerald-400">{formatValue(meta)}{unit}</span>
                         </div>
+                        {Number.isFinite(d.anterior) && (
+                            <div className="flex justify-between items-center gap-3">
+                                <span className="text-slate-400">Anterior</span>
+                                <span className="font-mono text-amber-300">{formatValue(d.anterior)}{unit}</span>
+                            </div>
+                        )}
                         <div className="pt-1.5 border-t border-white/10 flex justify-between items-center gap-3">
                             <span className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">Status:</span>
                             <span className={`text-[11px] font-mono font-black px-2 py-0.5 rounded-md ${isAbove
@@ -175,6 +184,27 @@ export const RadarAnalysis = React.memo(function RadarAnalysis({
                 )}
             </div>
 
+            {timeWindow === 'all' && onCompare && !isFocusFiltered && radarData?.length >= 3 && (
+                <button type="button" onClick={onCompare} className="self-start text-xs font-bold text-indigo-300 hover:text-indigo-100 py-2">
+                    Comparar os últimos 30 dias com os 30 anteriores
+                </button>
+            )}
+            {timeWindow !== 'all' && !isFocusFiltered && radarData?.length >= 3 && (
+                <details className="text-xs text-slate-300 py-2">
+                    <summary className="cursor-pointer text-amber-300">
+                        {pairedCount} de {radarData.length} matérias com dados nos {timeWindow} dias anteriores
+                    </summary>
+                    {!showPrevious && <p className="mt-2">A linha anterior só aparece quando todas as matérias têm dados nos dois períodos.</p>}
+                    {radarData.map((d, i) => (
+                        <div className="mt-1.5 flex justify-between gap-2" key={i}>
+                            <span className="truncate">{d.fullSubject || d.subject}</span>
+                            <span className="whitespace-nowrap font-mono">
+                                {Number.isFinite(d.anterior) ? `${formatValue(d.anterior)}${unit}` : '—'} → {formatValue(d.nivel)}{unit}
+                            </span>
+                        </div>
+                    ))}
+                </details>
+            )}
             <div className="flex-1 min-h-[290px] sm:min-h-[330px] w-full relative flex flex-col justify-center">
                 {(!Array.isArray(radarData) || radarData.length < 3) ? (
                     <div className="flex flex-col items-center justify-center p-6 text-center text-slate-400 gap-2.5">
@@ -222,6 +252,8 @@ export const RadarAnalysis = React.memo(function RadarAnalysis({
                                     fill="none"
                                     dot={{ r: 2.5, fill: '#065f46', stroke: '#10b981', strokeWidth: 1.5 }}
                                 />
+                                {showPrevious && <Radar name="Período anterior" dataKey="anterior" stroke="#fbbf24"
+                                    strokeWidth={2} strokeDasharray="3 4" fill="none" dot={{ r: 2, fill: '#fbbf24' }} />}
                                 <Radar
                                     name="_glow_Seu nível"
                                     dataKey="nivel"
@@ -247,6 +279,7 @@ export const RadarAnalysis = React.memo(function RadarAnalysis({
                                 <Legend
                                     payload={[
                                         { value: 'Meta Estabelecida', type: 'line', id: 'meta', color: '#10b981' },
+                                        ...(showPrevious ? [{ value: 'Período anterior', type: 'line', id: 'anterior', color: '#fbbf24' }] : []),
                                         { value: timeWindow === 'all' ? 'Domínio Real' : `Acerto (${timeWindow}d)`, type: 'line', id: 'nivel', color: '#818cf8' }
                                     ]}
                                     wrapperStyle={{ fontSize: '11px', paddingTop: '10px', color: '#94a3b8', fontWeight: 600 }}

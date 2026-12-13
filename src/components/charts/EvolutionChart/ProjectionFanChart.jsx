@@ -64,7 +64,10 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
   focusCategory = null,
   timeline = [],
   timeWindow = 'all',
-  projectDays = 60,
+  projectDays = 30,
+  examStatus = 'missing',
+  selectedHorizon,
+  onHorizonChange,
   historicalCutoffs = [],
   targetScore = 80,
   minScore = 0,
@@ -73,9 +76,18 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
   activeMcResult = null,
 }) {
   const uid = useId().replace(/:/g, '');
-  const [customHorizon, setCustomHorizon] = useState(null);
-  const examHorizon = Math.max(1, Math.min(365, Math.round(Number(projectDays) || 60)));
+  const [localHorizon, setLocalHorizon] = useState(null);
+  const customHorizon = selectedHorizon === undefined ? localHorizon : selectedHorizon;
+  const setCustomHorizon = onHorizonChange ?? setLocalHorizon;
+  const hasExam = examStatus === 'future' && Number(projectDays) > 0 && Number(projectDays) <= 3650;
+  const examHorizon = hasExam ? Math.max(1, Math.round(Number(projectDays))) : 30;
   const effectiveHorizon = customHorizon ?? examHorizon;
+  const context = {
+    past: 'A data cadastrada já passou.',
+    today: 'A prova é hoje.',
+    missing: 'Sem data de prova definida.',
+    distant: 'A data da prova ultrapassa o limite de 3.650 dias.',
+  }[examStatus];
 
   const safeMin = isStrictNum(minScore) ? Number(minScore) : 0;
   const safeMax = isStrictNum(maxScore) && Number(maxScore) > safeMin ? Number(maxScore) : Math.max(100, safeMin + 1);
@@ -105,7 +117,7 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
       <div className="min-h-[300px] flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/[0.08] bg-slate-950/55 p-8 text-center">
         <Compass size={34} className="text-indigo-400/60" />
         <p className="text-sm font-bold text-slate-300">Sem simulados suficientes para projetar o Cone Futuro</p>
-        <p className="text-xs text-slate-400">Cadastre ao menos 1 simulado para traçar as faixas P10 / P50 / P90 até a prova.</p>
+        <p className="text-xs text-slate-400">Cadastre ao menos 1 simulado para traçar as faixas P10 / P50 / P90.</p>
       </div>
     );
   }
@@ -140,7 +152,16 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
         </span>
       </div>
 
-      {/* Cabeçalho KPIs + Seletor de horizonte */}
+      <div className="rounded-xl border border-white/10 bg-slate-950/55 px-3 py-2.5 text-xs text-slate-300 space-y-1" aria-live="polite">
+        <p>{hasExam && customHorizon == null
+          ? `Projeção até a prova em ${examHorizon} dia(s).`
+          : `${context ? context + ' ' : ''}Cenário hipotético de ${effectiveHorizon} dias.`}</p>
+        <p className="text-slate-400">
+          {data.summary.observedDays === 1 ? '1 dia com dados. Ainda não há tendência observável.' : `${data.summary.observedDays} dias com dados.`}
+          {' '}Último registro em {data.summary.lastObservationDate.split('-').reverse().join('/')}.
+          {' '}A faixa de P10 a P90 cobre {fmt(data.summary.finalP10)} a {fmt(data.summary.finalP90)} no modelo.
+        </p>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 flex-1 min-w-[260px]">
           <div className="rounded-xl bg-slate-950/60 border border-white/[0.08] px-3 py-2.5" title="Cenário pessimista: 90% de chance de ficar acima desta nota">
@@ -172,7 +193,7 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
         </div>
 
         <div className="flex flex-wrap items-center gap-1 bg-slate-950/80 border border-white/[0.08] p-1 rounded-xl text-[11px] font-bold shadow-inner">
-          <button
+          {hasExam && <button
             type="button"
             onClick={() => setCustomHorizon(null)}
             aria-pressed={customHorizon === null}
@@ -180,14 +201,14 @@ export const ProjectionFanChart = React.memo(function ProjectionFanChart({
               }`}
           >
             Prova ({examHorizon}d)
-          </button>
-          {[30, 60, 90, 180].map((d) => (
+          </button>}
+          {[30, 60, 90, 180].filter(d => !hasExam || d !== examHorizon || customHorizon === d).map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => setCustomHorizon(d)}
-              aria-pressed={customHorizon === d}
-              className={`px-2.5 py-1 rounded-lg border transition-colors ${customHorizon === d ? 'bg-indigo-500/25 text-indigo-100 border-indigo-400/45' : 'text-slate-400 hover:text-white border-transparent'
+              aria-pressed={customHorizon === d || (!hasExam && effectiveHorizon === d)}
+              className={`px-2.5 py-1 rounded-lg border transition-colors ${customHorizon === d || (!hasExam && effectiveHorizon === d) ? 'bg-indigo-500/25 text-indigo-100 border-indigo-400/45' : 'text-slate-400 hover:text-white border-transparent'
                 }`}
             >
               {d}d

@@ -214,7 +214,7 @@ export function getLatestStudyMs(entity, tasks = [], studyLogs = []) {
         logName &&
         (logName === entityNameLower || isSubjectMatch(entity?.name, rawLogSubj))
       );
-      return matchId || matchName;
+      return entityIdStr && log.categoryId != null && log.categoryId !== '' ? matchId : matchName;
     })
     .map(log => toDateMs(log.date ?? log.createdAt));
   const candidates = [

@@ -83,6 +83,7 @@ export function generateEvolutionInsights({
     mcHistoryData = [],
     targetScore = null,
     projectDays = 30,
+    fanHorizonDays = null,
     examDurationMinutes = null,
     examTotalQuestions = null,
     examBoard = 'PADRAO',
@@ -1036,7 +1037,7 @@ export function generateEvolutionInsights({
 
     // Lógica Cone Futuro (Projection Fan)
     if (activeEngine === "projection_fan") {
-        const examHorizon = Math.max(1, Math.min(365, Math.round(safeFinite(projectDays, 60))));
+        const examHorizon = Math.max(1, Math.min(3650, Math.round(safeFinite(projectDays, 60))));
         const fanCategory = showOnlyFocus !== false ? (focusCategory || null) : null;
         const fanMin = fanCategory ? safeMinScore : globalMinScore;
         const fanMax = fanCategory ? safeMaxScore : globalMaxScore;
@@ -1046,7 +1047,7 @@ export function generateEvolutionInsights({
             maxScore: fanMax,
             targetScore: fanTarget,
             timeWindow,
-            horizonDays: examHorizon,
+            horizonDays: fanHorizonDays ?? examHorizon,
             mcHorizonDays: examHorizon,
             activeMcResult: fanCategory ? activeMcResult : null
         });
@@ -1054,8 +1055,8 @@ export function generateEvolutionInsights({
             return {
                 type: 'info', icon: "🎯", title: "Cone de Projeção Futuro",
                 text: fanCategory ? `Aguardando simulados em ${fanCategory.name}.` : "Aguardando simulados para projeção global.",
-                details: "Cadastre registros para projetar as faixas P10, P50 e P90 até o dia da prova.",
-                advice: "Quanto mais constante seu histórico, mais estreito e confiável fica o cone."
+                details: "Cadastre registros para projetar as faixas P10, P50 e P90 no período escolhido.",
+                advice: "Compare as projeções com os próximos resultados para avaliar a precisão."
             };
         }
         const hitsTarget = fan.summary.finalP50 >= fanTarget;
@@ -1122,7 +1123,7 @@ export function generateEvolutionInsights({
             details: withCutoff.length > 0
                 ? `${withCutoff.length} disciplinas possuem corte mínimo configurado — observe a barra vermelha de eliminação por mínimo.`
                 : "Configure cortes mínimos por disciplina ou por bloco do edital para medir o risco exato de eliminação.",
-            advice: "Priorize estudo na matéria no topo do diagrama de Tornado — ela move mais pontos de aprovação por hora investida."
+            advice: "O topo mostra a matéria mais sensível à variação simulada de nota. Considere também o tempo necessário para melhorar."
         };
     }
 

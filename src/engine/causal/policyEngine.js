@@ -7,6 +7,7 @@
  */
 
 import { normalizeCausalUplift } from './upliftModel.js';
+import { assessCausalEvidence } from './evidence.js';
 
 function clampFinite(value, min, max, fallback = min) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback;
@@ -242,26 +243,9 @@ export function scoreCandidatesWithCausal(candidates = [], causalModel = null, o
     .map((candidate) => {
       const causalEstimate = getCausalEstimateForCandidate(candidate, causalModel);
 
-      const uplift = Number.isFinite(causalEstimate?.uplift)
-        ? causalEstimate.uplift
-        : 0;
-
-      const sampleSize = Number.isFinite(causalEstimate?.sampleSize)
-        ? causalEstimate.sampleSize
-        : Number.isFinite(causalEstimate?.diagnostics?.n)
-          ? causalEstimate.diagnostics.n
-          : 0;
-
-      const evidenceFactor = sampleSize / (sampleSize + 20);
-      const hasCausalEvidence =
-        Boolean(causalEstimate) &&
-        sampleSize > 0 &&
-        causalEstimate?.method !== 'insufficient_arms' &&
-        causalEstimate?.method !== 'none';
-
-      const effectiveCausalWeight = hasCausalEvidence
-        ? baseCausalWeight * (0.25 + 0.75 * evidenceFactor)
-        : 0;
+      const { sampleSize, influence } = assessCausalEvidence(causalEstimate);
+      const uplift = Number.isFinite(Number(causalEstimate?.uplift)) ? Number(causalEstimate.uplift) : 0;
+      const effectiveCausalWeight = baseCausalWeight * influence;
 
       const hasModelMax = causalModel?.maxScore !== null && causalModel?.maxScore !== undefined && typeof causalModel?.maxScore !== 'boolean' && String(causalModel.maxScore).trim() !== '' && Number.isFinite(Number(causalModel.maxScore)) && Number(causalModel.maxScore) > 0;
       const modelMaxScore = hasModelMax

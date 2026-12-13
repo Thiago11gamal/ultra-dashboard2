@@ -18,6 +18,7 @@ import {
     simuladosToHistory
 } from './coachAdaptive.js';
 import { computeAdaptiveCoachWeight } from './adaptiveMath.js';
+import { summarizeExamRows } from './simuladoScoring.js';
 // FIX-M04: importar detecção de regime (já existente em adaptiveEngine.js)
 import { detectRegimeTransition } from './adaptiveEngine.js';
 import { getCoachFeature } from './coachFeatures.js';
@@ -182,6 +183,22 @@ function belongsToCategory(record, category) {
     return Boolean(name && isSubjectMatch(record.subject || record.categoryName || record.materia || record.disciplina || '', name));
 }
 
+function eligibleAt(entry, day) {
+    if (!entry || entry.valid === false || entry.validated === false ||
+        entry.includesLaterScores || entry.source === 'manual-error-notebook') return false;
+    const rawDate = entry.date || entry.createdAt;
+    if (!rawDate) return true; // Notas legadas sem data.
+    const key = getDateKey(rawDate);
+    return Boolean(key && key <= day);
+}
+
+const adaptiveSampleKey = entry => [
+    entry?.date ?? entry?.createdAt, entry?.difficulty ?? entry?.dificuldade,
+    entry?.total ?? entry?.questoes ?? entry?.totalQuestoes ?? entry?.questions,
+    Boolean(entry?.syntheticVolume || entry?.isSynthetic || entry?.type === 'percent-only'),
+    Boolean(entry?.includesLaterScores || entry?.validated === false || entry?.source === 'manual-error-notebook')
+];
+
 // ==================== FUNÇÃO PRINCIPAL ====================
 export const extractMetrics = (category, simulados = [], studyLogs = [], options = {}) => {
     // ✅ FIX: Garantir que options é objeto
@@ -190,7 +207,10 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const cfg = { ...DEFAULT_CONFIG, ...(safeOptions.config || {}) };
     const safeCategory = category || {};
     const categoryId = safeCategory.id ?? safeCategory.name;
-    const calibrationHistory = getCalibrationHistoryFor(safeOptions.calibrationHistoryByCategory, categoryId, safeCategory.name);
+    const referenceDate = safeOptions.now ? (normalizeDate(safeOptions.now) || new Date()) : new Date();
+    const referenceNow = referenceDate.getTime();
+    const calibrationHistory = getCalibrationHistoryFor(safeOptions.calibrationHistoryByCategory, categoryId, safeCategory.name)
+        .filter(entry => entry?.timestamp <= referenceNow && (entry.observedAt == null || entry.observedAt <= referenceNow));
     const rollingCalibration = computeRollingCalibrationParams(calibrationHistory, {
         baseline: cfg.MC_CALIBRATION_BRIER_BASELINE,
         maxPenalty: cfg.MC_CALIBRATION_MAX_PENALTY,
@@ -198,9 +218,6 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         minSamples: cfg.MC_CALIB_MIN_SAMPLES,
         maxSamples: cfg.MC_CALIB_MAX_SAMPLES
     });
-
-    const referenceDate = safeOptions.now ? (normalizeDate(safeOptions.now) || new Date()) : new Date();
-    const referenceNow = referenceDate.getTime();
 
     // ✅ FIX: Priorizar maxScore, minScore e minCutoff da categoria sobre options global
     const rawCatMax = parseOptionalFinite(safeCategory.maxScore);
@@ -273,7 +290,9 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         }
     }
 
-    const safeSimulados = Array.isArray(simulados) ? [...simulados] : Object.values(simulados || {});
+    const todayKey = getDateKey(referenceDate);
+    const canUse = entry => eligibleAt(entry, todayKey);
+    const safeSimulados = safeArray(simulados).filter(canUse);
     const safeStudyLogs = Array.isArray(studyLogs) ? [...studyLogs] : Object.values(studyLogs || {});
 
     const catName = safeCategory?.name || safeCategory?.id || '';
@@ -292,7 +311,7 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const source1DateScores = new Set();
     const source1Dates = new Set();
     rawCatHistory.forEach((h, idx) => {
-        if (!h || h.valid === false || h.validated === false) return;
+        if (!canUse(h)) return;
         const score = getSafeScore(h, maxScore, minScore);
         if (!Number.isFinite(score)) return;
         const realDateKey = getDateKey(h.date || h.createdAt);
@@ -326,7 +345,7 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         const stageDateScores = new Set();
         const stageDates = new Set();
         safeArray(list).forEach(s => {
-            if (!s || s.valid === false || s.validated === false || s.source === 'manual-error-notebook') return;
+            if (!canUse(s)) return;
             if (!belongsToCategory(s, safeCategory)) return;
             const score = getSafeScore(s, maxScore, minScore);
             if (!Number.isFinite(score)) return;
@@ -358,66 +377,35 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
 
     // 3. Linhas de simuladoRows (agrupadas por batchId ou data)
     const rawRows = safeArray(safeOptions.simuladoRows || safeOptions.history);
-    const rowsForCat = rawRows.filter(r => r && r.valid !== false && r.validated !== false &&
-        r.source !== 'manual-error-notebook' && belongsToCategory(r, safeCategory));
+    const rowsForCat = rawRows.filter(r => canUse(r) && belongsToCategory(r, safeCategory));
     if (rowsForCat.length > 0) {
-        const grouped = {};
-        rowsForCat.forEach(r => {
-            const groupKey = r.batchId || getDateKey(r.date || r.createdAt) || r.id;
-            const rowSafeScore = getSafeScore(r, maxScore, minScore);
-            const rowExplicit = Number.isFinite(rowSafeScore) ? rowSafeScore : null;
-            if (!grouped[groupKey]) {
-                grouped[groupKey] = {
-                    date: r.date || r.createdAt,
-                    correct: 0,
-                    effCorrect: 0,
-                    total: 0,
-                    batchId: r.batchId,
-                    explicitScores: []
-                };
+        const grouped = new Map();
+        for (const row of rowsForCat) {
+            const key = row.batchId ? `b_${row.batchId}` : `row_${getDateKey(row.date || row.createdAt) || row.id}`;
+            if (!grouped.has(key)) grouped.set(key, []);
+            grouped.get(key).push(row);
+        }
+        for (const [key, group] of grouped) {
+            if (seenSimKeys.has(key)) continue;
+            const first = group[0];
+            const date = first.date || first.createdAt;
+            const day = getDateKey(date);
+            if (!first.batchId && day && seenDatesBySource.has(day)) continue;
+            const exam = summarizeExamRows(group, maxScore, minScore, safeOptions.penaltyPerWrong);
+            if (!exam || (day && seenDateScoreBySource.has(`${day}_${Math.round(exam.score * 10)}`))) continue;
+            let difficulty = 0, volume = 0;
+            for (const row of group) {
+                const value = parseOptionalFinite(row.difficulty ?? row.dificuldade);
+                if (!(value > 0)) continue;
+                const size = Math.max(1, parseOptionalFinite(row.total ?? row.questoes ?? row.totalQuestoes ?? row.questions) || 1);
+                volume += size;
+                difficulty += size * value;
             }
-            const rTotal = Math.max(0, Number(r.total ?? r.questoes ?? r.totalQuestoes ?? r.questions) || 0);
-            const rawC = r.correct ?? r.acertos ?? r.correctCount;
-            const hasRC = rawC !== undefined && rawC !== null && String(rawC).trim() !== '' && typeof rawC !== 'boolean';
-            const rCorrect = rTotal > 0 && hasRC
-                ? Math.min(rTotal, Math.max(0, Number(rawC) || 0))
-                : 0;
-            const effC = rTotal > 0
-                ? resolveEffectiveCorrect(r, rowExplicit, rTotal, !r.isPercentage && hasRC, rCorrect, maxScore, minScore)
-                : 0;
-            grouped[groupKey].correct += rCorrect;
-            grouped[groupKey].effCorrect += effC;
-            grouped[groupKey].total += rTotal;
-            if (Number.isFinite(rowExplicit)) {
-                grouped[groupKey].explicitScores.push(rowExplicit);
-            }
-        });
-
-        Object.entries(grouped).forEach(([gKey, gData]) => {
-            const key = gData.batchId ? `b_${gData.batchId}` : `row_${gKey}`;
-            if (seenSimKeys.has(key)) return;
-            const avgExplicit = gData.explicitScores.length > 0
-                ? kahanSum(gData.explicitScores) / gData.explicitScores.length
-                : null;
-            const score = gData.total > 0
-                ? minScore + (gData.effCorrect / gData.total) * (maxScore - minScore)
-                : (Number.isFinite(avgExplicit) ? avgExplicit : minScore);
-            const realDateKey = getDateKey(gData.date);
-            const dsKey = realDateKey ? `${realDateKey}_${Math.round(score * 10)}` : null;
-            if (dsKey && seenDateScoreBySource.has(dsKey)) return;
-            if (!gData.batchId && realDateKey && seenDatesBySource.has(realDateKey)) return;
-            seenSimKeys.add(key);
             catSims.push({
-                id: key,
-                date: gData.date,
-                categoryId: safeCategory.id,
-                subject: catName,
-                score,
-                correct: gData.effCorrect,
-                total: gData.total,
-                batchId: gData.batchId
+                ...exam, id: key, date, categoryId: safeCategory.id, subject: catName, batchId: first.batchId,
+                ...(volume ? { difficulty: difficulty / volume } : {})
             });
-        });
+        }
     }
 
     const relevantAllPreSort = catSims.length > 0 ? catSims : (
@@ -458,7 +446,7 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     if (allSimsForBaseline.length === 0 && safeAllCats.length > 0) {
         allSimsForBaseline = safeAllCats.flatMap(c =>
             safeArray(c?.simuladoStats?.history)
-                .filter(h => h && h.valid !== false && h.validated !== false)
+                .filter(canUse)
                 .map(h => ({
                     ...h,
                     categoryId: h?.categoryId ?? c?.id,
@@ -599,7 +587,6 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const MIN_MINUTES_VALID_STUDY = 15;
     const minutesByDay = new Map();
     const logDay = log => getDateKey(log.date || log.createdAt);
-    const todayKey = getDateKey(referenceDate);
     for (const log of categoryStudyLogs) {
         const day = logDay(log);
         if (day && day <= todayKey) {
@@ -628,7 +615,10 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
     const allSortedDesc = [...simuladosWithMaxScore]
         .map(s => ({
             score: getSafeScore(s, maxScore, minScore),
-            date: s.date || s.createdAt
+            date: s.date || s.createdAt,
+            difficulty: s.difficulty ?? s.dificuldade,
+            total: s.total ?? s.questoes ?? s.totalQuestoes ?? s.questions,
+            syntheticVolume: Boolean(s.syntheticVolume || s.isSynthetic || s.type === 'percent-only')
         }))
         .filter(t => Number.isFinite(t.score))
         .sort((a, b) => {
@@ -638,10 +628,10 @@ export const extractMetrics = (category, simulados = [], studyLogs = [], options
         });
 
     const trendHistory = allSortedDesc.slice(0, 10).reverse();
-    const allChronologicalScores = allSortedDesc.slice().reverse().map(t => t.score);
+    const allChronologicalScores = allSortedDesc.slice().reverse();
 
     const lastNScores = trendHistory.map(t => t.score);
-    const backtestWeights = deriveBacktestWeights(allChronologicalScores, maxScore, minScore);
+    const backtestWeights = deriveBacktestWeights(allChronologicalScores, maxScore, minScore, referenceDate);
 
     // ==================== LOTE 1: STATE-SPACE / KALMAN ====================
     let stateSpace = null;
@@ -1660,6 +1650,7 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
             balanceBridgeBoost: safeFixedNumber(balanceBridgeBoost),
             weight,
             boundedWeight: metrics.boundedWeight,
+            rawWeight: metrics.rawWeight,
             srsLabel,
             isBurnoutRisk,
             crunchMultiplier: safeFixedNumber(crunchMultiplier),
@@ -1723,6 +1714,8 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
                 })()
             } : null,
             backtest: {
+                timeline: metrics.backtestWeights?.timeline || [],
+                effectiveN: metrics.backtestWeights?.effectiveN ?? 0,
                 rankQuality: safeFixedNumber(metrics.backtestWeights?.rankQuality, 4),
                 uplift: safeFixedNumber(metrics.backtestWeights?.uplift, 4),
                 scoreWeight: safeFixedNumber(metrics.backtestWeights?.scoreWeight, 3),
@@ -1740,6 +1733,9 @@ export const generateCoachStrings = (weightedRaw, normalized, metrics, scoreInfo
                 "Status": srsLabel || (normalized > 70 ? "🔥 Urgente" : normalized > 50 ? "⚡ Médio" : "✓ Estável")
             },
             components: {
+                groupCutoffBoost: safeFixedNumber((metrics.groupCutoffSignal?.urgencyBoost || 0) * weightMultiplier),
+                metacognitionBoost: safeFixedNumber((metrics.metacognition?.urgencyBoost || 0) * weightMultiplier),
+                psychometricBoost: safeFixedNumber((metrics.psychometrics?.urgencyAdjustment || 0) * weightMultiplier),
                 scoreComponent: Number((scoreComponent * weightMultiplier).toFixed(2)),
                 recencyComponent: Number((recencyComponent * weightMultiplier).toFixed(2)),
                 instabilityComponent: Number((instabilityComponent * weightMultiplier).toFixed(2)),
@@ -1888,6 +1884,7 @@ function buildSharedUrgencyContext(simulados, studyLogs, allCategories, options 
     const optSimRows = Array.isArray(options.simuladoRows) ? options.simuladoRows : Object.values(options.simuladoRows || {});
     const optHistory = Array.isArray(options.history) ? options.history : Object.values(options.history || {});
     const optSimsHash = simpleHash(
+        JSON.stringify([...safeSims, ...optAllSims, ...optSimRows, ...optHistory].map(adaptiveSampleKey)) +
         [...optAllSims, ...optSimRows, ...optHistory]
             .filter(Boolean)
             .map(s => `${s?.id ?? ''}:${s?.date ?? s?.createdAt ?? ''}:${s?.subject ?? s?.categoryName ?? s?.materia ?? ''}:${s?.categoryId ?? ''}:${s?.score ?? s?.value ?? ''}:${s?.correct ?? ''}:${s?.total ?? ''}:${s?.timeSpent ?? s?.timedQuestoes ?? s?.avgSeconds ?? ''}:${Array.isArray(s?.questionTelemetry) ? s.questionTelemetry.length : 0}:${s?.valid === false ? 0 : 1}`)
@@ -2033,6 +2030,8 @@ export const calculateUrgency = (category, simulados = [], studyLogs = [], optio
         const parsedMinCutoffForKey = parseOptionalFinite(safeCat.minCutoff);
         const minCutoffKey = parsedMinCutoffForKey !== null ? parsedMinCutoffForKey : 'na';
         const cacheKeyRaw = JSON.stringify([
+            catStatsHistory.map(adaptiveSampleKey), options.penaltyPerWrong,
+            sharedCtx ? null : [...safeSims, ...safeArray(options.allSimulados), ...safeArray(options.simuladoRows), ...safeArray(options.history)].map(adaptiveSampleKey),
             activeId, catId, safeCat.name ?? '', safeCat.weight ?? '', simCount, logCount, scoreChecksum, catStatsHash, optSimsHash,
             refDateStr, optKey, targetKey, lastSim, lastLog,
             tasksHash, logsMinutesChecksum, weightsHash, globalHash, calibrationHash,
@@ -2401,12 +2400,13 @@ const _buildSortedTopicsImpl = (category, _simulados = [], maxScore = 100, minSc
     const seenCrossSourceDateTopic = new Set();
     const seenEntryIds = new Set();
     const topicSources = [rawCatHistory, safeArray(_simulados), optAllSims, optSimRows];
+    const asOf = getDateKey(options?.now || new Date());
 
     topicSources.forEach((sourceList) => {
         if (!Array.isArray(sourceList) || sourceList.length === 0) return;
         const sourceDateTopics = new Set();
         sourceList.forEach((entry) => {
-            if (!entry || entry.valid === false || entry.validated === false) return;
+            if (!eligibleAt(entry, asOf)) return;
             const entryId = entry.id && !String(entry.id).startsWith('legacy-') ? String(entry.id) : null;
             if (entryId && seenEntryIds.has(entryId)) return;
             const entryTopics = extractEntryTopics(entry);

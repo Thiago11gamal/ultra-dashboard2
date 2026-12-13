@@ -1,6 +1,7 @@
 import { kahanSum } from '../engine/math/kahan.js';
 import { logBeta } from '../engine/math/gaussian.js';
 import { getDateKey } from './dateHelper.js';
+import { addDaysNoon } from './parseNoonLocal.js';
 export { backfillObservedFromSimulados } from './simuladoCalibration.js';
 import { generateId } from './idGenerator.js';
 
@@ -208,7 +209,7 @@ export function recordPredictionEvent(prediction = {}) {
     observed: parseBinaryOutcome(prediction.observed),
     targetScore: isStrictFiniteNum(prediction.targetScore) ? Number(prediction.targetScore) : null,
     sims: Number(prediction.sims) || 5000,
-    category: prediction.category || 'global',
+    category: prediction.category ?? 'global',
     effectiveN: isStrictFiniteNum(prediction.effectiveN) ? Number(prediction.effectiveN) : null
   };
   if (prediction.minBackfillDays !== undefined && prediction.minBackfillDays !== null && Number.isFinite(Number(prediction.minBackfillDays))) {
@@ -219,6 +220,19 @@ export function recordPredictionEvent(prediction = {}) {
   }
   if (prediction.stepTargetScore !== undefined && prediction.stepTargetScore !== null && Number.isFinite(Number(prediction.stepTargetScore))) {
     event.stepTargetScore = Number(prediction.stepTargetScore);
+  }
+  const horizon = Number(prediction.horizonDays);
+  if (Number.isInteger(horizon) && horizon > 0 && horizon <= 3650) {
+    event.horizonDays = horizon;
+    event.minBackfillDays = horizon;
+    event.forecastDay = getDateKey(addDaysNoon(new Date(event.timestamp), horizon));
+    if (prediction.categoryId != null) event.categoryId = String(prediction.categoryId);
+    for (const field of ['forecastMean', 'forecastLow', 'forecastHigh', 'minScore', 'maxScore']) {
+      if (isStrictFiniteNum(prediction[field])) event[field] = Number(prediction[field]);
+    }
+    if (prediction.subjects?.length) {
+      event.subjects = prediction.subjects.map(s => ({ key: String(s.id ?? s.key ?? s.name), weight: s.weight }));
+    }
   }
   return event;
 }

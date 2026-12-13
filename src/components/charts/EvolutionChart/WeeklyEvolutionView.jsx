@@ -7,7 +7,9 @@ import { TrendingUp, BarChart3, HelpCircle, Zap, Info, CheckCircle2 } from 'luci
 import { getSafeScore, formatValue, getSyntheticTotal, extractTopicsTotals, resolveEffectiveCorrect } from "../../../utils/scoreHelper";
 import WeeklyPerformanceChart from './WeeklyPerformanceChart';
 import { BenchmarkStrip } from '../../ui/BenchmarkStrip';
-import { computeTopRegressions, computeTrendKpi } from '../../../utils/weeklyEvolutionInsights.js';
+import { computeTopRegressions } from '../../../utils/weeklyEvolutionInsights.js';
+import { getDateKey } from '../../../utils/dateHelper';
+import { compareClosedWeeks } from './periodComparison';
 import { getMondayKey } from '../../../utils/heatmapAggregation.js';
 import { toArray, getHistoryDate } from '../../../utils/evolutionGuards';
 import { filterHistoryByTimeWindow } from '../../../hooks/useSubjectAggData';
@@ -164,6 +166,7 @@ const shortenLabel = (value, max = 18) => {
 
 export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
     categories,
+    studyDay = getDateKey(new Date()),
     studyLogs = [],
     showOnlyFocus,
     focusSubjectId,
@@ -553,7 +556,9 @@ export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
     }, [rankedKeys, userToggles]);
 
     const topRegressions = useMemo(() => computeTopRegressions({ viewMode, chartData, keys, activeKeys, hiddenKeys }), [viewMode, chartData, keys, activeKeys, hiddenKeys]);
-    const trendKpi = useMemo(() => computeTrendKpi({ chartData, keys, hiddenKeys }), [chartData, keys, hiddenKeys]);
+    const [comparisonWeeks, setComparisonWeeks] = useState(1);
+    const comparison = useMemo(() => compareClosedWeeks(chartData, keys, hiddenKeys, comparisonWeeks, studyDay, timeWindow),
+        [chartData, keys, hiddenKeys, comparisonWeeks, studyDay, timeWindow]);
 
     const stripSeriesKey = useCallback((rawKey) => {
         const s = String(rawKey || '');
@@ -646,15 +651,8 @@ export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
         if (!chartData.length || !keys.length) return null;
         const visibleKeys = keys.filter((k) => !hiddenKeys[k]);
         if (!visibleKeys.length) return null;
-        const latestVals = [];
-        for (const k of visibleKeys) {
-            for (let i = chartData.length - 1; i >= 0; i--) {
-                if (hasValidNumber(chartData[i]?.[k])) {
-                    latestVals.push(Number(chartData[i][k]));
-                    break;
-                }
-            }
-        }
+        const latestWeek = [...chartData].reverse().find(row => visibleKeys.some(k => hasValidNumber(row[k])));
+        const latestVals = visibleKeys.map(k => latestWeek?.[k]).filter(hasValidNumber).map(Number);
         if (!latestVals.length) return null;
         const avg = latestVals.reduce((a, b) => a + b, 0) / latestVals.length;
         const diff = avg - effectiveTargetScore;
@@ -669,7 +667,7 @@ export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
             progressPct: effectiveTargetScore > effectiveMinScore
                 ? ((avg - effectiveMinScore) / Math.max(1e-9, effectiveTargetScore - effectiveMinScore)) * 100
                 : 100,
-            extra: latestVals.length > 1 ? `${aboveCount}/${latestVals.length} na meta` : null,
+            extra: `Semana de ${latestWeek.displayDate} · ${aboveCount}/${latestVals.length} na meta`,
         };
     }, [chartData, keys, hiddenKeys, effectiveTargetScore, effectiveMinScore, effectiveMaxScore, unit]);
 
@@ -690,15 +688,6 @@ export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
                     <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
                         {showOnlyFocus && hasFocusId ? 'Semanas por Assunto' : 'Semanas por Matéria'}
                     </h3>
-                    {trendKpi && (
-                        <div className="inline-flex items-center gap-2 mt-1.5 px-2.5 py-1 rounded-lg bg-slate-950/75 border border-white/[0.08] text-[11px] text-slate-400 font-mono tabular-nums">
-                            <span>Tendência:</span>
-                            <span className={`font-black ${trendKpi.delta >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                {trendKpi.delta >= 0 ? '+' : ''}{formatValue(trendKpi.delta)}{unit}
-                            </span>
-                            <span className="text-slate-500">({trendKpi.previousN} sem. → {trendKpi.recentN} sem.)</span>
-                        </div>
-                    )}
                 </div>
 
                 <div className="flex items-center gap-1 bg-slate-950/80 border border-white/[0.08] rounded-xl p-1 shadow-inner">
@@ -741,6 +730,21 @@ export const WeeklyEvolutionView = React.memo(function WeeklyEvolutionView({
                 </div>
             </div>
 
+            {viewMode !== 'performance' && chartData.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-300">
+                    <select className="bg-slate-900 p-1.5 rounded-lg" aria-label="Comparar semanas completas"
+                        value={comparisonWeeks} onChange={e => setComparisonWeeks(Number(e.target.value))}>
+                        {[1, 2, 4].map(n => <option key={n} value={n}>Comparar {n} × {n} semanas completas</option>)}
+                    </select>
+                    {comparison ? <>
+                        <span>De {formatWeek(comparison.previousStart)} a {formatWeek(comparison.end)} · {comparison.matched} séries em comum</span>
+                        <strong className="text-white">{formatValue(comparison.previous)}{unit} → {formatValue(comparison.current)}{unit}</strong>
+                        <strong className={comparison.delta < 0 ? 'text-rose-300' : 'text-emerald-300'}>
+                            {comparison.delta > 0 ? '+' : ''}{formatValue(comparison.delta)}{unit === '%' ? ' pp' : unit}
+                        </strong>
+                    </> : <span>O filtro precisa incluir os dois períodos e pelo menos uma série com dados em todas as semanas.</span>}
+                </div>
+            )}
             {viewMode !== 'performance' && weeklyBenchmark && (
                 <BenchmarkStrip
                     currentLabel={viewMode === 'variation' ? 'Última semana' : 'Média semanal atual'}

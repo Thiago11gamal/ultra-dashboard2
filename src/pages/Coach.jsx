@@ -17,6 +17,7 @@ import { useMonteCarloStats } from '../hooks/useMonteCarloStats';
 import { calculateAdaptiveSlope } from '../engine/projection.js';
 import PageHeader from '../components/header/PageHeader';
 import AICoachView from '../components/AICoachView';
+import { canUndoPlanRefresh, refreshScheduledTask } from '../utils/coach/plannerRefresh';
 import CoachMenuNav from '../components/coach/CoachMenuNav';
 import CoachControlCenter from '../components/coach/CoachControlCenter';
 import { AdaptiveMaturityBadge } from '../components/ui/AdaptiveMaturityBadge';
@@ -253,6 +254,7 @@ export default function Coach() {
 
     const [isAnalyzing, setIsAnalyzing] = useState(true);
     const [planRefreshTick, setPlanRefreshTick] = useState(0);
+    const [planUndo, setPlanUndo] = useState(null);
     const lastProcessedManualRefreshRef = useRef(0);
     const calibrationHistoryRef = useRef(data?.calibrationHistoryByCategory || {});
 
@@ -694,6 +696,7 @@ export default function Coach() {
         // lateral não fica "preso" aguardando cálculo síncrono.
         const analysisTimer = setTimeout(() => {
             try {
+                if (useAppStore.getState().appState?.activeId !== activeId) return;
                 const safeTargetScore = Number.isFinite(Number(targetScorePoints)) ? Number(targetScorePoints) : null;
                 const safeMax = Number.isFinite(Number(currentMaxScore)) ? Number(currentMaxScore) : 100;
                 const safeMin = Number.isFinite(Number(currentMinScore)) ? Number(currentMinScore) : 0;
@@ -835,17 +838,16 @@ export default function Coach() {
                                 rawSid ? String(rawSid).replace(/(?:__q\d+|-dup\d+-[a-zA-Z0-9_-]+)+$/, '') : '';
                             const isSyllabusTaskCompletedInCategory = (taskCandidate) => {
                                 if (!taskCandidate) return false;
-                                const srcId = taskCandidate.sourceTaskId ? String(taskCandidate.sourceTaskId) : '';
+                                const srcId = taskCandidate.sourceTaskId != null ? String(taskCandidate.sourceTaskId) : '';
                                 const cid = taskCandidate.categoryId;
-                                const matchedCat = categories.find(c => c && (
-                                    (cid != null && c.id != null && String(c.id) === String(cid)) ||
-                                    (taskCandidate.category && c.name && isSubjectMatch(c.name, taskCandidate.category))
-                                ));
+                                const matchedCat = categories.find(c => c && (cid != null && cid !== ''
+                                    ? c.id != null && String(c.id) === String(cid)
+                                    : taskCandidate.category && c.name && isSubjectMatch(c.name, taskCandidate.category)));
                                 if (!matchedCat) return false;
                                 const catTasks = Array.isArray(matchedCat.tasks) ? matchedCat.tasks : Object.values(matchedCat.tasks || {});
                                 if (srcId) {
                                     const byId = catTasks.find(ct => ct && String(ct.id) === srcId);
-                                    if (byId) return Boolean(byId.completed);
+                                    return Boolean(byId?.completed);
                                 }
                                 const rawTopic = String(taskCandidate.topicName || '').replace(/^Avan[çc]o de Edital\s*[—-]\s*/i, '').trim();
                                 if (!rawTopic) return false;
@@ -917,7 +919,8 @@ export default function Coach() {
                             Object.entries(existingPlanner).forEach(([dayKey, rawDayVal]) => {
                                 const dayArr = Array.isArray(rawDayVal)
                                     ? rawDayVal
-                                    : (rawDayVal && typeof rawDayVal === 'object' ? Object.values(rawDayVal) : null);
+                                    : (rawDayVal && typeof rawDayVal === 'object' ? Object.entries(rawDayVal)
+                                        .map(([key, t]) => t && { ...t, id: t.id ?? key }) : null);
                                 if (dayArr) {
                                     if (!Array.isArray(rawDayVal)) plannerChanged = true;
                                     const nextDay = [];
@@ -936,45 +939,19 @@ export default function Coach() {
                                             const topicKey = extractTopicKeyFromSid(sid);
                                             const fresh = freshTasksById.get(sid) || (topicKey ? freshTasksByTopicKey.get(topicKey) : null);
                                             const staleAlert = !fresh && !t.completed && isSystemAlertTask(t.text || t.title);
-                                            const staleCompletedOnManual = Boolean(t.completed) && isManualRefresh && !shouldPreserveCompletion(t, fresh);
-                                            const staleOnManual = (!fresh && !t.completed && isManualRefresh) || staleCompletedOnManual;
-                                            if (staleAlert || staleOnManual) {
+                                            if (staleAlert) {
                                                 plannerChanged = true;
                                                 return;
                                             }
                                             const resolvedSid = fresh ? normalizeTaskSid(getSafeCategoryKey(ensureCoachTaskId(fresh))) : sid;
                                             assignedIds.add(sid);
                                             if (resolvedSid) assignedIds.add(resolvedSid);
-                                            if (rawSid !== sid || resolvedSid !== sid) {
-                                                plannerChanged = true;
-                                            }
-                                            const keepCompleted = Boolean(t.completed) && (fresh ? shouldPreserveCompletion(t, fresh) : true);
-                                            if (Boolean(t.completed) !== keepCompleted) {
-                                                plannerChanged = true;
-                                            }
-                                            const mergedTask = fresh
-                                                ? {
-                                                    ...t,
-                                                    id: fresh.id || resolvedSid || sid,
-                                                    ...(fresh.sourceTaskId ? { sourceTaskId: fresh.sourceTaskId } : {}),
-                                                    ...(fresh.actionType ? { actionType: fresh.actionType } : {}),
-                                                    text: fresh.text || t.text,
-                                                    ...(fresh.title || t.title ? { title: fresh.title || fresh.text || t.title } : {}),
-                                                    topicName: fresh.topicName || t.topicName,
-                                                    analysis: fresh.analysis || t.analysis,
-                                                    priority: fresh.priority || t.priority,
-                                                    completed: keepCompleted,
-                                                    ...(keepCompleted && t.completedAt ? { completedAt: t.completedAt } : { completedAt: null })
-                                                }
-                                                : (rawSid !== sid ? { ...t, id: sid } : t);
+                                            const mergedTask = refreshScheduledTask(t, fresh);
                                             if (
-                                                fresh &&
-                                                (
-                                                    (fresh.analysis && !isAnalysisEqual(fresh.analysis, t.analysis)) ||
-                                                    (fresh.text && fresh.text !== t.text) ||
-                                                    (fresh.topicName && fresh.topicName !== t.topicName) ||
-                                                    (fresh.priority && fresh.priority !== t.priority)
-                                                )
+                                                mergedTask !== t && (
+                                                    !isAnalysisEqual(mergedTask.analysis || null, t.analysis || null) ||
+                                                    mergedTask.priority !== t.priority || mergedTask.sourceTaskId !== t.sourceTaskId ||
+                                                    mergedTask.actionType !== t.actionType)
                                             ) {
                                                 plannerTelemetryUpdated = true;
                                             }
@@ -1041,6 +1018,17 @@ export default function Coach() {
                                     coachPlan: nextPlan,
                                     coachPlanner: refreshedPlanner
                                 }));
+                                if (isManualRefresh) {
+                                    const updated = useAppStore.getState().appState.contests[activeId];
+                                    setPlanUndo({
+                                        contestId: activeId,
+                                        previous: { coachPlan: existingPlan, coachPlanner: existingPlanner },
+                                        updatedPlan: updated.coachPlan, updatedPlanner: updated.coachPlanner,
+                                    });
+                                    showToastRef.current('Sugestões atualizadas. Os blocos do Planner foram preservados.', 'success');
+                                }
+                            } else if (isManualRefresh) {
+                                showToastRef.current('O plano continua atualizado.', 'info');
                             }
                         }
                     }
@@ -1149,6 +1137,15 @@ export default function Coach() {
         clearTopicsCache();
         setPlanRefreshTick(t => t + 1);
     }, []);
+
+    const undoRefresh = () => {
+        const app = useAppStore.getState().appState;
+        if (canUndoPlanRefresh(planUndo, app.activeId, app.contests[app.activeId])) {
+            patchData(planUndo.previous);
+            showToastRef.current('Plano anterior restaurado.', 'success');
+        }
+        setPlanUndo(null);
+    };
 
 
 
@@ -1265,6 +1262,7 @@ export default function Coach() {
                                                 suggestedFocus={suggestedFocus}
                                                 onClearHistory={handleClearHistory}
                                                 onRegeneratePlan={handleRegeneratePlan}
+                                                onUndoRefresh={canUndoPlanRefresh(planUndo, activeId, data) ? undoRefresh : null}
                                             />
                                         </>
                                     ) : safeActiveTab === 'control' && showControlCenter ? (

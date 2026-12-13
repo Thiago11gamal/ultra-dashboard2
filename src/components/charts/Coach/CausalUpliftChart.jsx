@@ -12,6 +12,7 @@ import {
   ErrorBar,
 } from 'recharts';
 import { ChartFrame } from '../ChartFrame';
+import { assessCausalEvidence } from '../../../engine/causal/evidence';
 
 const ACTION_LABELS = {
   srs_review: 'Revisão Espaçada',
@@ -83,16 +84,17 @@ function UpliftTooltip({ active, payload }) {
       <div className="space-y-1 font-mono">
         <div className="flex justify-between gap-4">
           <span className="text-slate-400">Ganho estimado:</span>
-          <span className={`font-black ${pos ? 'text-emerald-400' : 'text-rose-400'}`}>
+          <span className={`font-black ${!item.conclusive ? 'text-slate-300' : pos ? 'text-emerald-400' : 'text-rose-400'}`}>
             {pos ? '+' : ''}{item.uplift.toFixed(2)} pts
           </span>
         </div>
         {item.hasCi && (
           <div className="flex justify-between gap-4 text-slate-400">
-            <span>Margem 95%:</span>
+            <span>Intervalo de 95%</span>
             <span>[{item.ciLow.toFixed(2)}, {item.ciHigh.toFixed(2)}]</span>
           </div>
         )}
+        {!item.conclusive && <p className="text-slate-300">Resultado inconclusivo</p>}
         <div className="flex justify-between gap-4 text-slate-400">
           <span>Janelas:</span>
           <span className="text-white">{item.sampleSize}</span>
@@ -116,7 +118,7 @@ export const CausalUpliftChart = React.memo(function CausalUpliftChart({ causalM
       .filter(([, est]) => est && typeof est === 'object' && isStrictNum(est.uplift))
       .map(([actionType, est]) => {
         const uplift = Number(est.uplift);
-        const hasCi = isStrictNum(est?.ci?.low) && isStrictNum(est?.ci?.high);
+        const { hasCi, conclusive, sampleSize } = assessCausalEvidence(est);
         const low = hasCi ? Number(est.ci.low) : uplift;
         const high = hasCi ? Number(est.ci.high) : uplift;
         const errMinus = hasCi ? Math.max(0, uplift - low) : 0;
@@ -129,7 +131,7 @@ export const CausalUpliftChart = React.memo(function CausalUpliftChart({ causalM
           hasCi,
           ciLow: low,
           ciHigh: high,
-          sampleSize: est.sampleSize ?? 0,
+          sampleSize, conclusive,
           method: est.method || 'observational',
         };
       })
@@ -160,7 +162,7 @@ export const CausalUpliftChart = React.memo(function CausalUpliftChart({ causalM
               {chartData.map((entry) => (
                 <Cell
                   key={entry.actionType}
-                  fill={entry.uplift >= 0 ? '#10b981' : '#f43f5e'}
+                  fill={!entry.conclusive ? '#94a3b8' : entry.uplift > 0 ? '#10b981' : '#f43f5e'}
                   fillOpacity={0.85}
                 />
               ))}
@@ -171,6 +173,9 @@ export const CausalUpliftChart = React.memo(function CausalUpliftChart({ causalM
           </BarChart>
         </ResponsiveContainer>
       </div>
+      {chartData.some(item => !item.conclusive) && (
+        <p className="text-[11px] leading-relaxed text-slate-400 mt-1">Cinza indica resultado inconclusivo. Faltam dados ou o intervalo de 95% inclui zero.</p>
+      )}
     </ChartFrame>
   );
 });
