@@ -3,6 +3,7 @@ import { buildAchievementStats } from '../../utils/analytics.js';
 import { ACHIEVEMENTS } from '../../config/gamification.js';
 import { markStorageDirty } from '../../utils/storageSafe.js';
 import { sanitizePlainText } from '../../utils/sanitizeText.js';
+import { normalizeContestNameInput } from '../../utils/contestNameHelper.js';
 
 function applyGamificationInDraft(state, xpGained, targetContestId = null) {
     const resolvedContestId = targetContestId || state.appState.activeId;
@@ -94,8 +95,9 @@ export const createGamificationSlice = (set, get) => ({
     updateUserName: (name) => set((state) => {
         const activeData = state.appState.contests[state.appState.activeId];
         if (!activeData) return;
-        const cleanName = sanitizePlainText(typeof name === 'string' ? name.trim() : '');
+        const cleanName = sanitizePlainText(normalizeContestNameInput(name));
         if (!cleanName) return;
+        if (activeData.contestName === cleanName && activeData.name === cleanName && activeData.user?.name === cleanName) return;
         const nowIso = new Date().toISOString();
         if (!activeData.user) activeData.user = {};
         activeData.user.name = cleanName;

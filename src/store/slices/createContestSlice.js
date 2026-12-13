@@ -3,6 +3,8 @@ import { INITIAL_DATA } from '../../data/initialData.js';
 import { safeClone } from '../../utils/safeClone.js';
 import { current, isDraft } from 'immer';
 import { markStorageDirty } from '../../utils/storageSafe.js';
+import { sanitizePlainText } from '../../utils/sanitizeText.js';
+import { normalizeContestNameInput } from '../../utils/contestNameHelper.js';
 import { createRecoveredDireito, needsDireitoRecovery } from '../../data/legacyDireito.js';
 
 // BUG-FIX: Pomodoro reset shape estava incompleto (mode/neuralQueue/neuralMode ausentes),
@@ -70,35 +72,41 @@ export const createContestSlice = (set) => ({
         }
     }),
 
-    createNewContest: () => set((state) => {
+    createNewContest: (initialName) => {
         const newId = generateId('contest');
-        const nowIso = new Date().toISOString();
-        const initialClone = safeClone(INITIAL_DATA);
-        const newContestData = {
-            ...initialClone,
-            id: newId,
-            contestName: "Novo Concurso",
-            name: "Novo Concurso",
-            user: {
-                ...(initialClone.user || {}),
-                name: "Novo Concurso",
-            },
-            simuladoRows: [],
-            simulados: [],
-            categories: [],
-            mcWeights: {},
-            historicalCutoffs: [],
-            lastUpdated: nowIso
-        };
-        state.appState.contests[newId] = newContestData;
-        state.appState.activeId = newId;
-        if (state.appState.pomodoro?.activeSubject || state.appState.pomodoro?.isRunning || (state.appState.pomodoro?.accumulatedMinutes || 0) > 0) {
-            resetPomodoroState(state);
-        }
-        state.appState.version = (state.appState.version || 0) + 1;
-        state.appState.lastUpdated = nowIso;
-        markStorageDirty();
-    }),
+        const cleanedInitial = sanitizePlainText(
+            normalizeContestNameInput(typeof initialName === 'string' ? initialName : '')
+        ) || 'Novo Concurso';
+        set((state) => {
+            const nowIso = new Date().toISOString();
+            const initialClone = safeClone(INITIAL_DATA);
+            const newContestData = {
+                ...initialClone,
+                id: newId,
+                contestName: cleanedInitial,
+                name: cleanedInitial,
+                user: {
+                    ...(initialClone.user || {}),
+                    name: cleanedInitial,
+                },
+                simuladoRows: [],
+                simulados: [],
+                categories: [],
+                mcWeights: {},
+                historicalCutoffs: [],
+                lastUpdated: nowIso
+            };
+            state.appState.contests[newId] = newContestData;
+            state.appState.activeId = newId;
+            if (state.appState.pomodoro?.activeSubject || state.appState.pomodoro?.isRunning || (state.appState.pomodoro?.accumulatedMinutes || 0) > 0) {
+                resetPomodoroState(state);
+            }
+            state.appState.version = (state.appState.version || 0) + 1;
+            state.appState.lastUpdated = nowIso;
+            markStorageDirty();
+        });
+        return newId;
+    },
 
     deleteContest: (contestId) => set((state) => {
         const nowIso = new Date().toISOString();
@@ -164,8 +172,9 @@ export const createContestSlice = (set) => ({
     renameContest: (contestId, newName) => set((state) => {
         const id = contestId || state.appState.activeId;
         const contest = state.appState.contests[id];
-        const trimmed = typeof newName === 'string' ? newName.trim() : '';
+        const trimmed = sanitizePlainText(normalizeContestNameInput(newName));
         if (!contest || !trimmed) return;
+        if (contest.contestName === trimmed && contest.name === trimmed && contest.user?.name === trimmed) return;
         const nowIso = new Date().toISOString();
         contest.contestName = trimmed;
         contest.name = trimmed;

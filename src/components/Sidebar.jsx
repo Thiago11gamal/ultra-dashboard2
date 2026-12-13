@@ -39,6 +39,7 @@ import { del } from 'idb-keyval';
 import { useAppStore, clearAllDataSecure } from '../store/useAppStore';
 import { clearClientSessionKeys } from '../utils/storageSafe';
 import { getContestDisplayName, isMenuItemActive } from './sidebarUtils';
+import { CONTEST_NAME_MAX_LENGTH, getSmartContestTitleSuggestion, isPlaceholderContestName, normalizeContestNameInput } from '../utils/contestNameHelper';
 import { preloadRoute } from '../utils/lazyRetry';
 
 const SECTIONS = [
@@ -122,7 +123,7 @@ const Sidebar = React.memo(function Sidebar({
     const renameContest = useAppStore(state => state.renameContest);
 
     const commitContestRename = useCallback((id) => {
-        const trimmed = renameDraft.trim();
+        const trimmed = normalizeContestNameInput(renameDraft);
         if (id && trimmed && typeof renameContest === 'function') {
             renameContest(id, trimmed);
         }
@@ -462,11 +463,18 @@ const Sidebar = React.memo(function Sidebar({
                                                         className="group relative w-full flex items-center gap-0.5"
                                                     >
                                                         {isRenaming ? (
-                                                            <div className="flex-1 flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 border border-violet-500/40">
+                                                            <div
+                                                                className="flex-1 flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 border border-violet-500/40"
+                                                                onBlur={(e) => {
+                                                                    if (!e.currentTarget.contains(e.relatedTarget)) {
+                                                                        commitContestRename(id);
+                                                                    }
+                                                                }}
+                                                            >
                                                                 <input
                                                                     type="text"
                                                                     value={renameDraft}
-                                                                    onChange={(e) => setRenameDraft(e.target.value.slice(0, 100))}
+                                                                    onChange={(e) => setRenameDraft(e.target.value.slice(0, CONTEST_NAME_MAX_LENGTH))}
                                                                     onKeyDown={(e) => {
                                                                         if (e.key === 'Enter') {
                                                                             e.preventDefault();
@@ -477,17 +485,40 @@ const Sidebar = React.memo(function Sidebar({
                                                                             setRenameDraft('');
                                                                         }
                                                                     }}
+                                                                    placeholder="Nome do concurso..."
+                                                                    maxLength={CONTEST_NAME_MAX_LENGTH}
                                                                     autoFocus
-                                                                    className="w-full bg-transparent text-xs text-white focus:outline-none"
+                                                                    className="w-full bg-transparent text-xs text-white caret-violet-400 placeholder:text-slate-500 focus:outline-none"
                                                                     aria-label={`Novo nome para ${name}`}
                                                                 />
+                                                                {getSmartContestTitleSuggestion(renameDraft) && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setRenameDraft(getSmartContestTitleSuggestion(renameDraft))}
+                                                                        className="px-1.5 py-0.5 text-[10px] font-bold text-violet-200 bg-violet-500/20 hover:bg-violet-500/30 rounded shrink-0"
+                                                                        title={`Formatar para "${getSmartContestTitleSuggestion(renameDraft)}"`}
+                                                                    >
+                                                                        Aa
+                                                                    </button>
+                                                                )}
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => commitContestRename(id)}
-                                                                    className="p-1 text-emerald-400 hover:bg-emerald-500/10 rounded"
+                                                                    className="p-1 text-emerald-400 hover:bg-emerald-500/10 rounded shrink-0"
                                                                     title="Salvar nome"
                                                                 >
                                                                     <Check size={12} />
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setRenamingContestId(null);
+                                                                        setRenameDraft('');
+                                                                    }}
+                                                                    className="p-1 text-slate-400 hover:text-white hover:bg-white/10 rounded shrink-0"
+                                                                    title="Cancelar"
+                                                                >
+                                                                    <X size={12} />
                                                                 </button>
                                                             </div>
                                                         ) : (
@@ -511,7 +542,7 @@ const Sidebar = React.memo(function Sidebar({
                                                                     onClick={(e) => {
                                                                         e.stopPropagation();
                                                                         setRenamingContestId(id);
-                                                                        setRenameDraft(name);
+                                                                        setRenameDraft(isPlaceholderContestName(name) ? '' : name);
                                                                     }}
                                                                     title="Renomear painel"
                                                                     className="p-1 transition-all shrink-0 opacity-0 group-hover:opacity-100 text-slate-400 hover:text-violet-300 hover:bg-violet-500/10 rounded"
@@ -544,8 +575,14 @@ const Sidebar = React.memo(function Sidebar({
                                                 type="button"
                                                 className="sidebar-item !py-1.5 text-emerald-400/90 hover:text-emerald-300 hover:bg-emerald-500/15 relative border border-emerald-500/20"
                                                 onClick={() => {
-                                                    onCreateContest();
-                                                    closeMobileSidebar();
+                                                    const createdId = onCreateContest?.();
+                                                    if (typeof createdId === 'string' && createdId) {
+                                                        setContestsExpanded(true);
+                                                        setRenamingContestId(createdId);
+                                                        setRenameDraft('');
+                                                    } else {
+                                                        closeMobileSidebar();
+                                                    }
                                                 }}
                                                 title="Criar Novo Painel"
                                             >
