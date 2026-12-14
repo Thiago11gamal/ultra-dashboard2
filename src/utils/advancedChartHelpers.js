@@ -3,6 +3,7 @@ import { getRecordedTimestamp, reconcileStudyRecords } from './studyRecords.js';
 import { parseNoonLocal, addDaysNoon } from './parseNoonLocal.js';
 import { getSafeScore, getSyntheticTotal, extractTopicsTotals, resolveEffectiveCorrect, isPhantomZeroTimeAttempt } from './scoreHelper.js';
 import { normalize, isSubjectMatch } from './normalization.js';
+import { sanitizeWeightUnit } from './weightedSubjectScore.js';
 import { kalmanAbilitySeries } from '../engine/probabilistic/stateSpace.js';
 import {
   computeTopicGraphMetrics,
@@ -34,11 +35,21 @@ function resolveScale(cat, globalMax = 100, globalMin = 0) {
   return { min, max, range: Math.max(1e-9, max - min) };
 }
 
-function getCutoffMs(timeWindow) {
+function resolveRefTodayKey(options = {}) {
+  if (typeof options?.studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(options.studyDay.trim())) {
+    return getDateKey(options.studyDay.trim()) || getDateKey(new Date());
+  }
+  if (options?.now instanceof Date && !Number.isNaN(options.now.getTime())) {
+    return getDateKey(options.now) || getDateKey(new Date());
+  }
+  return getDateKey(new Date());
+}
+
+function getCutoffMs(timeWindow, refTodayKey = null) {
   if (!timeWindow || timeWindow === 'all') return null;
   const days = Number.parseInt(String(timeWindow), 10);
   if (!Number.isFinite(days) || days <= 0) return null;
-  const todayKey = getDateKey(new Date());
+  const todayKey = refTodayKey || getDateKey(new Date());
   const todayNoon = todayKey ? parseNoonLocal(todayKey) : new Date();
   const cutoffNoon = todayNoon ? addDaysNoon(todayNoon, -days) : null;
   const cutoffKey = cutoffNoon ? getDateKey(cutoffNoon) : null;
@@ -51,8 +62,8 @@ function getEntryDayMs(rawDate) {
   return toDateMs(dk);
 }
 
-function filterDatedEntriesByWindow(entries, getDate, cutoffMs) {
-  const todayKey = getDateKey(new Date());
+function filterDatedEntriesByWindow(entries, getDate, cutoffMs, refTodayKey = null) {
+  const todayKey = refTodayKey || getDateKey(new Date());
   const todayMs = todayKey ? toDateMs(todayKey) : NaN;
   const withMs = entries.map((item) => ({ item, ms: getEntryDayMs(getDate(item)) }));
   const hasNonFuture = Number.isFinite(todayMs) && withMs.some((e) => Number.isFinite(e.ms) && e.ms <= todayMs);
@@ -104,7 +115,8 @@ export function buildSpeedAccuracyData(categories = [], simuladoRows = [], optio
     penaltyPerWrong = 0,
   } = options;
 
-  const cutoffMs = getCutoffMs(timeWindow);
+  const refTodayKey = resolveRefTodayKey(options);
+  const cutoffMs = getCutoffMs(timeWindow, refTodayKey);
   const gMin = toFinite(minScore, 0);
   const gMax = Math.max(gMin + 1, toFinite(maxScore, 100));
   const rawTargetPct = clamp(((toFinite(targetScore, gMin + 0.8 * (gMax - gMin)) - gMin) / (gMax - gMin)) * 100, 10, 99);
@@ -113,10 +125,14 @@ export function buildSpeedAccuracyData(categories = [], simuladoRows = [], optio
 
   const hasFocusId = focusSubjectId !== null && focusSubjectId !== undefined && String(focusSubjectId).trim() !== '';
   const matchesFocusCat = (cat) => cat?.id !== null && cat?.id !== undefined && String(cat.id) === String(focusSubjectId);
-  const allCats = safeArr(categories);
-  const cats = (showOnlyFocus && hasFocusId) ? allCats.filter(matchesFocusCat) : allCats;
+  const rawAllCats = safeArr(categories);
+  const mw = options.mcWeights;
+  const getCatW = (cat) => sanitizeWeightUnit(mw?.[cat?.id] ?? mw?.[cat?.name] ?? cat?.weight, 10);
+  const positiveAllCats = rawAllCats.filter((cat) => getCatW(cat) > 0);
+  const allCats = positiveAllCats.length > 0 ? positiveAllCats : rawAllCats;
+  const cats = (showOnlyFocus && hasFocusId) ? rawAllCats.filter(matchesFocusCat) : allCats;
   const rows = safeArr(simuladoRows).filter((r) => r && r.valid !== false && r.validated !== false && r.source !== 'manual-error-notebook');
-  const windowedRows = filterDatedEntriesByWindow(rows, (r) => r.date || r.createdAt, cutoffMs);
+  const windowedRows = filterDatedEntriesByWindow(rows, (r) => r.date || r.createdAt, cutoffMs, refTodayKey);
 
   const resolveEffectiveTiming = (h, catMax, catMin) => {
     const rootTs = toFinite(h?.timeSpent ?? h?.durationSeconds, 0);
@@ -153,8 +169,8 @@ export function buildSpeedAccuracyData(categories = [], simuladoRows = [], optio
   const computeSubjectPoint = (cat) => {
     const { min, max, range } = resolveScale(cat, gMax, gMin);
     const validHistory = safeArr(cat?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false);
-    const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs);
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook');
+    const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs, refTodayKey);
 
     let timeSpent = 0;
     let timedQuestions = 0;
@@ -266,8 +282,8 @@ export function buildSpeedAccuracyData(categories = [], simuladoRows = [], optio
     cats.forEach((cat) => {
       const { min, max } = resolveScale(cat, gMax, gMin);
       const validHistory = safeArr(cat?.simuladoStats?.history)
-        .filter((h) => h && h.valid !== false && h.validated !== false);
-      const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs);
+        .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook');
+      const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs, refTodayKey);
       history.forEach((h) => {
         const dk = getDateKey(h.date || h.createdAt) || '';
         const parentPenalty = Math.max(0, toFinite(h.penaltyPerWrong, globalPenalty));
@@ -866,23 +882,29 @@ export function buildConsistencyBoxPlotData(categories = [], options = {}) {
     maxScore = 100,
   } = options;
 
-  const cutoffMs = getCutoffMs(timeWindow);
+  const refTodayKey = resolveRefTodayKey(options);
+  const cutoffMs = getCutoffMs(timeWindow, refTodayKey);
   const gMin = toFinite(minScore, 0);
   const gMax = Math.max(gMin + 1, toFinite(maxScore, 100));
   const gRange = Math.max(1e-9, gMax - gMin);
 
   const hasFocusId = focusSubjectId !== null && focusSubjectId !== undefined && String(focusSubjectId).trim() !== '';
-  const cats = safeArr(categories).filter(
-    (c) => !showOnlyFocus || !hasFocusId || (c?.id != null && String(c.id) === String(focusSubjectId))
-  );
+  const rawCats = safeArr(categories);
+  const mw = options.mcWeights;
+  const getCatW = (cat) => sanitizeWeightUnit(mw?.[cat?.id] ?? mw?.[cat?.name] ?? cat?.weight, 10);
+  const positiveCats = rawCats.filter((c) => getCatW(c) > 0);
+  const activePool = positiveCats.length > 0 ? positiveCats : rawCats;
+  const cats = showOnlyFocus && hasFocusId
+    ? rawCats.filter((c) => c?.id != null && String(c.id) === String(focusSubjectId))
+    : activePool;
   const isSingleFocus = Boolean(showOnlyFocus && hasFocusId && cats.length === 1);
 
   const rows = [];
   cats.forEach((cat) => {
     const { min: cMin, max: cMax, range: cRange } = resolveScale(cat, gMax, gMin);
     const validHist = safeArr(cat?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false);
-    const history = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs);
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook');
+    const history = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs, refTodayKey);
 
     const scores = history
       .map((h) => {
@@ -989,7 +1011,8 @@ export function buildExamPacingData(categories = [], options = {}) {
     options.examTotalQuestions
   );
   const idealSecPerQuestion = (examDurationMinutes * 60) / examTotalQuestions;
-  const cutoffMs = getCutoffMs(options.timeWindow);
+  const refTodayKey = resolveRefTodayKey(options);
+  const cutoffMs = getCutoffMs(options.timeWindow, refTodayKey);
 
   const cats = safeArr(categories);
   const rawEntries = [];
@@ -998,17 +1021,19 @@ export function buildExamPacingData(categories = [], options = {}) {
 
   cats.forEach((cat) => {
     const mw = options.mcWeights;
-    const hasIdWeight = mw && cat.id != null && toFinite(mw[cat.id], null) !== null;
-    const hasNameWeight = mw && cat.name != null && toFinite(mw[cat.name], null) !== null;
-    const resolvedWeight = hasIdWeight
-      ? toFinite(mw[cat.id], 0)
-      : (hasNameWeight ? toFinite(mw[cat.name], 0) : toFinite(cat.weight, 10));
+    const rawIdW = mw && cat.id != null && mw[cat.id] !== undefined && mw[cat.id] !== null && String(mw[cat.id]).trim() !== ''
+      ? mw[cat.id]
+      : undefined;
+    const rawNameW = rawIdW === undefined && mw && cat.name != null && mw[cat.name] !== undefined && mw[cat.name] !== null && String(mw[cat.name]).trim() !== ''
+      ? mw[cat.name]
+      : undefined;
+    const resolvedWeight = sanitizeWeightUnit(rawIdW ?? rawNameW ?? cat.weight, 10);
     if (resolvedWeight <= 0) return;
 
     const { min: catMin, max: catMax } = resolveScale(cat, 100, 0);
     const validHistory = safeArr(cat?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false);
-    const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs);
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook' && !isPhantomZeroTimeAttempt(h));
+    const history = filterDatedEntriesByWindow(validHistory, (h) => h.date || h.createdAt, cutoffMs, refTodayKey);
     let timeSec = 0;
     let timedQ = 0;
     history.forEach((h) => {
@@ -1175,14 +1200,14 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
     .filter((n) => Number.isFinite(n) && n >= minScore && n <= maxScore);
 
   const now = options.now instanceof Date ? options.now : new Date();
-  const todayKey = getDateKey(now);
-  const cutoffMs = getCutoffMs(options.timeWindow);
+  const todayKey = resolveRefTodayKey({ ...options, now });
+  const cutoffMs = getCutoffMs(options.timeWindow, todayKey);
 
   const allRawObs = [];
   if (focusCategory) {
     const validHist = safeArr(focusCategory?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false);
-    const windowedHist = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs);
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook');
+    const windowedHist = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs, todayKey);
     windowedHist.forEach((h) => {
       let sc = getSafeScore(h, maxScore, minScore);
       const dk = getDateKey(h.date || h.createdAt);
@@ -1203,7 +1228,7 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
       }
     });
   } else {
-    const windowedTimeline = filterDatedEntriesByWindow(safeArr(timeline), (row) => row?.date, cutoffMs);
+    const windowedTimeline = filterDatedEntriesByWindow(safeArr(timeline), (row) => row?.date, cutoffMs, todayKey);
     windowedTimeline.forEach((row) => {
       const sc = toFinite(
         row?.global_bayesian ?? row?.global_raw ?? row?.global_ema ?? row?.globalAvg ?? row?.bayGlobal ?? row?.score,
@@ -1387,13 +1412,14 @@ export function buildProjectionFanData(focusCategory, timeline = [], options = {
 export function buildKalmanChartData(focusCategory, timeline = [], options = {}) {
   const minScore = toFinite(options.minScore, 0);
   const maxScore = Math.max(minScore + 1, toFinite(options.maxScore, 100));
-  const cutoffMs = getCutoffMs(options.timeWindow);
+  const refTodayKey = resolveRefTodayKey(options);
+  const cutoffMs = getCutoffMs(options.timeWindow, refTodayKey);
 
   let observations = [];
   if (focusCategory) {
     const validHist = safeArr(focusCategory?.simuladoStats?.history)
-      .filter((h) => h && h.valid !== false && h.validated !== false);
-    observations = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs)
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook');
+    observations = filterDatedEntriesByWindow(validHist, (h) => h.date || h.createdAt, cutoffMs, refTodayKey)
       .map((h) => {
         let sc = getSafeScore(h, maxScore, minScore);
         if (!Number.isFinite(sc) && h?.topics != null) {
@@ -1405,7 +1431,7 @@ export function buildKalmanChartData(focusCategory, timeline = [], options = {})
       })
       .filter(Boolean);
   } else {
-    const filteredTimeline = filterDatedEntriesByWindow(safeArr(timeline), (row) => row?.date, cutoffMs);
+    const filteredTimeline = filterDatedEntriesByWindow(safeArr(timeline), (row) => row?.date, cutoffMs, refTodayKey);
     observations = filteredTimeline
       .map((row) => ({
         date: row.date,

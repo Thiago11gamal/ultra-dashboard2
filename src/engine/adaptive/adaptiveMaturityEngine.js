@@ -12,13 +12,18 @@ import { getDateKey, toDateMs } from '../../utils/dateHelper.js';
 import { readFlags, writeFlags } from '../../utils/coachFeatureStore.js';
 import { ALL_UNLOCKED_COACH_FLAGS, readManualFlagOverrides } from '../../utils/adminAccess.js';
 import { reconcileStudyRecords } from '../../utils/studyRecords.js';
+import { normalize, isSubjectMatch } from '../../utils/normalization.js';
+import { isPhantomZeroTimeAttempt } from '../../utils/scoreHelper.js';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
-const simuladoKey = (record, categoryId) => {
-  const day = getDateKey(record?.date || record?.createdAt);
-  if (day) return `${String(categoryId ?? record?.categoryId ?? record?.subject ?? '')}:${day}`;
-  return record?.id != null ? `id:${String(record.id)}` : null;
-};
+const isRealValidSimuladoEntry = (entry) =>
+  Boolean(
+    entry &&
+    entry.valid !== false &&
+    entry.validated !== false &&
+    entry.source !== 'manual-error-notebook' &&
+    !isPhantomZeroTimeAttempt(entry)
+  );
 
 export const ADAPTIVE_STAGES = [
   {
@@ -133,25 +138,55 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
  */
   export function evaluateContestMaturity(contest = {}, options = {}) {
     const safeContest = contest && typeof contest === 'object' ? contest : {};
+    const evalDayKey = (typeof options?.studyDay === 'string' && /^\d{4}-\d{2}-\d{2}/.test(options.studyDay.trim()))
+      ? getDateKey(options.studyDay.trim())
+      : (options?.now instanceof Date && !Number.isNaN(options.now.getTime())
+        ? getDateKey(options.now)
+        : getDateKey(new Date()));
     const categories = safeArr(safeContest.categories);
     const studyLogs = safeArr(safeContest.studyLogs).filter((l) => l && l.type !== 'flashcard');
     const studySessions = safeArr(safeContest.studySessions).filter((s) => s && s.type !== 'flashcard');
-    const studyRecords = reconcileStudyRecords(studyLogs, studySessions);
-    const simuladoRows = safeArr(safeContest.simuladoRows).filter((r) => r && r.valid !== false && r.validated !== false);
+    const studyRecords = reconcileStudyRecords(studyLogs, studySessions, evalDayKey);
+    const simuladoRows = safeArr(safeContest.simuladoRows).filter(isRealValidSimuladoEntry);
     const calibrationEvents = safeArr(safeContest.calibrationEvents);
     const auditLogs = safeArr(safeContest.calibrationAuditLog);
+
+    const resolveCanonicalCategoryToken = (rawCatId, rawSubj) => {
+      if (rawCatId !== null && rawCatId !== undefined && String(rawCatId).trim() !== '') {
+        const matchedById = categories.find((c) => c?.id != null && String(c.id) === String(rawCatId));
+        if (matchedById?.id != null) return `id:${String(matchedById.id)}`;
+        return `id:${String(rawCatId).trim()}`;
+      }
+      const subjStr = String(rawSubj || '').trim();
+      if (subjStr) {
+        const matchedByName = categories.find((c) => c?.name && isSubjectMatch(subjStr, c.name));
+        if (matchedByName?.id != null) return `id:${String(matchedByName.id)}`;
+        if (matchedByName?.name) return `sub:${normalize(matchedByName.name)}`;
+        return `sub:${normalize(subjStr)}`;
+      }
+      return 'global';
+    };
+
+    const buildSimuladoDedupeKey = (record, rawCatId, rawSubj) => {
+      const day = getDateKey(record?.date || record?.createdAt);
+      const token = resolveCanonicalCategoryToken(rawCatId, rawSubj);
+      if (day) return `${token}:${day}`;
+      return record?.id != null ? `rec:${String(record.id)}` : null;
+    };
 
     let categoriesWithSims = 0;
     const activeWeeks = new Set();
     const simuladoKeys = new Set();
+    const catsWithSimSet = new Set();
 
     categories.forEach((cat) => {
-      const hist = safeArr(cat?.simuladoStats?.history).filter((h) => h && h.valid !== false && h.validated !== false);
-      if (hist.length > 0) categoriesWithSims += 1;
+      const hist = safeArr(cat?.simuladoStats?.history).filter(isRealValidSimuladoEntry);
+      const catToken = resolveCanonicalCategoryToken(cat?.id, cat?.name);
+      if (hist.length > 0) catsWithSimSet.add(catToken);
       hist.forEach((h) => {
         const ms = toDateMs(h.date || h.createdAt);
         if (Number.isFinite(ms)) activeWeeks.add(Math.floor(ms / (7 * 86_400_000)));
-        const key = simuladoKey(h, cat?.id ?? cat?.name);
+        const key = buildSimuladoDedupeKey(h, cat?.id, cat?.name);
         if (key) simuladoKeys.add(key);
       });
     });
@@ -186,17 +221,24 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     simuladoRows.forEach((row) => {
       const tel = safeArr(row.questionTelemetry);
       tel.forEach((q) => {
+        if (!q) return;
         if (q.confidence) confidenceCount += 1;
         if (q.errorType) errorTypeCount += 1;
-        if (Number(q.timeSec) > 0) timedQuestionCount += 1;
+        const qSec = Number(q.timeSpentSec ?? q.timeSec ?? q.timeSpent ?? q.durationSeconds);
+        if (Number.isFinite(qSec) && qSec > 0) timedQuestionCount += 1;
       });
     });
 
-    const realSimuladoRows = simuladoRows.filter((r) => r.source !== 'manual-error-notebook');
-    realSimuladoRows.forEach((row) => {
-      const key = simuladoKey(row, row.categoryId ?? row.subject);
+    simuladoRows.forEach((row) => {
+      const rowSubj = row.subject || row.categoryName || row.disciplina || row.materia || '';
+      const catToken = resolveCanonicalCategoryToken(row.categoryId, rowSubj);
+      if (catToken !== 'global') catsWithSimSet.add(catToken);
+      const ms = toDateMs(row.date || row.createdAt);
+      if (Number.isFinite(ms)) activeWeeks.add(Math.floor(ms / (7 * 86_400_000)));
+      const key = buildSimuladoDedupeKey(row, row.categoryId, rowSubj);
       if (key) simuladoKeys.add(key);
     });
+    categoriesWithSims = catsWithSimSet.size;
     const simuladoCount = simuladoKeys.size;
     const totalStudyHours = Number((totalMinutes / 60).toFixed(1));
     const studySessionsCount = validStudySessionsCount;
@@ -293,7 +335,7 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
         unlockedFlags: { ...ALL_UNLOCKED_COACH_FLAGS },
         unlockedFlagCount: Object.keys(ALL_UNLOCKED_COACH_FLAGS).length,
         metrics,
-        evaluatedAt: getDateKey(new Date()),
+        evaluatedAt: evalDayKey,
       };
     }
 
@@ -309,7 +351,7 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
       unlockedFlags,
       unlockedFlagCount: Object.keys(unlockedFlags).length,
       metrics,
-      evaluatedAt: getDateKey(new Date()),
+      evaluatedAt: evalDayKey,
     };
   }
 

@@ -4,7 +4,7 @@ import { resolveCanonicalNextMission } from '../utils/canonicalNextMission';
 import { toArray } from '../utils/normalize';
 import { normalizePriority, getPriorityConfig } from '../utils/colorHelper';
 import { isSubjectMatch } from '../utils/normalization';
-import { parseNoonLocal } from '../utils/dateHelper';
+import { parseNoonLocal, getDateKey } from '../utils/dateHelper';
 import { useAppStore } from '../store/useAppStore';
 import { usePlanningSettings } from '../hooks/usePlanningSettings';
 import { applyPlanningWeights, sanitizeWeightUnit } from '../utils/weightedSubjectScore';
@@ -112,6 +112,13 @@ function NextGoalCard({
                     setSuggestion(null);
                     return;
                 }
+                const nowRef = (() => {
+                    const realNow = new Date();
+                    if (typeof dayTick === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayTick) && getDateKey(realNow) !== dayTick) {
+                        return parseNoonLocal(dayTick) || realNow;
+                    }
+                    return realNow;
+                })();
                 const resolvedMission = resolveCanonicalNextMission({
                     ...planningSettings,
                     categories: normalizedCategories,
@@ -129,7 +136,8 @@ function NextGoalCard({
                     targetScore: effectiveTargetScore,
                     calibrationHistoryByCategory: effectiveCalibHistory,
                     contestId: effectiveContestId,
-                    adaptiveCalibrationEnabled
+                    adaptiveCalibrationEnabled,
+                    now: nowRef,
                 });
                 if (!resolvedMission || !resolvedMission.category || !resolvedMission.task) {
                     setSuggestion(null);
@@ -158,6 +166,8 @@ function NextGoalCard({
                     task: nextTask,
                     urgency: resolvedMission.urgency ?? suggestedCategory.urgency,
                     sourceBadge: resolvedMission.sourceBadge || null,
+                    recommendedMinutes: resolvedMission.recommendedMinutes ?? null,
+                    acwrZone: resolvedMission.acwrZone ?? 'optimal',
                     priorityConfig: getPriorityConfig(taskPriority),
                     display: {
                         assunto: actionPart.length > 80
@@ -243,7 +253,7 @@ function NextGoalCard({
         );
     }
 
-    const { category, task, urgency, display, priorityConfig, sourceBadge } = suggestion || {};
+    const { category, task, urgency, display, priorityConfig, sourceBadge, recommendedMinutes, acwrZone } = suggestion || {};
     if (!category || !task) return null;
 
     const rawUrgencyScore = urgency?.normalizedScore ?? urgency?.score ?? 0;
@@ -254,7 +264,9 @@ function NextGoalCard({
     const fallbackDaysFromCategory = (() => {
         if (!category?.lastStudiedAt) return null;
         const last = parseNoonLocal(category.lastStudiedAt);
-        const today = parseNoonLocal(new Date());
+        const today = (typeof dayTick === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayTick))
+            ? parseNoonLocal(dayTick)
+            : parseNoonLocal(new Date());
         if (!last || !today) return null;
         return Math.max(0, Math.round((today.getTime() - last.getTime()) / 86400000));
     })();
@@ -377,6 +389,20 @@ function NextGoalCard({
                             {sourceBadge && (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-indigo-400/30 bg-indigo-500/10 text-indigo-200 text-[10px] font-bold uppercase tracking-wider">
                                     {sourceBadge}
+                                </span>
+                            )}
+                            {Number.isFinite(recommendedMinutes) && recommendedMinutes > 0 && (
+                                <span
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold tabular-nums ${
+                                        acwrZone === 'burnout_risk'
+                                            ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                                            : acwrZone === 'elevated'
+                                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                                                : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                                    }`}
+                                    title="Duração de bloco sugerida automaticamente pela sua carga cognitiva (ACWR)"
+                                >
+                                    Bloco ideal: {recommendedMinutes}m
                                 </span>
                             )}
                         </div>

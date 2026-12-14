@@ -61,6 +61,32 @@ function parseDelimitedRow(line, sep) {
   return fields;
 }
 
+function buildSortedCrossDeckDueQueue(sourceDecks) {
+  const todayKey = getFlashcardTodayKey();
+  const refNoon = parseNoonLocal(todayKey);
+  const refMs = refNoon && Number.isFinite(refNoon.getTime()) ? refNoon.getTime() : undefined;
+  const collected = [];
+  (Array.isArray(sourceDecks) ? sourceDecks : []).forEach((deck) => {
+    if (!deck) return;
+    getSafeDeckCards(deck).forEach((card) => {
+      if (!card || !isFlashcardDue(card.due)) return;
+      collected.push({
+        ...card,
+        __sourceDeckId: deck.id,
+        __sourceDeckName: deck.name || deck.subject || 'Deck',
+        __sourceSubject: deck.subject || deck.name || 'Geral',
+        __sourceCategoryId: deck.categoryId ?? null,
+      });
+    });
+  });
+  return collected.sort((a, b) => {
+    const aCrit = (a?.priority === 'critical' || a?.confidence === 'certeza') ? 1 : 0;
+    const bCrit = (b?.priority === 'critical' || b?.confidence === 'certeza') ? 1 : 0;
+    if (bCrit !== aCrit) return bCrit - aCrit;
+    return computeFlashcardRetrievability(a, refMs) - computeFlashcardRetrievability(b, refMs);
+  });
+}
+
 export default function Flashcards() {
   const location = useLocation();
   const activeId = useAppStore(state => state.appState?.activeId || 'default');
@@ -435,6 +461,11 @@ export default function Flashcards() {
   };
 
   // Start study — ordena por prioridade crítica (Conceito Errado Crítico) e menor recuperabilidade FSRS
+  const allDueCrossDeckCards = useMemo(
+    () => buildSortedCrossDeckDueQueue(decks),
+    [decks]
+  );
+
   const getDueCardsForDeck = (deck) => {
     const nowMs = Date.now();
     return getSafeDeckCards(deck)
@@ -445,6 +476,33 @@ export default function Flashcards() {
         if (bCrit !== aCrit) return bCrit - aCrit;
         return computeFlashcardRetrievability(a, nowMs) - computeFlashcardRetrievability(b, nowMs);
       });
+  };
+
+  const startAllDueStudy = () => {
+    if (allDueCrossDeckCards.length === 0) {
+      showToast('Nenhum cartão para revisar hoje!', 'success');
+      return;
+    }
+    const uniqueDeckIds = Array.from(new Set(allDueCrossDeckCards.map((c) => c.__sourceDeckId).filter(Boolean)));
+    if (uniqueDeckIds.length === 1) {
+      const singleDeck = decks.find((d) => d && d.id === uniqueDeckIds[0]);
+      if (singleDeck) {
+        startStudy(singleDeck);
+        return;
+      }
+    }
+    setStudyDeck({
+      id: '__cross_deck_fsrs__',
+      name: `Fila Inteligente FSRS (${uniqueDeckIds.length} decks)`,
+      subject: 'Revisão Unificada FSRS',
+      categoryId: null,
+      __isCrossDeck: true,
+      cardsToStudy: allDueCrossDeckCards,
+    });
+    setStudyIndex(0);
+    setIsFlipped(false);
+    setStudyStats({ reviewed: 0, known: 0 });
+    setIsStudying(true);
   };
 
   const startStudy = (deck) => {
@@ -495,9 +553,10 @@ export default function Flashcards() {
     const nextDue = getFlashcardNextDueKey(newInterval);
 
     const nowIso = new Date().toISOString();
+    const targetDeckId = currentCard.__sourceDeckId || studyDeck.id;
     persistDecks(currentDecks => {
       return currentDecks.map(deck => {
-        if (deck.id !== studyDeck.id) return deck;
+        if (deck.id !== targetDeckId) return deck;
         const safeCards = (Array.isArray(deck.cards) ? deck.cards : Object.values(deck.cards || {})).filter(Boolean);
         const updatedCards = safeCards.map(card => {
           if (card.id === currentCard.id) {
@@ -528,12 +587,12 @@ export default function Flashcards() {
     // Integrate as measure: log review for stats, activity, gamification, coach
     if (typeof logFlashcardReview === 'function' && studyDeck) {
       logFlashcardReview(
-        studyDeck.id,
+        targetDeckId,
         currentCard.id,
         rating,
-        studyDeck.subject || studyDeck.name,
+        currentCard.__sourceSubject || studyDeck.subject || studyDeck.name,
         0.5,
-        studyDeck.categoryId ?? null
+        currentCard.__sourceCategoryId ?? studyDeck.categoryId ?? null
       );
     }
 
@@ -620,7 +679,26 @@ export default function Flashcards() {
         : null;
       const matchingDeck = deckWithDue || exactIdDeck || candidateDecks[0] || null;
 
-      if (matchingDeck) {
+      const isGlobalAutoReview = Boolean(autoStartReview && !focusDeckId && !focusSubject && !focusCategoryId && !prefillCard);
+      const crossQueue = isGlobalAutoReview ? buildSortedCrossDeckDueQueue(decks) : [];
+      const uniqueDueDeckIds = isGlobalAutoReview
+        ? Array.from(new Set(crossQueue.map((c) => c.__sourceDeckId).filter(Boolean)))
+        : [];
+
+      if (isGlobalAutoReview && uniqueDueDeckIds.length > 1) {
+        setStudyDeck({
+          id: '__cross_deck_fsrs__',
+          name: `Fila Inteligente FSRS (${uniqueDueDeckIds.length} decks)`,
+          subject: 'Revisão Unificada FSRS',
+          categoryId: null,
+          __isCrossDeck: true,
+          cardsToStudy: crossQueue,
+        });
+        setStudyIndex(0);
+        setIsFlipped(false);
+        setStudyStats({ reviewed: 0, known: 0 });
+        setIsStudying(true);
+      } else if (matchingDeck) {
         setSelectedDeckId(matchingDeck.id);
         if (prefillCard) {
           setFront(prefillCard.front || '');
@@ -679,12 +757,24 @@ export default function Flashcards() {
             <p className="text-slate-400 mt-1.5 text-sm">Sistema de repetição espaçada para concursos</p>
           </div>
 
-          <button
-            onClick={() => setShowCreateDeck(true)}
-            className="tool-btn"
-          >
-            <Plus size={17} /> Novo Deck
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {allDueCrossDeckCards.length > 0 && (
+              <button
+                type="button"
+                onClick={startAllDueStudy}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 font-bold text-sm transition-all cursor-pointer"
+              >
+                <Play size={15} />
+                <span>Revisar Vencidos Hoje ({allDueCrossDeckCards.length})</span>
+              </button>
+            )}
+            <button
+              onClick={() => setShowCreateDeck(true)}
+              className="tool-btn"
+            >
+              <Plus size={17} /> Novo Deck
+            </button>
+          </div>
         </div>
 
         {/* Previsão de Cartões a Vencer - compact header insight */}
@@ -966,9 +1056,14 @@ export default function Flashcards() {
             <div className="w-full max-w-[680px]">
               {/* Top bar */}
               <div className="flex items-center justify-between mb-4 px-1 text-sm">
-                <div className="flex items-center gap-2 text-amber-300">
-                  <BookOpen size={18} />
-                  <span className="font-semibold">{studyDeck?.name}</span>
+                <div className="flex items-center gap-2 text-amber-300 min-w-0">
+                  <BookOpen size={18} className="shrink-0" />
+                  <span className="font-semibold truncate">{studyDeck?.name}</span>
+                  {studyDeck?.__isCrossDeck && currentStudyCard?.__sourceDeckName && (
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[11px] font-bold text-indigo-200 truncate max-w-[200px]">
+                      {currentStudyCard.__sourceDeckName}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-4 text-xs text-slate-400">
                   <span>{studyIndex + 1} / {studyDeck?.cardsToStudy?.length}</span>

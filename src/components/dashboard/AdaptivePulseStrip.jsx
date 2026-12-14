@@ -5,8 +5,9 @@ import { AdaptiveMaturityBadge } from '../ui/AdaptiveMaturityBadge';
 import { computeACWR } from '../../engine/adaptive/workloadACWR';
 import { runTornadoSensitivity } from '../../engine/monteCarlo';
 import { getFlashcardDueTodayCount } from '../../utils/analytics';
-import { getSafeScore } from '../../utils/scoreHelper';
-import { toDateMs } from '../../utils/dateHelper';
+import { getSafeScore, getSyntheticTotal, isPhantomZeroTimeAttempt } from '../../utils/scoreHelper';
+import { toDateMs, parseNoonLocal } from '../../utils/dateHelper';
+import { sanitizeWeightUnit } from '../../utils/weightedSubjectScore';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
 const isStrictNum = (v) =>
@@ -30,13 +31,14 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
   const navigate = useNavigate();
 
   const acwr = useMemo(() => {
-    void dayTick;
-    return computeACWR(studyLogs);
+    const refNow = (typeof dayTick === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayTick))
+      ? (parseNoonLocal(dayTick) || undefined)
+      : undefined;
+    return computeACWR(studyLogs, { now: refNow });
   }, [studyLogs, dayTick]);
 
   const dueFlashcards = useMemo(() => {
-    void dayTick;
-    return getFlashcardDueTodayCount(flashcardDecks);
+    return getFlashcardDueTodayCount(flashcardDecks, dayTick || undefined);
   }, [flashcardDecks, dayTick]);
 
   // Fingerprint apenas dos campos de simulado/peso/escala: evita re-executar 400 simulações
@@ -46,32 +48,57 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
     const safeGlobalMax = isStrictNum(maxScore) && Number(maxScore) > safeGlobalMin ? Number(maxScore) : Math.max(safeGlobalMin + 1, 100);
     const subjects = safeArr(categories)
       .map((cat) => {
-        const weight = isStrictNum(cat.weight)
-          ? Math.max(0, Number(cat.weight))
-          : 10;
+        const weight = sanitizeWeightUnit(cat?.weight, 10);
         if (weight <= 0) return null;
         const cMin = isStrictNum(cat.minScore) ? Number(cat.minScore) : safeGlobalMin;
         const cMax = isStrictNum(cat.maxScore) && Number(cat.maxScore) > cMin ? Number(cat.maxScore) : safeGlobalMax;
         const cRange = Math.max(1e-6, cMax - cMin);
-        const hist = safeArr(cat?.simuladoStats?.history)
-          .filter((h) => h && h.valid !== false && h.validated !== false)
-          .map((h, idx) => ({
-            score: getSafeScore(h, cMax, cMin),
-            ms: toDateMs(h.date || h.createdAt),
-            idx,
-          }))
+        const histEntries = safeArr(cat?.simuladoStats?.history)
+          .filter(
+            (h) =>
+              h &&
+              h.valid !== false &&
+              h.validated !== false &&
+              h.source !== 'manual-error-notebook' &&
+              !isPhantomZeroTimeAttempt(h)
+          )
+          .map((h, idx) => {
+            const rawQ = Number(h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions);
+            const vol = Number.isFinite(rawQ) && rawQ > 0 ? rawQ : getSyntheticTotal(cMax);
+            return {
+              score: getSafeScore(h, cMax, cMin),
+              vol: Math.max(1, Math.min(200, vol)),
+              ms: toDateMs(h.date || h.createdAt),
+              idx,
+            };
+          })
           .filter((e) => Number.isFinite(e.score))
           .sort((a, b) => {
             const ta = Number.isFinite(a.ms) ? a.ms : -Infinity;
             const tb = Number.isFinite(b.ms) ? b.ms : -Infinity;
             return ta !== tb ? ta - tb : a.idx - b.idx;
-          })
-          .map((e) => e.score);
-        if (!hist.length) return null;
-        const recent = hist.slice(-6);
-        const mean = recent.reduce((a, b) => a + b, 0) / recent.length;
-        const sd = recent.length >= 2
-          ? Math.max(cRange * 0.03, Math.sqrt(recent.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / (recent.length - 1)))
+          });
+        if (!histEntries.length) return null;
+        const recent = histEntries.slice(-8);
+        // Pondera por volume de questões × decaimento exponencial de recência (evita que 2q pesem igual a 60q)
+        let wSum = 0;
+        let wScoreSum = 0;
+        recent.forEach((entry, i) => {
+          const recencyDecay = Math.pow(0.85, recent.length - 1 - i);
+          const w = Math.sqrt(entry.vol) * recencyDecay;
+          wSum += w;
+          wScoreSum += entry.score * w;
+        });
+        const empiricalMean = wSum > 0 ? wScoreSum / wSum : recent[recent.length - 1].score;
+        const storedBayes = isStrictNum(cat?.bayesianStats?.mean) ? Number(cat.bayesianStats.mean) : null;
+        const validBayes = storedBayes !== null && storedBayes >= cMin && storedBayes <= cMax ? storedBayes : null;
+        const mean = validBayes !== null ? (empiricalMean * 0.65 + validBayes * 0.35) : empiricalMean;
+        const recentScores = recent.map((e) => e.score);
+        const sd = recentScores.length >= 2
+          ? Math.max(
+              cRange * 0.03,
+              Math.sqrt(recentScores.reduce((acc, v) => acc + Math.pow(v - empiricalMean, 2), 0) / (recentScores.length - 1))
+            )
           : cRange * 0.1;
         return {
           id: cat.id || cat.name,
