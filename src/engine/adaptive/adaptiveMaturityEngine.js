@@ -147,7 +147,8 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     const studyLogs = safeArr(safeContest.studyLogs).filter((l) => l && l.type !== 'flashcard');
     const studySessions = safeArr(safeContest.studySessions).filter((s) => s && s.type !== 'flashcard');
     const studyRecords = reconcileStudyRecords(studyLogs, studySessions, evalDayKey);
-    const simuladoRows = safeArr(safeContest.simuladoRows).filter(isRealValidSimuladoEntry);
+    const rawSimuladoRows = safeArr(safeContest.simuladoRows);
+    const simuladoRows = rawSimuladoRows.filter(isRealValidSimuladoEntry);
     const calibrationEvents = safeArr(safeContest.calibrationEvents);
     const auditLogs = safeArr(safeContest.calibrationAuditLog);
 
@@ -218,7 +219,7 @@ export function blendPriorEmpirical(priorVal, empiricalVal, sampleSize, priorStr
     let confidenceCount = 0;
     let errorTypeCount = 0;
     let timedQuestionCount = 0;
-    simuladoRows.forEach((row) => {
+    rawSimuladoRows.forEach((row) => {
       const tel = safeArr(row.questionTelemetry);
       tel.forEach((q) => {
         if (!q) return;
