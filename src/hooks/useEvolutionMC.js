@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import { useMonteCarloWorker } from './useMonteCarloWorker';
 import { useAppStore } from '../store/useAppStore';
 import { getDateKey, toDateMs } from '../utils/dateHelper';
-import { getSafeScore, extractTopicsTotals } from '../utils/scoreHelper';
+import { getSafeScore, extractTopicsTotals, isPhantomZeroTimeAttempt } from '../utils/scoreHelper';
 import { parseNoonLocal, addDaysNoon } from '../utils/parseNoonLocal';
 import { runMonteCarloAnalysis } from '../engine/monteCarlo';
 
@@ -68,7 +68,7 @@ export function useEvolutionMC({
         const topicsSig = rawTopics
           .map((t) => `${t?.total ?? t?.questoes ?? t?.totalQuestoes ?? t?.questions ?? ''}:${t?.correct ?? t?.acertos ?? t?.correctCount ?? ''}:${t?.isPercentage ? 1 : 0}:${t?.score ?? t?.scorePoints ?? t?.scorePct ?? t?.value ?? ''}:${t?.timeSpent ?? ''}:${t?.timedQuestoes ?? ''}`)
           .join(',');
-        return `${h?.date || h?.createdAt || ''}:${h?.valid === false ? 0 : 1}:${h?.validated === false ? 0 : 1}:${h?.isPercentage ? 1 : 0}:${h?.unit ?? ''}:${h?.scoreUnit ?? ''}:${h?.score ?? ''}:${h?.scorePoints ?? ''}:${h?.scorePct ?? ''}:${h?.value ?? ''}:${h?.penaltyPerWrong ?? ''}:${h?.blanks ?? ''}:${h?.netPoints ?? ''}:${h?.total ?? h?.questoes ?? h?.totalQuestoes ?? h?.questions ?? ''}:${h?.correct ?? h?.acertos ?? h?.correctCount ?? ''}:${h?.timeSpent ?? ''}:${h?.timedQuestoes ?? ''}:[${topicsSig}]`;
+        return `${h?.date || h?.createdAt || ''}:${h?.valid === false ? 0 : 1}:${h?.validated === false ? 0 : 1}:${h?.source ?? ''}:${h?.isPercentage ? 1 : 0}:${h?.unit ?? ''}:${h?.scoreUnit ?? ''}:${h?.score ?? ''}:${h?.scorePoints ?? ''}:${h?.scorePct ?? ''}:${h?.value ?? ''}:${h?.penaltyPerWrong ?? ''}:${h?.blanks ?? ''}:${h?.netPoints ?? ''}:${h?.total ?? h?.questoes ?? h?.totalQuestoes ?? h?.questions ?? ''}:${h?.correct ?? h?.acertos ?? h?.correctCount ?? ''}:${h?.timeSpent ?? ''}:${h?.timedQuestoes ?? ''}:[${topicsSig}]`;
       })
       .join('|');
   }, [focusCategory?.simuladoStats?.history]);
@@ -148,8 +148,9 @@ export function useEvolutionMC({
       return Number.isFinite(n) ? n : undefined;
     };
 
-    const hist = [...historyArray]
-      .filter((h) => h && h.valid !== false && h.validated !== false && (h.date || h.createdAt))
+    const todayKey = getDateKey(new Date());
+    const rawHist = [...historyArray]
+      .filter((h) => h && h.valid !== false && h.validated !== false && h.source !== 'manual-error-notebook' && (h.date || h.createdAt))
       .map((h) => {
         const dateKey = getDateKey(h.date || h.createdAt);
         let score = getSafeScore(h, safeMax, safeMin);
@@ -165,7 +166,7 @@ export function useEvolutionMC({
             score = tf.score;
           }
         }
-        if (!dateKey || !Number.isFinite(score)) return null;
+        if (!dateKey || !Number.isFinite(score) || isPhantomZeroTimeAttempt(h, score)) return null;
         if (total != null && total > 0 && correct === undefined) {
           correct = Math.round(Math.max(0, Math.min(1, (score - safeMin) / safeRange)) * total);
         }
@@ -180,6 +181,9 @@ export function useEvolutionMC({
       })
       .filter(Boolean)
       .sort((a, b) => toDateMs(a?.date) - toDateMs(b?.date));
+
+    const hasNonFuture = Boolean(todayKey && rawHist.some((item) => item.date <= todayKey));
+    const hist = hasNonFuture ? rawHist.filter((item) => item.date <= todayKey) : rawHist;
 
     if (hist.length < 1) {
       lastComputedSignatureRef.current = null;
@@ -204,9 +208,12 @@ export function useEvolutionMC({
       let totalTimeSpent = 0;
       let totalTimedQuestions = 0;
       historyArray.forEach((rawH) => {
-        if (!rawH || rawH.valid === false || rawH.validated === false || !(rawH.date || rawH.createdAt)) return;
+        if (!rawH || rawH.valid === false || rawH.validated === false || rawH.source === 'manual-error-notebook' || !(rawH.date || rawH.createdAt)) return;
         const validDateKey = getDateKey(rawH.date || rawH.createdAt);
         if (!validDateKey) return;
+        if (hasNonFuture && validDateKey > todayKey) return;
+        const rawScore = getSafeScore(rawH, safeMax, safeMin);
+        if (isPhantomZeroTimeAttempt(rawH, rawScore)) return;
         let hasTopicWithTime = false;
         let topicsTs = 0;
         let topicsTimedQ = 0;

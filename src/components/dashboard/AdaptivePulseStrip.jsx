@@ -8,6 +8,7 @@ import { getFlashcardDueTodayCount } from '../../utils/analytics';
 import { getSafeScore, getSyntheticTotal, isPhantomZeroTimeAttempt } from '../../utils/scoreHelper';
 import { toDateMs, parseNoonLocal } from '../../utils/dateHelper';
 import { sanitizeWeightUnit } from '../../utils/weightedSubjectScore';
+import { useAppStore } from '../../store/useAppStore';
 
 const safeArr = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : [])).filter(Boolean);
 const isStrictNum = (v) =>
@@ -29,6 +30,10 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
   dayTick = null,
 }) {
   const navigate = useNavigate();
+  const examGroupCutoffs = useAppStore((s) => {
+    const aId = s.appState?.activeId;
+    return s.appState?.contests?.[aId]?.examGroupCutoffs || null;
+  });
 
   const acwr = useMemo(() => {
     const refNow = (typeof dayTick === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayTick))
@@ -59,14 +64,14 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
               h &&
               h.valid !== false &&
               h.validated !== false &&
-              h.source !== 'manual-error-notebook' &&
-              !isPhantomZeroTimeAttempt(h)
+              h.source !== 'manual-error-notebook'
           )
           .map((h, idx) => {
             const rawQ = Number(h.total ?? h.questoes ?? h.totalQuestoes ?? h.questions);
             const vol = Number.isFinite(rawQ) && rawQ > 0 ? rawQ : getSyntheticTotal(cMax);
+            const score = getSafeScore(h, cMax, cMin);
             return {
-              score: getSafeScore(h, cMax, cMin),
+              score: isPhantomZeroTimeAttempt(h, score) ? NaN : score,
               vol: Math.max(1, Math.min(200, vol)),
               ms: toDateMs(h.date || h.createdAt),
               idx,
@@ -109,12 +114,13 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
           minScore: cMin,
           maxScore: cMax,
           minCutoff: isStrictNum(cat.minCutoff) && Number(cat.minCutoff) > cMin ? Number(cat.minCutoff) : null,
+          examGroup: cat.examGroup || null,
         };
       })
       .filter(Boolean);
 
     const signature = subjects
-      .map((s) => `${s.id}|${s.name}|${s.weight}|${s.mean.toFixed(4)}|${s.sd.toFixed(4)}|${s.minScore}|${s.maxScore}|${s.minCutoff ?? ''}`)
+      .map((s) => `${s.id}|${s.name}|${s.weight}|${s.mean.toFixed(4)}|${s.sd.toFixed(4)}|${s.minScore}|${s.maxScore}|${s.minCutoff ?? ''}|${s.examGroup ?? ''}`)
       .join(';');
 
     return { subjects, signature, safeGlobalMin, safeGlobalMax };
@@ -131,11 +137,12 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
       targetScore,
       minScore: tornadoInputs.safeGlobalMin,
       maxScore: tornadoInputs.safeGlobalMax,
+      examGroupCutoffs,
       deltaPct: 10,
       simulations: 400,
     });
     return res?.items?.[0] || null;
-  }, [tornadoInputs.signature, tornadoInputs.safeGlobalMin, tornadoInputs.safeGlobalMax, targetScore]);
+  }, [tornadoInputs.signature, tornadoInputs.safeGlobalMin, tornadoInputs.safeGlobalMax, targetScore, examGroupCutoffs]);
 
   const acwrChipCls = acwr.zone === 'burnout_risk'
     ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
@@ -155,13 +162,16 @@ export const AdaptivePulseStrip = React.memo(function AdaptivePulseStrip({
         ? `ACWR ${acwr.acwr.toFixed(2)}× · baixa carga`
         : `ACWR ${acwr.acwr.toFixed(2)}× · ${acwr.recommendedBlockMinutes}m`;
 
-  const leverageImpactText = topLeverage
-    ? (Number(topLeverage.upside) > 0
-      ? `+${topLeverage.upside}pp`
-      : Number(topLeverage.downside) > 0
-        ? `proteger -${topLeverage.downside}pp`
-        : `±${topLeverage.swing}pp`)
-    : '';
+  const leverageImpactText = (() => {
+    if (!topLeverage) return '';
+    const up = Number(topLeverage.upside) || 0;
+    const down = Number(topLeverage.downside) || 0;
+    const downMag = Math.abs(Math.min(0, down));
+    if (up > 0 && up >= downMag * 0.25) return `+${topLeverage.upside}pp`;
+    if (down < 0) return `proteger ${topLeverage.downside}pp`;
+    if (up > 0) return `+${topLeverage.upside}pp`;
+    return `±${topLeverage.swing}pp`;
+  })();
 
   return (
     <div className="rounded-2xl border border-white/10 bg-slate-900/60 backdrop-blur-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-lg">

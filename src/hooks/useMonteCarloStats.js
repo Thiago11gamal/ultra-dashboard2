@@ -450,6 +450,17 @@ export function useMonteCarloStats({
     () => (Array.isArray(historicalCutoffs) ? historicalCutoffs.join(',') : ''),
     [historicalCutoffs]
   );
+  const examGroupCutoffsHashKey = useMemo(() => {
+    if (!examGroupCutoffs || typeof examGroupCutoffs !== 'object') return '';
+    return Object.keys(examGroupCutoffs)
+      .sort()
+      .map((k) => {
+        const v = examGroupCutoffs[k];
+        return isStrictNum(v) ? `${k}:${Number(v)}` : '';
+      })
+      .filter(Boolean)
+      .join(',');
+  }, [examGroupCutoffs]);
   const flashcardDecksHashKey = useMemo(() => {
     const decks = Array.isArray(flashcardDecks) ? flashcardDecks : [];
     let totalCards = 0;
@@ -510,7 +521,7 @@ export function useMonteCarloStats({
   }, [safeCategories, contestStudyLogs]);
 
   // ✅ PATCH-04: Hash deve incluir o timeIndex, target, estudo cronometrado e configurações de prova/cortes
-  const pureStatsHash = `${pureStatsData?.statsHash || 'null'}-ti${timeIndex}-ms${minScore}-ms${maxScore}-tgt${debouncedTarget ?? 'na'}-pd${projectDays}-st${effectiveSimulateToday ? 1 : 0}-ed${examDurationMinutes}-eq${defaultExamTotalQuestions}-hc${cutoffsHashKey}-fd${flashcardDecksHashKey}-stf${studyTimeHashKey}-cp${Number(calibrationPenalty || 0).toFixed(4)}`;
+  const pureStatsHash = `${pureStatsData?.statsHash || 'null'}-ti${timeIndex}-ms${minScore}-ms${maxScore}-tgt${debouncedTarget ?? 'na'}-pd${projectDays}-st${effectiveSimulateToday ? 1 : 0}-ed${examDurationMinutes}-eq${defaultExamTotalQuestions}-hc${cutoffsHashKey}-egc${examGroupCutoffsHashKey}-fd${flashcardDecksHashKey}-stf${studyTimeHashKey}-cp${Number(calibrationPenalty || 0).toFixed(4)}`;
 
   const pureStatsDataRef = useRef(pureStatsData);
   useEffect(() => {
@@ -629,7 +640,7 @@ export function useMonteCarloStats({
           : Object.values(rawHistory || {});
 
         histArray.forEach(h => {
-          if (!h || h.valid === false || h.validated === false) return;
+          if (!h || h.valid === false || h.validated === false || h.source === 'manual-error-notebook') return;
           if (cutoffDate) {
             const dk = getDateKey(h.date || h.createdAt);
             if (!dk || dk > cutoffDate) return;
@@ -1051,10 +1062,50 @@ export function useMonteCarloStats({
     }
 
     if (base?.status === 'ready' && base.data) {
+      const safeMinNum = isStrictNum(minScore) ? Number(minScore) : 0;
+      const safeMaxNum = isStrictNum(maxScore) ? Number(maxScore) : 100;
+      const domainWidth = Math.max(1e-9, safeMaxNum - safeMinNum);
+      const penaltyScale = (calibrationPenalty > 0 && !statsData?.__calibratedInStatsData)
+        ? (1 + calibrationPenalty * 2.5)
+        : 1;
+      const biasShiftPts = (Number(forecastCalibration?.biasCorrectionPct) || 0) * domainWidth / 100;
+      const confIntervalScale = Math.max(1, Number(forecastCalibration?.intervalScale) || 1);
+      const totalScale = penaltyScale * confIntervalScale;
+      const calibratedCenter = clamp(projectedMean + biasShiftPts, safeMinNum, safeMaxNum);
+
+      let calibratedKdeData = base.data.kdeData;
+      if (
+        Array.isArray(base.data.kdeData) &&
+        base.data.kdeData.length > 0 &&
+        (Math.abs(biasShiftPts) > 1e-6 || Math.abs(totalScale - 1) > 1e-6)
+      ) {
+        const mapped = base.data.kdeData
+          .map((pt) => {
+            if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) return null;
+            const nextX = calibratedCenter + (Number(pt.x) - projectedMean) * totalScale;
+            return { ...pt, x: nextX, y: Number(pt.y) };
+          })
+          .filter(Boolean);
+
+        const inDomain = mapped.filter((pt) => pt.x >= safeMinNum && pt.x <= safeMaxNum);
+        const selected = inDomain.length >= 2
+          ? inDomain
+          : mapped.map((pt) => ({ ...pt, x: clamp(pt.x, safeMinNum, safeMaxNum) }));
+
+        let maxY = 0;
+        for (let i = 0; i < selected.length; i++) {
+          if (selected[i].y > maxY) maxY = selected[i].y;
+        }
+        calibratedKdeData = maxY > 0
+          ? selected.map((pt) => ({ ...pt, y: pt.y / maxY }))
+          : selected;
+      }
+
       return {
         ...base,
         data: {
           ...base.data,
+          kdeData: calibratedKdeData,
           calibrationSummary,
           diagnostics: {
             ...(base.data.diagnostics || {}),
@@ -1079,7 +1130,12 @@ export function useMonteCarloStats({
     modelWeight,
     healthAdjustedProb,
     probabilityLower,
-    probabilityUpper
+    probabilityUpper,
+    minScore,
+    maxScore,
+    projectedMean,
+    calibrationPenalty,
+    forecastCalibration
   ]);
 
   const subjectSimPlans = useMemo(() => {
