@@ -878,51 +878,6 @@ input[type=range].custom-slider::-moz-range-thumb:active {
   mask-image: linear-gradient(black, transparent 75%);
 }
 
-.manta-motion-control {
-  position: absolute;
-  z-index: 2;
-  top: max(14px, env(safe-area-inset-top));
-  right: max(14px, env(safe-area-inset-right));
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 40px;
-  min-height: 40px;
-  padding: 0 12px;
-  color: #c7ddfc;
-  background: rgb(9 20 48 / 45%);
-  border: 1px solid rgb(186 230 253 / 20%);
-  border-radius: 99px;
-  font-size: 0.8rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.manta-motion-control:hover {
-  background: rgb(56 189 248 / 16%);
-  color: white;
-}
-
-.manta-motion-control:focus-visible {
-  outline: 2px solid #7dd3fc;
-  outline-offset: 3px;
-}
-
-@media (max-width: 540px), (max-height: 500px) {
-  .manta-motion-control {
-    top: max(8px, env(safe-area-inset-top));
-    right: max(8px, env(safe-area-inset-right));
-    flex-direction: column;
-    gap: 2px;
-    padding: 7px;
-    max-width: 68px;
-    font-size: 11px;
-    line-height: 1.2;
-    border-radius: 18px;
-  }
-}
-
 /* Nice primary action buttons for tools */
 .tool-btn {
   display: inline-flex;

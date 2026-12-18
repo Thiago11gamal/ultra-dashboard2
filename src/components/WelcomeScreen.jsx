@@ -7,7 +7,6 @@ import './WelcomeScreen.css';
 export default function WelcomeScreen({ onDismiss }) {
     const [isExiting, setIsExiting] = useState(false);
     const isExitingRef = useRef(false);
-    const containerRef = useRef(null);
     const buttonRef = useRef(null);
 
     const handleNext = useCallback(() => {
@@ -26,22 +25,11 @@ export default function WelcomeScreen({ onDismiss }) {
 
         const handleKeyDown = (event) => {
             if (event.key === 'Enter') {
-                // Let the playback control handle its own Enter key.
-                if (event.target.closest?.('.manta-motion-control')) return;
                 event.preventDefault();
                 if (!event.repeat) handleNext();
-            }
-            if (event.key !== 'Tab') return;
-            const buttons = containerRef.current?.querySelectorAll('button');
-            if (!buttons?.length) return;
-            const first = buttons[0];
-            const last = buttons[buttons.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
+            } else if (event.key === 'Tab') {
                 event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
+                buttonRef.current?.focus();
             }
         };
 
@@ -57,7 +45,6 @@ export default function WelcomeScreen({ onDismiss }) {
             {!isExiting && (
                 <motion.div
                     key="welcome"
-                    ref={containerRef}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.22, ease: 'easeIn' }}
                     className="welcome-screen manta-scene fixed inset-0 z-[100000] flex overflow-y-auto overflow-x-hidden"
@@ -67,7 +54,7 @@ export default function WelcomeScreen({ onDismiss }) {
                     aria-describedby="welcome-description"
                 >
                     <div className="welcome-content flex flex-col items-center text-center m-auto">
-                        <AnimatedMantaRay ariaLabel="Manta Logo" className="welcome-manta" showMotionControl />
+                        <AnimatedMantaRay ariaLabel="Manta Logo" className="welcome-manta" respectReducedMotion={false} />
                         <div className="welcome-heading">
                             <h1
                                 id="welcome-title"

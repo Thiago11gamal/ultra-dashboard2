@@ -187,40 +187,31 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
         }
     });
 
-    it('resumes from the same frame after manual pause and remembers the choice between entrance screens', () => {
-        const { container, unmount } = render(<Login />);
-        const drift = container.querySelector('[data-manta-drift]');
-        flushNextFrame(0);
-        flushNextFrame(50);
-        const before = drift.getAttribute('transform');
-        fireEvent.click(screen.getByRole('button', { name: 'Pausar animação da arraia' }));
-        expect(rafCallbacks.size).toBe(0);
-        expect(drift.getAttribute('transform')).toBe(before);
-        fireEvent.click(screen.getByRole('button', { name: 'Animar arraia' }));
-        flushNextFrame(5000);
-        expect(drift.getAttribute('transform')).toBe(before);
-        flushNextFrame(5050);
-        expect(drift.getAttribute('transform')).not.toBe(before);
-        fireEvent.click(screen.getByRole('button', { name: 'Pausar animação da arraia' }));
-        unmount();
+    it.each([false, true])('keeps both entrance rays swimming without controls or a saved pause (reduced motion: %s)', (reduced) => {
+        sessionStorage.setItem('mantaMotion', 'pause');
+        window.matchMedia = vi.fn((query) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
 
-        render(<WelcomeScreen onDismiss={vi.fn()} />);
-        expect(screen.getByRole('button', { name: 'Animar arraia' })).toBeTruthy();
+        for (const view of [<Login />, <WelcomeScreen onDismiss={vi.fn()} />]) {
+            const { container, unmount } = render(view);
+            expect(screen.queryByRole('button', { name: /Pausar animação da arraia|Animar arraia/i })).toBeNull();
+            const drift = container.querySelector('[data-manta-drift]');
+            const body = container.querySelector('[data-manta-body]');
+            for (let i = 0; i < 6; i++) flushNextFrame(i * 20);
+            const initialTransform = drift.getAttribute('transform');
+            const initialPath = body.getAttribute('d');
+            for (let i = 6; i < 24; i++) flushNextFrame(i * 20);
+            expect(drift.getAttribute('transform')).not.toBe(initialTransform);
+            expect(body.getAttribute('d')).not.toBe(initialPath);
+            unmount();
+        }
     });
 
-    it('allows opting into motion from the welcome screen without triggering entry', () => {
+    it('keeps the welcome screen open when the ray is clicked and enters only once on Enter', () => {
         window.matchMedia = vi.fn(() => ({ matches: true }));
         const onDismiss = vi.fn();
-        const { container } = render(<WelcomeScreen onDismiss={onDismiss} />);
-        const drift = container.querySelector('[data-manta-drift]');
-        const play = screen.getByRole('button', { name: 'Animar arraia' });
-        fireEvent.keyDown(play, { key: 'Enter' });
-        fireEvent.click(play);
+        render(<WelcomeScreen onDismiss={onDismiss} />);
+        fireEvent.click(screen.getByRole('img', { name: 'Manta Logo' }));
         expect(onDismiss).not.toHaveBeenCalled();
-        act(() => {
-            for (let i = 0; i < 6; i++) flushNextFrame(i * 20);
-        });
-        expect(drift.getAttribute('transform')).not.toBe('translate(0 0)');
         fireEvent.keyDown(document, { key: 'Enter' });
         fireEvent.keyDown(document, { key: 'Enter' });
         expect(onDismiss).toHaveBeenCalledTimes(1);

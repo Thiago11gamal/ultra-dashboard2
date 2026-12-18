@@ -175,7 +175,7 @@ export default function Login() {
                     <AnimatedMantaRay
                         className="manta-logo-img"
                         ariaLabel="Método Arraia"
-                        showMotionControl
+                        respectReducedMotion={false}
                     />
                     <h1 suppressHydrationWarning>MÉTODO ARRAIA</h1>
                 </div>
