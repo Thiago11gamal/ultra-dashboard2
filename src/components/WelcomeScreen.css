@@ -1,0 +1,65 @@
+.welcome-screen {
+    padding: 24px 16px;
+}
+
+.welcome-content {
+    width: min(100%, 480px);
+    gap: clamp(20px, 4svh, 40px);
+}
+
+.welcome-manta {
+    width: min(76vw, 38svh, 330px);
+}
+
+.welcome-heading {
+    text-wrap: balance;
+}
+
+.welcome-enter {
+    background: linear-gradient(105deg, #475ade, #6642df);
+    box-shadow: 0 8px 36px rgb(79 70 229 / 35%);
+}
+
+.welcome-enter:hover {
+    box-shadow: 0 10px 42px rgb(79 70 229 / 55%);
+}
+
+.welcome-enter:focus-visible {
+    outline: 2px solid #a5f3fc;
+    outline-offset: 4px;
+}
+
+@keyframes welcome-rise {
+    from { opacity: 0; transform: translateY(12px); }
+}
+
+@keyframes welcome-glide {
+    from { opacity: 0; transform: translate(-18px, 20px) scale(.96); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .welcome-manta {
+        animation: welcome-glide 560ms cubic-bezier(.22, 1, .36, 1) backwards;
+    }
+
+    .welcome-heading, .welcome-actions {
+        animation: welcome-rise 420ms 80ms cubic-bezier(.22, 1, .36, 1) backwards;
+    }
+
+    .welcome-actions { animation-delay: 140ms; }
+    .welcome-enter { transition: transform 180ms ease, box-shadow 180ms ease; }
+    .welcome-enter:hover { transform: translateY(-2px); }
+    .welcome-enter:active { transform: scale(.98); }
+}
+
+@media (pointer: coarse), (max-height: 540px) {
+    .welcome-hint { display: none; }
+}
+
+@media (max-height: 540px) {
+    .welcome-screen { padding-block: 14px; }
+    .welcome-content { gap: 12px; }
+    .welcome-heading h1 { font-size: 1.8rem; line-height: 1.1; }
+    .welcome-heading p { margin-top: 6px; font-size: 0.875rem; }
+    .welcome-enter { padding-block: 11px; }
+}

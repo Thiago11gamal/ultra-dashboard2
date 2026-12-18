@@ -73,6 +73,7 @@ export default function Login() {
     const errorRef = useRef(null); // FIX 5.1a: ref para anunciar erros
 
     React.useEffect(() => {
+        isMounted.current = true;
         return () => { isMounted.current = false; };
     }, []);
 
@@ -168,23 +169,13 @@ export default function Login() {
     const passwordStrength = getPasswordStrength(password);
 
     return (
-        <div className="login-screen" style={{
-            fontFamily: "'Segoe UI', sans-serif",
-            backgroundColor: "#0b1120",
-            background: "radial-gradient(circle at 20% 20%,#1e3a8a,#0b1120 60%)",
-            color: "#fff",
-            overflow: "hidden",
-            minHeight: "100vh",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            position: "relative"
-        }}>
+        <div className="login-screen">
             <div className="login-container" role="main" aria-label="Autenticação Método Arraia">
-                <div className="left">
+                <div className="left manta-scene">
                     <AnimatedMantaRay
                         className="manta-logo-img"
                         ariaLabel="Método Arraia"
+                        showMotionControl
                     />
                     <h1 suppressHydrationWarning>MÉTODO ARRAIA</h1>
                 </div>

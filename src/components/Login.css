@@ -1,70 +1,71 @@
-.login-screen canvas {
-    position: absolute;
-    top: 0;
-    left: 0;
-    z-index: 0;
+.login-screen {
+    min-height: 100vh;
+    min-height: 100svh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(12px, 3vw, 40px);
+    font-family: 'Outfit', 'Segoe UI', sans-serif;
+    background: radial-gradient(ellipse at 25% 0%, #15295b, #080f20 68%);
+    color: white;
 }
 
 .login-container {
-    width: 1100px;
-    height: 650px;
+    width: min(1100px, 100%);
+    min-height: min(650px, 84svh);
     display: flex;
-    background: rgba(10, 15, 35, 0.94);
+    background: #0a1125;
+    border: 1px solid rgb(165 205 255 / 14%);
     border-radius: 25px;
-    box-shadow: 0 0 60px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 36%);
     overflow: hidden;
     position: relative;
     z-index: 2;
-    animation: fadeIn 1.5s ease forwards;
 }
 
-.left {
+.login-container .left {
     width: 50%;
-    background: radial-gradient(circle, #1e3a8a 0%, #0b1120 70%);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-direction: column;
-    padding: 40px;
+    padding: 36px 16px;
     position: relative;
+    overflow: hidden;
 }
 
-.left .manta-logo-img,
-.left img {
-    width: 265px;
-    max-width: 100%;
+.login-container .manta-logo-img {
+    width: min(300px, 74%);
 }
 
-.left img {
-    filter: drop-shadow(0 0 30px rgba(99, 102, 241, 0.45)) drop-shadow(0 0 18px rgba(0, 150, 255, 0.35));
-}
-
-.left h1 {
+.login-container .left h1 {
+    position: relative;
     font-family: 'Cinzel', serif;
-    font-size: 2.5rem;
-    margin-top: 20px;
+    font-size: clamp(1.65rem, 3.2vw, 2.4rem);
+    letter-spacing: 0.055em;
+    margin-top: 24px;
     color: #fff;
-    text-shadow: 0 0 20px rgba(0, 150, 255, 0.8);
+    text-shadow: 0 0 24px rgb(125 211 252 / 40%);
     text-align: center;
 }
 
-.right {
+.login-container .right {
     width: 50%;
-    padding: 60px;
+    padding: clamp(28px, 4.5vw, 60px);
     display: flex;
     flex-direction: column;
     justify-content: center;
     color: white;
 }
 
-.right h2 {
+.login-container .right h2 {
     font-size: 28px;
     margin-bottom: 10px;
     font-weight: 600;
 }
 
-.right p {
-    opacity: 0.7;
+.login-container .right > p {
+    color: #b3c2de;
     margin-bottom: 30px;
     font-size: 1rem;
 }
@@ -103,7 +104,7 @@
     background: #242c55;
 }
 
-.btn {
+.login-container .btn {
     margin-top: 20px;
     padding: 18px;
     border: none;
@@ -112,21 +113,21 @@
     font-weight: bold;
     letter-spacing: 2px;
     cursor: pointer;
-    background: linear-gradient(90deg, #6366f1, #9333ea);
+    background: linear-gradient(105deg, #475ade, #6642df);
     color: white;
-    transition: 0.4s;
-    box-shadow: 0 0 20px rgba(147, 51, 234, 0.6);
+    transition: transform 180ms ease, box-shadow 180ms ease;
+    box-shadow: 0 8px 24px rgb(79 70 229 / 25%);
     width: 100%;
     position: relative;
     overflow: hidden;
 }
 
-.btn:hover {
-    transform: scale(1.02);
-    box-shadow: 0 0 35px rgba(147, 51, 234, 0.9);
+.login-container .btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 30px rgb(79 70 229 / 40%);
 }
 
-.btn:disabled {
+.login-container .btn:disabled {
     opacity: 0.7;
     cursor: not-allowed;
 }
@@ -159,87 +160,95 @@
     font-size: 0.9rem;
 }
 
-.eye-btn {
-    position: absolute;
-    right: 15px;
-    top: 38px;
-    background: none;
-    border: none;
-    cursor: pointer;
-    color: rgba(255, 255, 255, 0.5);
-    transition: color 0.3s;
+@keyframes login-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
 }
 
-.eye-btn:hover {
-    color: #fff;
+@keyframes login-ripple {
+    to { transform: scale(4); opacity: 0; }
 }
 
-.ripple {
+.login-container .ripple {
     position: absolute;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.4);
+    background: rgb(255 255 255 / 25%);
     transform: scale(0);
-    animation: rippleAnim 0.6s linear;
     pointer-events: none;
 }
 
-@keyframes rippleAnim {
-    to {
-        transform: scale(4);
-        opacity: 0;
+@media (prefers-reduced-motion: no-preference) {
+    .login-container .ripple { animation: login-ripple 0.6s linear; }
+    .login-container {
+        animation: login-arrive 360ms cubic-bezier(.22, 1, .36, 1) backwards;
+    }
+    .login-container .left h1, .login-container .right {
+        animation: login-arrive 420ms 70ms cubic-bezier(.22, 1, .36, 1) backwards;
     }
 }
 
-@keyframes fadeIn {
-    from {
-        opacity: 0;
-        transform: translateY(40px);
-    }
-
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-@keyframes pulse {
-
-    0%,
-    100% {
-        opacity: 0.4;
-        transform: scale(1);
-    }
-
-    50% {
-        opacity: 0.7;
-        transform: scale(1.1);
-    }
-}
-
-@media(max-width:1000px) {
+@media (max-width: 820px) and (min-height: 501px), (max-width: 619px) {
     .login-container {
         flex-direction: column;
-        height: auto;
-        width: 95%;
+        min-height: 0;
+        max-width: 500px;
     }
 
-    .left,
-    .right {
+    .login-container .left {
         width: 100%;
+        padding: clamp(16px, 3svh, 32px) 12px;
     }
 
-    .left {
-        padding: 60px 20px;
+    .login-container .manta-logo-img {
+        width: clamp(104px, 20svh, 190px);
     }
 
-    .left .manta-logo-img,
-    .left img {
-        width: 175px;
+    .login-container .left h1 {
+        font-size: clamp(1.1rem, 5.7vw, 1.65rem);
+        margin-top: 9px;
     }
 
-    .left h1 {
-        font-size: 1.8rem;
+    .login-container .right {
+        width: 100%;
+        padding: clamp(18px, 6vw, 36px);
     }
+}
+
+@media (max-width: 820px), (max-height: 630px) {
+    .login-container .right h2 { font-size: 24px; margin-bottom: 5px; }
+    .login-container .right > p { margin-bottom: 16px; font-size: 0.93rem; }
+    .login-container .input-group { margin-bottom: 14px; }
+    .login-container .input-group input { padding: 12px; }
+    .login-container .btn { margin-top: 6px; padding: 13px; font-size: 16px; }
+    .login-container .toggle-link { margin-top: 14px; }
+}
+
+@media (max-width: 619px) and (max-height: 650px) {
+    .login-screen { padding: 8px; }
+    .login-container .left { padding-block: 12px; }
+    .login-container .right { padding: 12px 16px; }
+    .login-container .right h2 { font-size: 22px; }
+    .login-container .right > p, .login-container .input-group { margin-bottom: 10px; }
+    .login-container .input-group input { padding-block: 9px; }
+    .login-container .toggle-link { margin-top: 8px; }
+}
+
+@media (min-width: 620px) and (max-height: 500px) {
+    .login-screen { padding: 8px; }
+    .login-container .left { width: 43%; padding: 24px 8px; }
+    .login-container .manta-logo-img { width: min(48svh, 72%); }
+    .login-container .left h1 { font-size: 1.25rem; margin-top: 12px; }
+    .login-container .right { width: 57%; padding: 14px 20px; }
+    .login-container .right h2 { font-size: 21px; }
+    .login-container .right > p, .login-container .input-group { margin-bottom: 8px; }
+    .login-container .input-group input { padding: 8px 12px; }
+    .login-container .toggle-link { margin-top: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .login-container .btn:hover { transform: none; }
 }
 /* FIX 5.1: Estilos para erros de campo */
 .field-error {

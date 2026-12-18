@@ -1,15 +1,33 @@
-import React, { useEffect, useId, useMemo, useRef } from 'react';
-import { MANTA_VIEWBOX } from './mantaGeometry';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Pause, Play } from 'lucide-react';
+import { MANTA_BASIS, MANTA_VIEWBOX } from './mantaGeometry';
 import {
     FLOW_MOTES,
     LEFT_TIP_INDEX,
     RIGHT_TIP_INDEX,
     ROLL_RATIO,
     SWIM_OMEGA,
+    SWIM_PERIOD_SEC,
     buildMantaPath,
     buildWakeData,
     clamp,
+    getMantaGlide,
 } from './mantaKinematics';
+
+const IMPULSE_DURATION = SWIM_PERIOD_SEC;
+const MOTION_KEY = 'mantaMotion';
+
+function initialPause(media, showMotionControl) {
+    const reduced = Boolean(media?.matches);
+    if (showMotionControl) {
+        try {
+            const choice = sessionStorage.getItem(MOTION_KEY);
+            // Only restore an override made with the same OS preference.
+            if (choice === (reduced ? 'play' : 'pause')) return !reduced;
+        } catch { /* Storage may be unavailable in private windows. */ }
+    }
+    return reduced;
+}
 
 export default function AnimatedMantaRay({
     className = '',
@@ -18,6 +36,7 @@ export default function AnimatedMantaRay({
     interactive = true,
     showFlow = true,
     respectReducedMotion = true,
+    showMotionControl = false,
 }) {
     const uid = useId().replace(/:/g, '');
     const containerRef = useRef(null);
@@ -34,24 +53,43 @@ export default function AnimatedMantaRay({
 
     const hoverTargetRef = useRef({ x: 0, y: 0, active: false });
     const hoverCurrentRef = useRef({ x: 0, y: 0, speedBoost: 0 });
-    const floatElapsedRef = useRef(7);
-    const floatStartRef = useRef({ x: 0, y: 0 });
-    const floatOffsetRef = useRef({ x: 0, y: 0 });
+    const simTimeRef = useRef(0);
+    const impulseRef = useRef({ elapsed: IMPULSE_DURATION, start: 0, offset: 0 });
 
     const restPath = useMemo(() => buildMantaPath(0, 0, 0, 0, true), []);
+    const media = useMemo(() => respectReducedMotion && typeof window !== 'undefined'
+        ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
+        : null, [respectReducedMotion]);
+    const [paused, setPaused] = useState(() => initialPause(media, showMotionControl));
+    const motionLabel = paused ? 'Animar arraia' : 'Pausar animação da arraia';
+
+    const toggleMotion = () => {
+        const nextPaused = !paused;
+        setPaused(nextPaused);
+        try {
+            if (nextPaused === Boolean(media?.matches)) sessionStorage.removeItem(MOTION_KEY);
+            else sessionStorage.setItem(MOTION_KEY, nextPaused ? 'pause' : 'play');
+        } catch { /* The control still works without session storage. */ }
+    };
+
+    useEffect(() => {
+        const handleChange = (event) => {
+            setPaused(event.matches);
+            if (showMotionControl) {
+                try { sessionStorage.removeItem(MOTION_KEY); } catch { /* Optional. */ }
+            }
+        };
+        media?.addEventListener?.('change', handleChange);
+        return () => media?.removeEventListener?.('change', handleChange);
+    }, [media, showMotionControl]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
 
-        const mediaQuery = respectReducedMotion && typeof window.matchMedia === 'function'
-            ? window.matchMedia('(prefers-reduced-motion: reduce)')
-            : null;
-
-        let reducedMotion = respectReducedMotion && Boolean(mediaQuery?.matches);
         let isTabVisible = typeof document === 'undefined' || !document.hidden;
         let isInViewport = true;
         let rafId = null;
-        let simTime = 0.65;
+        let simTime = simTimeRef.current;
         let lastTimestamp = null;
 
         const setBodyPath = (d) => {
@@ -78,7 +116,12 @@ export default function AnimatedMantaRay({
             }
         };
 
-        const canAnimate = () => !reducedMotion && isTabVisible && isInViewport;
+        if (paused) {
+            if (media?.matches) applyRestPose();
+            return undefined;
+        }
+
+        const canAnimate = () => isTabVisible && isInViewport;
 
         const stopLoop = () => {
             if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
@@ -89,13 +132,7 @@ export default function AnimatedMantaRay({
 
         const step = (timestamp) => {
             rafId = null;
-            if (reducedMotion) {
-                applyRestPose();
-                return;
-            }
-            if (!isTabVisible || !isInViewport) {
-                return;
-            }
+            if (!canAnimate()) return;
 
             if (lastTimestamp === null) {
                 lastTimestamp = timestamp;
@@ -115,28 +152,27 @@ export default function AnimatedMantaRay({
             hc.speedBoost += (targetBoost - hc.speedBoost) * boostDamp;
 
             simTime += dt * (1 + hc.speedBoost);
+            simTimeRef.current = simTime;
             const phase = simTime * SWIM_OMEGA;
             const rollPhase = phase * ROLL_RATIO;
 
             setBodyPath(buildMantaPath(phase, rollPhase, hc.x, hc.y, false));
 
-            const floatDuration = 7;
-            if (floatElapsedRef.current < floatDuration) {
-                floatElapsedRef.current = Math.min(floatDuration, floatElapsedRef.current + dt);
-                const progress = floatElapsedRef.current / floatDuration;
+            const impulse = impulseRef.current;
+            if (impulse.elapsed < IMPULSE_DURATION) {
+                impulse.elapsed = Math.min(IMPULSE_DURATION, impulse.elapsed + dt);
+                const progress = impulse.elapsed / IMPULSE_DURATION;
                 const envelope = Math.sin(Math.PI * progress);
-                const returnEase = progress * progress * (3 - 2 * progress);
-                const driftX = floatStartRef.current.x * (1 - returnEase)
-                    + 48 * Math.sin(progress * Math.PI * 2) * envelope;
-                const driftY = floatStartRef.current.y * (1 - returnEase)
-                    + 7 * Math.sin(progress * Math.PI * 4) * envelope;
-                floatOffsetRef.current = { x: driftX, y: driftY };
-                if (driftRef.current) {
-                    driftRef.current.setAttribute('transform', `translate(${driftX.toFixed(2)} ${driftY.toFixed(2)})`);
-                }
-            } else {
-                floatOffsetRef.current = { x: 0, y: 0 };
-                if (driftRef.current) driftRef.current.setAttribute('transform', 'translate(0 0)');
+                // Blend out the previous displacement so repeated taps cannot accumulate.
+                const carry = progress < 0.5 ? 1 - envelope * envelope : 0;
+                impulse.offset = impulse.start * carry + 36 * Math.sin(progress * Math.PI * 2) * envelope;
+            }
+            if (driftRef.current) {
+                const glide = getMantaGlide(phase);
+                const x = glide.x + impulse.offset;
+                const y = glide.y - impulse.offset / 3;
+                driftRef.current.setAttribute('transform',
+                    `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${glide.bank.toFixed(2)} ${MANTA_BASIS.centerX} ${MANTA_BASIS.centerY})`);
             }
 
             const updateWake = (tipIndex, pathEl, gradEl) => {
@@ -194,11 +230,6 @@ export default function AnimatedMantaRay({
         };
 
         const syncLoopState = () => {
-            if (reducedMotion) {
-                stopLoop();
-                applyRestPose();
-                return;
-            }
             if (canAnimate()) {
                 if (rafId === null && typeof window.requestAnimationFrame === 'function') {
                     lastTimestamp = null;
@@ -209,19 +240,11 @@ export default function AnimatedMantaRay({
             }
         };
 
-        const handleMotionChange = (e) => {
-            reducedMotion = Boolean(e.matches);
-            syncLoopState();
-        };
-
         const handleVisibilityChange = () => {
             isTabVisible = !document.hidden;
             syncLoopState();
         };
 
-        if (mediaQuery && typeof mediaQuery.addEventListener === 'function') {
-            mediaQuery.addEventListener('change', handleMotionChange);
-        }
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', handleVisibilityChange);
         }
@@ -230,7 +253,7 @@ export default function AnimatedMantaRay({
         if (typeof IntersectionObserver === 'function' && containerRef.current) {
             intersectionObs = new IntersectionObserver((entries) => {
                 if (entries.length > 0) {
-                    isInViewport = entries[0].isIntersecting;
+                    isInViewport = entries[entries.length - 1].isIntersecting;
                     syncLoopState();
                 }
             }, { threshold: 0.01 });
@@ -249,24 +272,21 @@ export default function AnimatedMantaRay({
 
         return () => {
             stopLoop();
-            if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
-                mediaQuery.removeEventListener('change', handleMotionChange);
-            }
             if (typeof document !== 'undefined') {
                 document.removeEventListener('visibilitychange', handleVisibilityChange);
             }
             if (intersectionObs) intersectionObs.disconnect();
             if (resizeObs) resizeObs.disconnect();
         };
-    }, [restPath, showFlow, respectReducedMotion]);
+    }, [restPath, showFlow, media, paused]);
 
     const handlePointerEnter = (e) => {
-        if (!interactive) return;
+        if (!interactive || paused) return;
         rectRef.current = e.currentTarget.getBoundingClientRect();
     };
 
     const handlePointerMove = (e) => {
-        if (!interactive) return;
+        if (!interactive || paused) return;
         let rect = rectRef.current;
         if (!rect) {
             rect = e.currentTarget.getBoundingClientRect();
@@ -285,9 +305,9 @@ export default function AnimatedMantaRay({
     };
 
     const handleClick = () => {
-        if (!interactive) return;
-        floatStartRef.current = { ...floatOffsetRef.current };
-        floatElapsedRef.current = 0;
+        if (!interactive || paused) return;
+        impulseRef.current.start = impulseRef.current.offset;
+        impulseRef.current.elapsed = 0;
     };
 
     const bodyPathId = `manta-body-path-${uid}`;
@@ -296,7 +316,7 @@ export default function AnimatedMantaRay({
     const leftWakeGradId = `manta-lwake-grad-${uid}`;
     const rightWakeGradId = `manta-rwake-grad-${uid}`;
 
-    return (
+    return (<>
         <div
             ref={containerRef}
             className={`relative select-none flex items-center justify-center ${className}`}
@@ -306,6 +326,7 @@ export default function AnimatedMantaRay({
             onPointerEnter={handlePointerEnter}
             onPointerMove={handlePointerMove}
             onPointerLeave={handlePointerLeave}
+            onPointerCancel={handlePointerLeave}
             onClick={handleClick}
         >
             {/* Static radial underwater glow composited once on GPU (avoids per-frame CSS blur thrashing) */}
@@ -361,7 +382,6 @@ export default function AnimatedMantaRay({
                     </linearGradient>
                 </defs>
 
-                <g ref={driftRef} data-manta-drift="true" transform="translate(0 0)">
                 <g ref={shadowRef} transform="translate(268 292) rotate(-31)" opacity="0.32">
                     <ellipse cx="0" cy="0" rx="150" ry="58" fill={`url(#${shadowGradId})`} />
                 </g>
@@ -396,6 +416,7 @@ export default function AnimatedMantaRay({
                     </g>
                 )}
 
+                <g ref={driftRef} data-manta-drift="true" transform="translate(0 0)">
                 {showFlow && (
                     <g fill="none" strokeLinecap="round" aria-hidden="true">
                         <path
@@ -438,5 +459,12 @@ export default function AnimatedMantaRay({
                 </g>
             </svg>
         </div>
-    );
+        {showMotionControl && (
+            <button type="button" className="manta-motion-control"
+                onClick={toggleMotion} aria-label={motionLabel} title={motionLabel}>
+                {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
+                {paused && motionLabel}
+            </button>
+        )}
+    </>);
 }

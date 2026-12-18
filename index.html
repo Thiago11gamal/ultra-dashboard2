@@ -18,7 +18,7 @@
     /* Loading Screen Styles - Shown while React loads */
     body {
       margin: 0;
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      background: #080f20;
     }
 
     .initial-loader {
@@ -27,41 +27,41 @@
       align-items: center;
       justify-content: center;
       min-height: 100vh;
+      min-height: 100svh;
+      background: radial-gradient(ellipse at 25% 0%, #15295b, #080f20 68%);
       font-family: system-ui, -apple-system, sans-serif;
+      text-align: center;
       color: white;
     }
 
-    .loader-spinner {
-      width: 50px;
-      height: 50px;
-      border: 4px solid rgba(139, 92, 246, 0.3);
-      border-top-color: #8b5cf6;
+    .initial-loader .loader-spinner {
+      box-sizing: border-box;
+      width: 42px;
+      height: 42px;
+      border: 3px solid rgb(129 140 248 / 22%);
+      border-top-color: #7dd3fc;
       border-radius: 50%;
-      animation: spin 1s linear infinite;
     }
 
-    .loader-text {
-      margin-top: 1rem;
-      font-size: 1.1rem;
-      color: #94a3b8;
-      animation: pulse 1.5s ease-in-out infinite;
+    .initial-loader > p {
+      margin: 1rem 0 0;
+      font-size: 1rem;
+      line-height: 1.5;
+      color: #c7d2fe;
     }
 
-    @keyframes spin {
-      to {
-        transform: rotate(360deg);
-      }
+    @keyframes opening-spin {
+      to { transform: rotate(360deg); }
     }
 
-    @keyframes pulse {
+    @keyframes opening-reveal {
+      from { opacity: 0; }
+    }
 
-      0%,
-      100% {
-        opacity: 0.6;
-      }
-
-      50% {
-        opacity: 1;
+    @media (prefers-reduced-motion: no-preference) {
+      .initial-loader > p { animation: opening-reveal 180ms 120ms backwards; }
+      .initial-loader .loader-spinner {
+        animation: opening-reveal 180ms 120ms backwards, opening-spin 900ms linear infinite;
       }
     }
   </style>
@@ -291,8 +291,8 @@
 <body>
   <div id="root">
     <!-- Initial loader - replaced by React when app loads -->
-    <div class="initial-loader">
-      <div class="loader-spinner"></div>
+    <div class="initial-loader" role="status">
+      <div class="loader-spinner" aria-hidden="true"></div>
       <p class="loader-text">Carregando...</p>
     </div>
   </div>

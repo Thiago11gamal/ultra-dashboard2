@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
 import AnimatedMantaRay from '../AnimatedMantaRay';
 import { LEFT_TIP_INDEX, buildMantaPath, buildWakeData, projectVertex } from '../mantaKinematics';
 import { MANTA_UV_POINTS } from '../mantaGeometry';
@@ -61,6 +61,7 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
 
     afterEach(() => {
         cleanup();
+        sessionStorage.removeItem('mantaMotion');
         vi.restoreAllMocks();
         window.matchMedia = originalMatchMedia;
     });
@@ -137,7 +138,22 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
         expect(rafCallbacks.size).toBe(0);
     });
 
-    it('drifts gently from side to side after being clicked', () => {
+    it('swims across the scene from the first second and through multiple strokes without interaction', () => {
+        const { container } = render(<AnimatedMantaRay interactive={false} />);
+        const drift = container.querySelector('[data-manta-drift]');
+        const x = () => Number(drift.getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
+        flushNextFrame(0);
+        const start = x();
+        for (let frame = 1; frame <= 180; frame++) {
+            flushNextFrame(frame * 50);
+            if (frame === 20) expect(x()).toBeGreaterThan(start + 12);
+            if (frame === 144) expect(x()).toBeCloseTo(start, 1);
+        }
+        expect(x()).toBeGreaterThan(start + 20);
+        expect(rafCallbacks.size).toBe(1);
+    });
+
+    it('adds a smooth impulse on top of the automatic glide, including on repeated clicks', () => {
         const { container } = render(<AnimatedMantaRay ariaLabel="Arraia Flutuante" />);
         const wrapper = screen.getByRole('img', { name: 'Arraia Flutuante' });
         const driftGroup = container.querySelector('[data-manta-drift="true"]');
@@ -154,12 +170,60 @@ describe('AnimatedMantaRay kinematics and entrance screens', () => {
         expect(driftGroup.getAttribute('transform')).not.toBe(restingTransform);
 
         const xBeforeRetap = Number(driftGroup.getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
+        expect(xBeforeRetap).toBeGreaterThan(10);
         act(() => {
             wrapper.click();
             flushNextFrame(1516);
         });
         const xAfterRetap = Number(driftGroup.getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
         expect(Math.abs(xAfterRetap - xBeforeRetap)).toBeLessThan(1);
+
+        // A burst of taps must not push the ray out of the entrance panel.
+        for (let frame = 1; frame <= 240; frame++) {
+            if (frame % 6 === 0) wrapper.click();
+            flushNextFrame(1516 + frame * 50);
+            const x = Number(driftGroup.getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
+            expect(Math.abs(x)).toBeLessThan(95);
+        }
+    });
+
+    it('resumes from the same frame after manual pause and remembers the choice between entrance screens', () => {
+        const { container, unmount } = render(<Login />);
+        const drift = container.querySelector('[data-manta-drift]');
+        flushNextFrame(0);
+        flushNextFrame(50);
+        const before = drift.getAttribute('transform');
+        fireEvent.click(screen.getByRole('button', { name: 'Pausar animação da arraia' }));
+        expect(rafCallbacks.size).toBe(0);
+        expect(drift.getAttribute('transform')).toBe(before);
+        fireEvent.click(screen.getByRole('button', { name: 'Animar arraia' }));
+        flushNextFrame(5000);
+        expect(drift.getAttribute('transform')).toBe(before);
+        flushNextFrame(5050);
+        expect(drift.getAttribute('transform')).not.toBe(before);
+        fireEvent.click(screen.getByRole('button', { name: 'Pausar animação da arraia' }));
+        unmount();
+
+        render(<WelcomeScreen onDismiss={vi.fn()} />);
+        expect(screen.getByRole('button', { name: 'Animar arraia' })).toBeTruthy();
+    });
+
+    it('allows opting into motion from the welcome screen without triggering entry', () => {
+        window.matchMedia = vi.fn(() => ({ matches: true }));
+        const onDismiss = vi.fn();
+        const { container } = render(<WelcomeScreen onDismiss={onDismiss} />);
+        const drift = container.querySelector('[data-manta-drift]');
+        const play = screen.getByRole('button', { name: 'Animar arraia' });
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.click(play);
+        expect(onDismiss).not.toHaveBeenCalled();
+        act(() => {
+            for (let i = 0; i < 6; i++) flushNextFrame(i * 20);
+        });
+        expect(drift.getAttribute('transform')).not.toBe('translate(0 0)');
+        fireEvent.keyDown(document, { key: 'Enter' });
+        fireEvent.keyDown(document, { key: 'Enter' });
+        expect(onDismiss).toHaveBeenCalledTimes(1);
     });
 
     it('honors OS reduced motion by default and allows an explicit animation override', () => {

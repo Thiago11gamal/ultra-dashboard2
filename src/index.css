@@ -848,6 +848,7 @@ input[type=range].custom-slider::-moz-range-thumb:active {
 
 /* Reduz animações para usuários com preferência de menos movimento */
 @media (prefers-reduced-motion: reduce) {
+  .animate-page-entrance,
   .animate-fade-in,
   .animate-fade-in-down,
   .animate-scan-fast,
@@ -856,25 +857,69 @@ input[type=range].custom-slider::-moz-range-thumb:active {
   }
 }
 
-.manta-swim {
-  transform-box: fill-box;
-  transform-origin: 50% 50%;
-  animation: manta-float 5.2s ease-in-out infinite;
-  will-change: transform;
+.manta-scene {
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 52% 40%, rgb(30 106 166 / 30%), transparent 54%),
+    radial-gradient(ellipse at 15% 0%, rgb(65 79 175 / 32%), transparent 65%),
+    linear-gradient(160deg, #0c2140, #08122c 64%, #070e22);
 }
 
-@keyframes manta-float {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) rotate(-0.35deg);
-  }
-  50% {
-    transform: translate3d(0, -6px, 0) rotate(0.55deg);
-  }
+/* Soft light from the surface stays still as the ray moves past it. */
+.manta-scene::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(118deg, transparent 19%, rgb(125 211 252 / 8%) 27%,
+    transparent 30%, rgb(125 211 252 / 5%) 34%, transparent 42%,
+    rgb(125 211 252 / 10%) 51%, transparent 54%, rgb(125 211 252 / 4%) 65%, transparent 70%);
+  mask-image: linear-gradient(black, transparent 75%);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .manta-swim {
-    animation: none !important;
+.manta-motion-control {
+  position: absolute;
+  z-index: 2;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 12px;
+  color: #c7ddfc;
+  background: rgb(9 20 48 / 45%);
+  border: 1px solid rgb(186 230 253 / 20%);
+  border-radius: 99px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.manta-motion-control:hover {
+  background: rgb(56 189 248 / 16%);
+  color: white;
+}
+
+.manta-motion-control:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 3px;
+}
+
+@media (max-width: 540px), (max-height: 500px) {
+  .manta-motion-control {
+    top: max(8px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+    flex-direction: column;
+    gap: 2px;
+    padding: 7px;
+    max-width: 68px;
+    font-size: 11px;
+    line-height: 1.2;
+    border-radius: 18px;
   }
 }
 

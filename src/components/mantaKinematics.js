@@ -4,7 +4,7 @@ export const VERTEX_COUNT = MANTA_UV_POINTS.length / 2;
 export const LEFT_TIP_INDEX = 0;
 export const RIGHT_TIP_INDEX = 178;
 
-export const SWIM_PERIOD_SEC = 4.6;
+export const SWIM_PERIOD_SEC = 3.6;
 export const SWIM_OMEGA = (Math.PI * 2) / SWIM_PERIOD_SEC;
 export const ROLL_RATIO = 0.32;
 
@@ -32,6 +32,18 @@ const TRAIL_SPAN_SEC = 1.35;
 const STREAM_SPEED = 115;
 
 export const clamp = (val, min, max) => (val < min ? min : val > max ? max : val);
+
+// Two strokes per glide. The body rises after the wings push down, then
+// eases into the turn. All motion runs on the same clock, even after a pause.
+export function getMantaGlide(phase) {
+    const turn = phase * 0.5 - 0.8;
+    const forward = Math.sin(turn);
+    return {
+        x: 20 * forward,
+        y: -14 * forward + 8 * Math.cos(phase - 0.5),
+        bank: -2.6 * Math.cos(turn) + 1.6 * Math.sin(phase - 0.35),
+    };
+}
 
 const smoothstep = (edge0, edge1, x) => {
     const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
